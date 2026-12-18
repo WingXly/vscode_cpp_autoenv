@@ -1,0 +1,110 @@
+export const pack = {
+  "ms-vscode.cpptools-extension-pack": "C/C++ Extension Pack",
+  "ajshort.include-autocomplete": "Include Autocomplete",
+  "twxs.cmake": "CMake",
+  "ms-vscode.cmake-tools": "CMake Tools",
+  "cheshirekow.cmake-format": "cmake-format",
+  "llvm-vs-code-extensions.vscode-clangd": "clangd",
+  "xaver.clang-format": "Clang-Format",
+  "Guyutongxue.cpp-reference": "Cpp Reference",
+  "ms-azuretools.vscode-docker": "Docker",
+  "cschlosser.doxdocgen": "Doxygen Documentation Generator",
+  "ms-vscode.makefile-tools": "Makefile Tools",
+  "DavidAnson.vscode-markdownlint": "markdownlint",
+  "mhutchie.git-graph": "Git Graph",
+  "jeff-hykin.better-cpp-syntax": "Better C++ Syntax",
+  "ms-vscode-remote.vscode-remote-extensionpack": "Remote Development",
+}
+export const tools: Record<string, string> = {
+  gcc: "build-essential",
+  "g++": "build-essential",
+  clang: "clang",
+  "clang++": "clang",
+  clangd: "clangd",
+  "clang-format": "clang-format",
+  "cmake-format": "cmake-format",
+  cmake: "cmake",
+  make: "make",
+  ninja: "ninja-build",
+  gdb: "gdb",
+  bear: "bear",
+  "pkg-config": "pkg-config",
+  vcpkg: "vcpkg",
+  git: "git",
+  curl: "curl",
+  zip: "zip",
+  unzip: "unzip",
+}
+export const defaults = {
+  language: "C++",
+  mode: "CMake",
+  name: "app",
+  target: "",
+  type: "Executable",
+  compiler: "GCC",
+  cc: "gcc",
+  cxx: "g++",
+  c: "11",
+  cpp: "20",
+  generator: "Ninja",
+  build: "Debug",
+  directory: "build",
+  program: "",
+  clangd: true,
+  tidy: true,
+  format: false,
+  style: "LLVM",
+  warnings: "-Wall",
+  sanitize: "",
+  defines: "",
+  includes: "",
+  args: "",
+  flags: "",
+  preset: true,
+  extras: false,
+  standardOverride: false,
+  vcpkg: "",
+  ports: [] as string[],
+  links: {} as Record<string, string>,
+  system: [] as string[],
+  linkTarget: "",
+  useVcpkg: false,
+  systemBinaries: false,
+}
+export type Options = typeof defaults
+export type Target = { name: string; program: string; type: string }
+export type Project = {
+  root: string
+  source: string[]
+  entries: string[]
+  targets: Target[]
+  existing: boolean
+  make: boolean
+  options: Options
+  versions: Record<string, string>
+  standards: Record<string, string[]>
+  extensions: string[]
+  folders: string[]
+  snap: boolean
+  env: string
+}
+export type Package = {
+  name: string
+  version: string
+  description: string
+  installed: boolean
+}
+export const mappings: Record<string, string> = {
+  fmt: "fmt fmt::fmt",
+  spdlog: "spdlog spdlog::spdlog",
+  "nlohmann-json": "nlohmann_json nlohmann_json::nlohmann_json",
+  zlib: "ZLIB ZLIB::ZLIB",
+  sqlite3: "unofficial-sqlite3 unofficial::sqlite3::sqlite3",
+  gtest: "GTest GTest::gtest",
+  catch2: "Catch2 Catch2::Catch2",
+  eigen3: "Eigen3 Eigen3::Eigen",
+  openssl: "OpenSSL OpenSSL::SSL OpenSSL::Crypto",
+  curl: "CURL CURL::libcurl",
+}
+export const cVersions = ["90", "99", "11", "17", "23"],
+  cppVersions = ["11", "14", "17", "20", "23", "26"]

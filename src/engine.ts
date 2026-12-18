@@ -1,0 +1,256 @@
+import * as fs from "node:fs/promises"
+import { join, relative as rel } from "node:path"
+import { run, read, exists, commit, safe, json } from "./io"
+import { Project, Options } from "./model"
+import { targets, ignored, isC } from "./inspect"
+import {
+  direct,
+  cmakeArgs,
+  planFor,
+  selectDirectory,
+  buildEnv,
+} from "./generate"
+export type Log = (line: string) => void
+async function executables(
+  root: string,
+  sub = "",
+  depth = 0,
+): Promise<string[]> {
+  const result: string[] = []
+  for (const item of await fs.readdir(join(root, sub), {
+    withFileTypes: true,
+  })) {
+    const name = join(sub, item.name)
+    if (
+      item.isDirectory() &&
+      depth < 3 &&
+      (!ignored.test(item.name) || item.name === "bin" || item.name === "build")
+    )
+      result.push(...(await executables(root, name, depth + 1)))
+    if (item.isFile() && !/\.(so|a|o)(\.|$)/.test(name)) {
+      const full = join(root, name)
+      if (!((await fs.stat(full)).mode & 0o111)) continue
+      const handle = await fs.open(full, "r")
+      try {
+        const data = Buffer.alloc(4)
+        await handle.read(data)
+        if (data.toString("hex") === "7f454c46") result.push(name)
+      } finally {
+        await handle.close()
+      }
+    }
+  }
+  return result
+}
+export async function preflight(p: Project, o: Options) {
+  const root = p.root
+  await safe(root, o.directory)
+  if (o.mode === "CMake") {
+    const cache = await read(join(root, o.directory, "CMakeCache.txt"))
+    const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
+    const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.*)$/m)?.[1]
+    if ((home && home !== root) || (generator && generator !== o.generator))
+      throw Error("已有缓存属于其他工程或生成器，请换一个构建目录")
+    if (
+      (o.useVcpkg || o.ports.length) &&
+      !(await exists(join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake")))
+    )
+      throw Error("请在工具链页面安装 vcpkg 或指定根目录")
+  }
+  if (o.mode === "Make" && !p.make) throw Error("找不到 Makefile")
+}
+export async function applyConfig(
+  p: Project,
+  o: Options,
+  snapshot: string,
+  log: Log,
+) {
+  const initialDir = o.directory
+  await selectDirectory(p, o)
+  if (o.directory !== initialDir) log("为 vcpkg 切换构建目录 · " + o.directory)
+  await preflight(p, o)
+  const plan = await planFor(p, o)
+  const root = p.root
+  const previous = json(await read(join(root, ".vscode/settings.json")))
+  const changes = plan.changes
+  await commit(root, changes, snapshot)
+  log("已写入 " + changes.length + " 个配置文件")
+  if (previous["clangd.enable"] !== o.clangd)
+    log("语言服务设置已更新，建议重新加载窗口")
+  let db = join(root, "compile_commands.json")
+  if (o.mode === "CMake") {
+    log("正在配置 CMake 并导出编译数据库…")
+    const q = await safe(root, o.directory + "/.cmake/api/v1/query")
+    await fs.mkdir(q, { recursive: true })
+    await fs.writeFile(
+      await safe(root, o.directory + "/.cmake/api/v1/query/codemodel-v2"),
+      "",
+    )
+    log(
+      (await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))).slice(
+        -1200,
+      ),
+    )
+    if (o.ports.length) {
+      const cache = await read(join(root, o.directory, "CMakeCache.txt"))
+      const location =
+        cache?.match(/^VCPKG_INSTALLED_DIR:PATH=(.+)$/m)?.[1] ??
+        join(root, o.directory, "vcpkg_installed")
+      const status = await read(join(location, "vcpkg/status"))
+      const installed = new Set(
+        status
+          ?.split(/\r?\n\r?\n/)
+          .filter((s) => s.includes("Status: install ok installed"))
+          .map((s) => s.match(/^Package: (.+)$/m)?.[1]),
+      )
+      const missing = o.ports.filter((name) => !installed.has(name))
+      if (missing.length)
+        throw Error(
+          "vcpkg 未安装以下依赖，请检查工具链和清单配置 " + missing.join(", "),
+        )
+      log("✓ 已验证 vcpkg 依赖 · " + o.ports.join(", "))
+    }
+    p.targets = await targets(root, o.directory)
+    db = join(root, o.directory, "compile_commands.json")
+    if (!(await exists(db)))
+      throw Error("未生成 compile_commands.json，请确认目标包含可编译的源文件")
+    if (o.target && !p.targets.some((t) => t.name === o.target))
+      throw Error("找不到选定目标 " + o.target)
+  } else if (o.mode === "Make") {
+    if (p.versions.bear) {
+      log("Bear 正在捕获 make -B 的完整编译命令…")
+      await safe(root, "compile_commands.json")
+      const staging = ".vscode/bear-" + Date.now() + ".json"
+      try {
+        await run(root, "bear", [
+          "--output",
+          staging,
+          "--",
+          "make",
+          "-B",
+          "-j4",
+        ])
+        const content = await read(join(root, staging))
+        if (!content || !JSON.parse(content).length)
+          throw Error("未捕获到编译命令")
+        const before = await read(db)
+        if (content !== before) {
+          const extra = {
+            file: "compile_commands.json",
+            before,
+            after: content,
+          }
+          await commit(root, [extra], snapshot, changes)
+        }
+      } finally {
+        await fs.rm(join(root, staging), { force: true })
+      }
+      if (!o.program) {
+        const bins = await executables(root)
+        if (bins.length === 1) o.program = bins[0]
+        else log("检测到 " + bins.length + " 个可执行文件，请检查程序路径")
+      }
+    } else if (!(await exists(db)))
+      throw Error("已生成 Make 任务。请安装 Bear 后再次应用以生成编译数据库")
+    else log("当前沿用已有编译数据库。安装 Bear 可以重新捕获")
+  }
+  if (["CMake", "Make"].includes(o.mode)) {
+    const latest = await planFor(p, o)
+    const launch = latest.changes.filter(
+      (c) => c.file === ".vscode/launch.json",
+    )
+    await commit(root, launch, snapshot, changes)
+  }
+  log("编译数据库 · " + rel(root, db))
+  return changes
+}
+export async function verify(p: Project, o: Options, log: Log) {
+  const root = p.root,
+    dbdir = o.mode === "CMake" ? join(root, o.directory) : root
+  const settings = json(await read(join(root, ".vscode/settings.json")))
+  if (
+    settings["clangd.enable"] !== o.clangd ||
+    settings["C_Cpp.intelliSenseEngine"] !== (o.clangd ? "disabled" : "default")
+  )
+    throw Error("语言服务设置不匹配，请重新应用")
+  log("✓ " + (o.clangd ? "clangd" : "IntelliSense") + " 已配置")
+  const db = JSON.parse(
+    (await read(join(dbdir, "compile_commands.json"))) ?? "[]",
+  )
+  if (!db.length) throw Error("未找到有效编译数据库")
+  const sources: string[] = db
+    .map((x: any) => rel(root, joinOrAbsolute(x.directory, x.file)))
+    .filter((n: string) => !n.startsWith("../"))
+  log("✓ 编译数据库 · " + db.length + " 条记录")
+  const bins: string[] = []
+  if (o.mode === "CMake") {
+    await run(
+      root,
+      "cmake",
+      [
+        "--build",
+        o.directory,
+        "--parallel",
+        "4",
+        ...(o.target ? ["--target", o.target] : []),
+      ],
+      600000,
+      buildEnv(o),
+    )
+    const all = await targets(root, o.directory)
+    for (const t of all)
+      if (t.type === "EXECUTABLE" && (!o.target || t.name === o.target))
+        bins.push(t.program)
+  } else if (o.mode === "Make") {
+    await run(root, "make", ["-j4"])
+    bins.push(o.program || "bin/" + o.name)
+  } else {
+    const active = o.mode === "Active" ? p.entries : [""]
+    if (!active.length) throw Error("找不到 main() 入口")
+    for (const entry of active) {
+      const d = direct(p, o, p.source, entry)
+      for (const cmd of d.commands) await run(root, cmd.command, cmd.args)
+      bins.push(d.output)
+    }
+  }
+  log("✓ 构建成功")
+  if (o.program && o.mode === "CMake") bins.splice(0, bins.length, o.program)
+  for (const file of bins) {
+    if (!(await exists(join(root, file)))) throw Error("未找到调试程序 " + file)
+    const out = await run(root, "gdb", [
+      "-nx",
+      "-batch",
+      "-iex",
+      "set auto-load off",
+      "-ex",
+      "info sources",
+      join(root, file),
+    ])
+    if (
+      !out.includes("Source files") &&
+      !out.includes("Full debug") &&
+      !out.includes(".cpp") &&
+      !out.includes(".c,") &&
+      !out.match(/\.c\b/)
+    )
+      log("⚠ " + file + " 可能缺少调试符号")
+    else log("✓ GDB 已读取符号 · " + file)
+  }
+  if (o.clangd) {
+    for (const file of [sources.find(isC), sources.find((s) => !isC(s))].filter(
+      Boolean,
+    ) as string[]) {
+      const result = await run(root, "clangd", [
+        "--check=" + join(root, file),
+        "--compile-commands-dir=" + dbdir,
+      ])
+      if (!result.includes("Compile command from CDB"))
+        throw Error("clangd 未使用编译数据库 " + file)
+      log("✓ clangd 编译参数及语法检查 · " + file)
+    }
+  }
+  log("✓ 验证完成")
+}
+function joinOrAbsolute(dir: string, file: string) {
+  return file.startsWith("/") ? file : join(dir, file)
+}

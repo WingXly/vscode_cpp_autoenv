@@ -1,0 +1,115 @@
+{
+  "name": "cpp-extension-pack-plus",
+  "displayName": "C/C++ Extension Pack++",
+  "publisher": "cpp-workbench",
+  "description": "Linux C/C++ 工程配置、clangd 与 IntelliSense 切换、调试和软件包管理",
+  "version": "1.0.0",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Extension Packs",
+    "Programming Languages",
+    "Other"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "main": "./dist/extension.js",
+  "extensionPack": [
+    "ms-vscode.cpptools-extension-pack",
+    "ajshort.include-autocomplete",
+    "twxs.cmake",
+    "ms-vscode.cmake-tools",
+    "cheshirekow.cmake-format",
+    "llvm-vs-code-extensions.vscode-clangd",
+    "xaver.clang-format",
+    "Guyutongxue.cpp-reference",
+    "ms-azuretools.vscode-docker",
+    "cschlosser.doxdocgen",
+    "ms-vscode.makefile-tools",
+    "DavidAnson.vscode-markdownlint",
+    "mhutchie.git-graph",
+    "jeff-hykin.better-cpp-syntax",
+    "ms-vscode-remote.vscode-remote-extensionpack"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "cppPlus.open",
+        "title": "打开开发面板",
+        "category": "C/C++ Extension Pack++"
+      },
+      {
+        "command": "cppPlus.verify",
+        "title": "诊断当前项目",
+        "category": "C/C++ Extension Pack++"
+      },
+      {
+        "command": "cppPlus.batch",
+        "title": "批量配置子项目",
+        "category": "C/C++ Extension Pack++"
+      },
+      {
+        "command": "cppPlus.undo",
+        "title": "回滚上次配置",
+        "category": "C/C++ Extension Pack++"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "cppPlus",
+          "title": "C/C++ Extension Pack++",
+          "icon": "media/mark.svg"
+        }
+      ]
+    },
+    "views": {
+      "cppPlus": [
+        {
+          "id": "cppPlus.start",
+          "name": "Linux C/C++"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "cppPlus.start",
+        "contents": "[打开开发面板](command:cppPlus.open)\n[诊断当前项目](command:cppPlus.verify)\n[批量配置子项目](command:cppPlus.batch)\n[回滚上次配置](command:cppPlus.undo)"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "tsc && node build.mjs",
+    "vscode:prepublish": "tsc && node build.mjs --release",
+    "test": "tsx --test tests/*.test.ts",
+    "package": "vsce package --no-dependencies --allow-missing-repository --skip-license"
+  },
+  "dependencies": {
+    "@vscode/codicons": "^0.0.46-24",
+    "jsonc-parser": "^3.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/vscode": "1.96",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "5.9"
+  }
+}

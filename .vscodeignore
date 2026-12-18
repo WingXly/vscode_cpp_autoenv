@@ -1,0 +1,9 @@
+**
+!dist/extension.js
+!dist/web.js
+!dist/web.css
+!dist/codicon.ttf
+!dist/ThirdPartyNotices.txt
+!media/mark.svg
+!README.md
+!package.json
