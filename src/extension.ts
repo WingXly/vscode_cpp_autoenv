@@ -1,4 +1,5 @@
 import * as v from "vscode"
+import { Installer } from "./installer"
 import * as fs from "node:fs/promises"
 import { join, basename } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
@@ -35,6 +36,13 @@ export function activate(ctx: v.ExtensionContext) {
     join(ctx.globalStorageUri.fsPath, key(root) + ".json")
   const send = (type: string, data?: any) =>
     panel?.webview.postMessage({ type, data })
+  const installer = new Installer(
+    (id) => !!v.extensions.getExtension(id),
+    (id) =>
+      v.commands.executeCommand("workbench.extensions.installExtension", id),
+    (items) => void send("inventory", items),
+  )
+  ctx.subscriptions.push(v.extensions.onDidChange(() => installer.refresh()))
   const log = (line: string) => {
     output.appendLine(line)
     void send("log", line)
@@ -46,9 +54,6 @@ export function activate(ctx: v.ExtensionContext) {
       roots(),
     )
     p.snap = await exists(snapshot(root))
-    p.extensions = Object.keys(pack).filter((id) =>
-      v.extensions.getExtension(id),
-    )
     p.env =
       (v.env.remoteName ? v.env.remoteName + " · " : "") +
       "Linux " +
@@ -236,13 +241,6 @@ export function activate(ctx: v.ExtensionContext) {
           await terminal(aptCommand("install", tools[m.name]), root)
         break
       }
-      case "extension":
-        if (Object.hasOwn(pack, m.id))
-          await v.commands.executeCommand("extension.open", m.id)
-        break
-      case "reload":
-        await v.commands.executeCommand("workbench.action.reloadWindow")
-        break
       case "batch": {
         const folders = []
         for (const e of await fs.readdir(root, { withFileTypes: true })) {
@@ -283,6 +281,13 @@ export function activate(ctx: v.ExtensionContext) {
     }
   }
   async function dispatch(m: any) {
+    if (m.type === "install") return installer.request(m.id)
+    if (m.type === "inventory") return installer.refresh()
+    if (m.type === "details" && Object.hasOwn(pack, m.id))
+      return v.commands.executeCommand("extension.open", m.id)
+    if (m.type === "reload")
+      return v.commands.executeCommand("workbench.action.reloadWindow")
+    if (m.type === "scan") installer.refresh()
     if (busy) return
     busy = true
     void send("busy", true)
@@ -299,9 +304,10 @@ export function activate(ctx: v.ExtensionContext) {
     }
   }
   function open(initial = "scan") {
-    if (!roots().length) return v.commands.executeCommand("vscode.openFolder")
     if (panel) {
       panel.reveal()
+      installer.refresh()
+      if (initial === "extensions") return send("extensions")
       if (initial !== "scan") return dispatch({ type: initial })
       return
     }
@@ -324,11 +330,27 @@ export function activate(ctx: v.ExtensionContext) {
       project = undefined
       docs.clear()
     })
-    web.onDidReceiveMessage((m) =>
-      dispatch(m.type === "ready" ? { type: initial } : m),
-    )
+    web.onDidReceiveMessage((m) => {
+      if (m.type !== "ready") return dispatch(m)
+      installer.refresh()
+      if (
+        initial === "extensions" ||
+        !roots().length ||
+        process.platform !== "linux"
+      )
+        void send("extensions")
+      if (!roots().length || process.platform !== "linux") {
+        void send(
+          "error",
+          "工程配置需要打开 Linux 工作区。可先在此安装扩展，再通过 Remote SSH 打开工程。",
+        )
+        return send("busy", false)
+      }
+      return dispatch({ type: initial === "extensions" ? "scan" : initial })
+    })
     web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; font-src ${web.cspSource}; script-src 'nonce-${nonce}'"><link rel="stylesheet" href="${uri("web.css")}"></head><body><div id="root"></div><script nonce="${nonce}" src="${uri("web.js")}"></script></body></html>`
   }
   register("open", () => open())
+  register("extensions", () => open("extensions"))
   for (const cmd of ["verify", "undo", "batch"]) register(cmd, () => open(cmd))
 }

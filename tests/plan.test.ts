@@ -18,7 +18,6 @@ async function sample(options: Partial<Options> = {}) {
     versions: {},
     standards: {},
     folders: [],
-    extensions: [],
     snap: false,
     env: "",
     targets: [],
@@ -26,9 +25,11 @@ async function sample(options: Partial<Options> = {}) {
   }
   return p
 }
-test("清单包含全部 15 个扩展", async () => {
+test("独立安装，保留全部 15 个可选扩展", async () => {
   const data = json(await readFile("package.json", "utf8"))
-  assert.deepEqual(data.extensionPack, Object.keys(pack))
+  assert.equal(data.extensionPack,undefined)
+  assert.equal(data.extensionDependencies,undefined)
+  assert.equal(Object.keys(pack).length,15)
   assert.equal(data.displayName, "C/C++ Extension Pack++")
 })
 test("默认语言服务、反向切换与变更预览", async (t) => {

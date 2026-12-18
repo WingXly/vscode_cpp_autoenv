@@ -1,3 +1,6 @@
+.addons { margin-top: 18px; }
+.addons .item { flex-wrap:wrap; }
+.addons .item > div { min-width:170px; }
 :root {
   --bg: var(--vscode-editor-background, #15181d);
   --fg: var(--vscode-foreground, #d9dfe6);

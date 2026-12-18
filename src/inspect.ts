@@ -171,7 +171,6 @@ export async function discover(
     options: o,
     versions,
     standards,
-    extensions: [],
     folders: folderList,
     snap: false,
     env: "Linux",

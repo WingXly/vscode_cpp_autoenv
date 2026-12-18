@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react"
+import type { Inventory, Status } from "./installer"
 import { createRoot } from "react-dom/client"
 import {
   pack,
@@ -26,7 +27,98 @@ const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
 const nameOf = (path: string) => path.split("/").pop()
+const labels: Record<Status, string> = {
+  installed: "已安装",
+  pending: "已完成 · 待确认",
+  installing: "正在安装",
+  queued: "排队中",
+  failed: "安装失败",
+  missing: "未检测到",
+}
+function Extensions({ items }: { items: Inventory }) {
+  const install = (id: string) => host.postMessage({ type: "install", id })
+  const counts = (...states: Status[]) =>
+    Object.values(items).filter((x) => states.includes(x.state)).length
+  const failed = counts("failed"),
+    missing = counts("missing"),
+    active = counts("queued", "installing")
+  return (
+    <section className="addons">
+      <div className="row wrap">
+        <h2>配套扩展 · {Object.keys(pack).length}</h2>
+        <span className="spacer" />
+        <button onClick={() => host.postMessage({ type: "inventory" })}>
+          {icon("refresh")} 刷新状态
+        </button>
+        {failed > 0 && (
+          <button onClick={() => install("retry")}>
+            重试失败项 ({failed})
+          </button>
+        )}
+        <button
+          className="primary"
+          disabled={!missing && !failed}
+          onClick={() => install("all")}
+        >
+          {icon("cloud-download")} 安装全部缺失扩展
+        </button>
+      </div>
+      <p aria-live="polite">
+        已安装 {counts("installed")}　未检测到 {missing}　处理中 {active}　失败{" "}
+        {failed}　待确认 {counts("pending")}
+      </p>
+      <p>
+        检测范围为当前扩展宿主。已禁用或仅安装在另一端的扩展可能不可见。安装由
+        VS Code 执行，扩展包可能同时安装其成员。
+      </p>
+      {counts("pending") > 0 && (
+        <p>
+          安装命令已完成，当前宿主尚未检测到。请查看详情或{" "}
+          <button
+            className="link"
+            onClick={() => host.postMessage({ type: "reload" })}
+          >
+            重新加载窗口
+          </button>
+          。
+        </p>
+      )}
+      {Object.entries(pack).map(([id, name]) => {
+        const row = items[id],
+          s = row?.state
+        return (
+          <div className="item" key={id}>
+            <div>
+              <b>{name}</b>
+              <small className="desc">{id}</small>
+              {row?.error && <small className="desc error">{row.error}</small>}
+            </div>
+            <span
+              className={
+                s === "installed" ? "good" : s === "failed" ? "warn" : "muted"
+              }
+            >
+              {s ? labels[s] : "检测中…"}
+            </span>
+            {(s === "missing" || s === "failed") && (
+              <button onClick={() => install(id)}>
+                {s === "failed" ? "重试" : "安装"}
+              </button>
+            )}
+            <button onClick={() => host.postMessage({ type: "details", id })}>
+              详情
+            </button>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
 function App() {
+  const [items, inventory] = useState<Inventory>({})
+  const missing = Object.values(items).filter(
+    (x) => x.state === "missing" || x.state === "failed",
+  ).length
   const [p, set] = useState<Project>(),
     [o, opts] = useState(defaults),
     [tab, go] = useState(0),
@@ -58,6 +150,8 @@ function App() {
   }
   useEffect(() => {
     function receive({ data: { type, data } }: MessageEvent) {
+      if (type === "inventory") inventory(data)
+      if (type === "extensions") go(3)
       if (type === "project") {
         set(data)
         opts(data.options)
@@ -148,7 +242,7 @@ function App() {
       <div>
         <h1>C/C++ Extension Pack++</h1>
         <div className="muted">
-          {p?.env ?? "Linux"} &nbsp; / &nbsp; 开发环境
+          {p?.env ?? "VS Code"} &nbsp; / &nbsp; 开发环境
         </div>
       </div>
       <div className="spacer" />
@@ -162,6 +256,7 @@ function App() {
       <main>
         {top}
         <p>{error || "正在检测工程与工具链…"}</p>
+        <Extensions items={items} />
       </main>
     )
   const cm = o.mode === "CMake",
@@ -250,11 +345,13 @@ function App() {
             }}
           >
             {icon(ico)} {label}
+            {i === 3 && missing > 0 ? " (" + missing + ")" : ""}
           </button>
         ))}
       </nav>
       {busy && <div className="progress" />}
-      <fieldset disabled={busy}>
+      {tab === 3 && <Extensions items={items} />}
+      <fieldset disabled={busy} hidden={tab === 3}>
         <div className="row project">
           {icon("folder-opened")}
           {rootSelect}
@@ -590,26 +687,6 @@ function App() {
             ))}
           </section>
         )}
-        {tab === 3 && (
-          <section>
-            <h2>扩展包 · {Object.keys(pack).length}</h2>
-            <p>
-              仅显示当前扩展宿主可见的安装状态，本地扩展请在扩展详情中确认。
-            </p>
-            {Object.entries(pack).map(([id, name]) => (
-              <div className="item" key={id}>
-                <div>
-                  <b>{name}</b>
-                  <small className="desc">{id}</small>
-                </div>
-                <span className={p.extensions.includes(id) ? "good" : "muted"}>
-                  {p.extensions.includes(id) ? "已检测" : "待确认"}
-                </span>
-                <button onClick={() => send("extension", { id })}>详情</button>
-              </div>
-            ))}
-          </section>
-        )}
         {tab === 4 && (
           <section>
             <div className="row">
@@ -646,32 +723,34 @@ function App() {
           </section>
         )}
       </fieldset>
-      <footer>
-        {error ? (
-          <pre className="error">{error}</pre>
-        ) : (
-          notice && <div className="notice">{notice.slice(-240)}</div>
-        )}
-        <div className="row wrap">
-          <span className="muted">
-            {busy ? "执行中…" : dirty ? "● 有未应用的更改" : "项目级配置"}
-          </span>
-          <div className="spacer" />
-          <button disabled={busy} onClick={() => send("preview")}>
-            {icon("diff")} 预览变更
-          </button>
-          <button disabled={busy} onClick={() => send("apply")}>
-            应用配置
-          </button>
-          <button
-            disabled={busy}
-            className="primary"
-            onClick={() => send("validate")}
-          >
-            {icon("play")} 应用并验证
-          </button>
-        </div>
-      </footer>
+      {tab !== 3 && (
+        <footer>
+          {error ? (
+            <pre className="error">{error}</pre>
+          ) : (
+            notice && <div className="notice">{notice.slice(-240)}</div>
+          )}
+          <div className="row wrap">
+            <span className="muted">
+              {busy ? "执行中…" : dirty ? "● 有未应用的更改" : "项目级配置"}
+            </span>
+            <div className="spacer" />
+            <button disabled={busy} onClick={() => send("preview")}>
+              {icon("diff")} 预览变更
+            </button>
+            <button disabled={busy} onClick={() => send("apply")}>
+              应用配置
+            </button>
+            <button
+              disabled={busy}
+              className="primary"
+              onClick={() => send("validate")}
+            >
+              {icon("play")} 应用并验证
+            </button>
+          </div>
+        </footer>
+      )}
     </main>
   )
 }

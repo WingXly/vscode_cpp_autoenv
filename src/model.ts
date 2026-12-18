@@ -83,7 +83,6 @@ export type Project = {
   options: Options
   versions: Record<string, string>
   standards: Record<string, string[]>
-  extensions: string[]
   folders: string[]
   snap: boolean
   env: string
