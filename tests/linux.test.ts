@@ -3,12 +3,12 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { discover } from "../src/inspect"
+import { discover, probeCompilers } from "../src/inspect"
 import { planFor } from "../src/generate"
 import { restore, read, json, exists, run } from "../src/io"
 import { applyConfig, formatCmake, preflight, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
-import { Options, pack } from "../src/model"
+import { Options, defaults, pack } from "../src/model"
 import { addPkgConfigDependency } from "../src/deps"
 const linux = process.platform === "linux"
 test("APT 安装、移除影响预览", { skip: !linux }, async () => {
@@ -386,6 +386,95 @@ test(
       ),
     )
     assert.equal(p.options.targetEnv, "toolchain")
+  },
+)
+test(
+  "旧构建目录新增交叉目标或 Toolchain 会被缓存检查拒绝",
+  { skip: !linux },
+  async (t) => {
+    if (
+      !(await run(tmpdir(), "which", ["arm-linux-gnueabihf-g++"]).catch(
+        () => "",
+      ))
+    ) {
+      t.skip("未安装 arm-linux-gnueabihf-g++")
+      return
+    }
+    const root = await fixture({ "main.cpp": starter })
+    const host = await setup(root)
+    await assert.rejects(
+      preflight(host, {
+        ...host.options,
+        targetEnv: "cross",
+        targetTriple: "arm-linux-gnueabihf",
+      }),
+      /编译器或工具链已变更.*build-arm-linux-gnueabihf/s,
+    )
+    await fs.writeFile(
+      join(root, "toolchain.cmake"),
+      "set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_C_COMPILER arm-linux-gnueabihf-gcc)\n",
+    )
+    await assert.rejects(
+      preflight(host, {
+        ...host.options,
+        targetEnv: "toolchain",
+        toolchainFile: "toolchain.cmake",
+      }),
+      /编译器或工具链已变更/,
+    )
+  },
+)
+test(
+  "交叉编译验证拒绝错误架构的实际产物",
+  { skip: !linux },
+  async (t) => {
+    if (process.arch !== "x64") {
+      t.skip("本机不是 x86-64，无法复现错误架构产物")
+      return
+    }
+    const root = await fixture({ "main.cpp": starter })
+    const p = await discover(root)
+    const o = {
+      ...p.options,
+      targetEnv: "cross",
+      targetTriple: "arm-linux-gnueabihf",
+      compiler: "Custom",
+      cc: "gcc",
+      cxx: "g++",
+      directory: "build-wrong-arch",
+    }
+    await applyConfig(p, o, snapshot(root), log)
+    const built = await discover(root, o)
+    await assert.rejects(
+      verify(built, o, log),
+      /目标架构不匹配：预期 ARM，实际 x86-64/,
+    )
+  },
+)
+test(
+  "标准探测按编译器角色区分带版本号的 C++ 编译器",
+  { skip: !linux },
+  async (t) => {
+    if (
+      !(await run(tmpdir(), "which", ["arm-linux-gnueabihf-g++-13"]).catch(
+        () => "",
+      ))
+    ) {
+      t.skip("未安装 arm-linux-gnueabihf-g++-13")
+      return
+    }
+    const o = {
+      ...defaults,
+      mode: "CMake",
+      targetEnv: "cross",
+      targetTriple: "arm-linux-gnueabihf",
+      compiler: "Custom",
+      cc: "arm-linux-gnueabihf-gcc",
+      cxx: "arm-linux-gnueabihf-g++-13",
+    }
+    const { standards } = await probeCompilers(tmpdir(), o)
+    assert.ok(standards["arm-linux-gnueabihf-g++-13"].includes("20"))
+    assert.ok(!standards["arm-linux-gnueabihf-gcc"].includes("20"))
   },
 )
 test("受管工程从包管理添加 pkg-config 依赖并构建", { skip: !linux }, async () => {

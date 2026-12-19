@@ -200,9 +200,20 @@ fieldset {
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
 }
 .summary button {
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 6px;
   padding: 12px 14px;
   font: 13px var(--vscode-editor-font-family, monospace);
+  min-width: 0;
+  overflow: hidden;
+}
+.summary button > span:first-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .good,
 .warn {
@@ -370,6 +381,14 @@ details p {
   }
   to {
     transform: translateX(300%);
+  }
+}
+@media (max-width: 1000px) {
+  .layout {
+    grid-template-columns: 1fr 1fr;
+  }
+  .layout > section:nth-child(3) {
+    grid-column: 1 / -1;
   }
 }
 @media (max-width: 780px) {

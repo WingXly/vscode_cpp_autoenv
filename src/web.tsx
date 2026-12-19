@@ -10,6 +10,7 @@ import {
   defaults,
   mappings,
   compilerBins,
+  suggestedBuildDirectory,
   cVersions,
   cppVersions,
 } from "./model"
@@ -479,6 +480,16 @@ function App() {
         show(null)
       }
       if (type === "model" && data.root === current?.root) setDoc(data.model)
+      if (type === "probe" && data.root === current?.root)
+        set((prev) =>
+          prev
+            ? {
+                ...prev,
+                versions: { ...prev.versions, ...data.versions },
+                standards: { ...prev.standards, ...data.standards },
+              }
+            : prev,
+        )
       if (type === "failed") {
         // Keep unsaved edits on preflight failure. After a write or conflict
         // reload the manifest and the CMake model together.
@@ -624,7 +635,7 @@ function App() {
     )
   const cm = o.mode === "CMake",
     existing = cm && p.existing,
-    locked = existing && !o.standardOverride
+    locked = existing && !o.standardOverride && !(p.managed && o.preset)
   const bins = compilerBins(o)
   function versions(values: string[], i: number) {
     const result = values.map((n) => [
@@ -794,7 +805,11 @@ function App() {
           <>
             <div className="summary">
               {[...new Set(summary)].map((key) => (
-                <button key={key} onClick={() => go("tools")}>
+                <button
+                  key={key}
+                  title={key}
+                  onClick={() => go("tools")}
+                >
                   <span>{key}</span>
                   {badge(p.versions[key])}
                 </button>
@@ -891,6 +906,25 @@ function App() {
                         )}
                       </div>
                     )}
+                    {cm && o.targetEnv !== "native" && (
+                      <p className="desc">
+                        建议使用独立构建目录：
+                        {suggestedBuildDirectory(o)}{" "}
+                        {o.directory !== suggestedBuildDirectory(o) && (
+                          <button
+                            type="button"
+                            className="link"
+                            onClick={() =>
+                              update({
+                                directory: suggestedBuildDirectory(o),
+                              })
+                            }
+                          >
+                            使用建议目录
+                          </button>
+                        )}
+                      </p>
+                    )}
                     {!(cm && o.targetEnv === "toolchain") && (
                       <div className="grid one">
                         {field(
@@ -917,6 +951,14 @@ function App() {
                             : "请填写目标三元组，例如 aarch64-linux-gnu"}
                         </p>
                       )}
+                    {!(cm && o.targetEnv === "toolchain") && (
+                      <button
+                        type="button"
+                        onClick={() => send("probe")}
+                      >
+                        {icon("search")} 检测工具链
+                      </button>
+                    )}
                     <div className="grid">
                       {field("c", "C 标准", versions(cVersions, 0), "", locked)}
                       {field(
@@ -948,19 +990,24 @@ function App() {
                         CMakeToolchain 路径和语言标准。
                       </p>
                     )}
-                    {existing && (
-                      <>
+                    {existing &&
+                      (p.managed && o.preset ? (
                         <p>
-                          已有工程默认沿用项目设置；开启“指定编译器与语言标准”后，以下
-                          配置才会写入受管 Preset。
+                          受管 Preset 由插件维护，编译参数可直接修改。
                         </p>
-                        {toggle(
-                          "standardOverride",
-                          "指定编译器与语言标准",
-                          "已有工程默认沿用项目设置，目标级设置优先。",
-                        )}
-                      </>
-                    )}
+                      ) : (
+                        <>
+                          <p>
+                            已有工程默认沿用项目设置；开启“指定编译器与语言标准”后，以下
+                            配置才会写入受管 Preset。
+                          </p>
+                          {toggle(
+                            "standardOverride",
+                            "指定编译器与语言标准",
+                            "已有工程默认沿用项目设置，目标级设置优先。",
+                          )}
+                        </>
+                      ))}
                     <div className="compile-options">
                       <h3>编译选项</h3>
                       {!existing && (

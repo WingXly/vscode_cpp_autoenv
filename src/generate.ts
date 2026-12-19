@@ -216,6 +216,35 @@ export function compileConfigActive(p: Project, o: Options) {
   return !p.existing || o.standardOverride || (!!p.managed && o.preset)
 }
 
+/** 插件负责管理的 CMake cache 配置；切换模式时必须整体增删，不能与旧值合并。 */
+export const MANAGED_CMAKE_VARIABLES = [
+  "CMAKE_EXPORT_COMPILE_COMMANDS",
+  "CMAKE_BUILD_TYPE",
+  "CMAKE_C_COMPILER",
+  "CMAKE_CXX_COMPILER",
+  "CMAKE_C_STANDARD",
+  "CMAKE_CXX_STANDARD",
+  "CMAKE_C_EXTENSIONS",
+  "CMAKE_CXX_EXTENSIONS",
+  "CMAKE_CXX_STANDARD_REQUIRED",
+  "CMAKE_C_STANDARD_REQUIRED",
+  "CMAKE_SYSTEM_NAME",
+  "CMAKE_SYSTEM_PROCESSOR",
+  "CMAKE_C_COMPILER_TARGET",
+  "CMAKE_CXX_COMPILER_TARGET",
+  "CMAKE_SYSROOT",
+  "CMAKE_FIND_ROOT_PATH",
+  "CMAKE_FIND_ROOT_PATH_MODE_PROGRAM",
+  "CMAKE_FIND_ROOT_PATH_MODE_LIBRARY",
+  "CMAKE_FIND_ROOT_PATH_MODE_INCLUDE",
+  "CMAKE_FIND_ROOT_PATH_MODE_PACKAGE",
+  "CMAKE_TOOLCHAIN_FILE",
+  "VCPKG_CHAINLOAD_TOOLCHAIN_FILE",
+  "VCPKG_TARGET_TRIPLET",
+  "CPPPLUS_TARGET_ENV",
+  "CPPPLUS_TARGET_TRIPLE",
+] as const
+
 const resolvedPath = (root: string, value: string) =>
   value.trim()
     ? slash(isAbsolute(value.trim()) ? value.trim() : resolve(root, value.trim()))
@@ -244,7 +273,10 @@ export function cmakeVars(p: Project, o: Options) {
       CMAKE_CXX_STANDARD_REQUIRED: "ON",
       CMAKE_C_STANDARD_REQUIRED: "ON",
     }
-    if (toolchain) Object.assign(vars, standards)
+    if (toolchain) {
+      vars.CPPPLUS_TARGET_ENV = "toolchain"
+      Object.assign(vars, standards)
+    }
     else {
       if (cross && !(o.targetTriple ?? "").trim())
         throw Error("交叉编译需要填写目标三元组，例如 aarch64-linux-gnu")
@@ -254,6 +286,8 @@ export function cmakeVars(p: Project, o: Options) {
       })
       if (cross) {
         const triple = (o.targetTriple ?? "").trim()
+        vars.CPPPLUS_TARGET_ENV = "cross"
+        vars.CPPPLUS_TARGET_TRIPLE = triple
         vars.CMAKE_SYSTEM_NAME = "Linux"
         vars.CMAKE_SYSTEM_PROCESSOR = triple.split("-")[0]
         if (o.compiler === "Clang") {
@@ -649,8 +683,15 @@ async function planCmake(
     if (o.preset) {
       // Preset 文件是配置来源，不要再写一份会被 CMake Tools 忽略的重复设置。
     } else {
+      const previousVars = old["cmake.configureSettings"] ?? {}
+      const keptVars = Object.fromEntries(
+        Object.entries(previousVars).filter(
+          ([key]) =>
+            !(MANAGED_CMAKE_VARIABLES as readonly string[]).includes(key),
+        ),
+      )
       settings["cmake.configureSettings"] = {
-        ...old["cmake.configureSettings"],
+        ...keptVars,
         ...settings["cmake.configureSettings"],
       }
       if (o.systemBinaries)

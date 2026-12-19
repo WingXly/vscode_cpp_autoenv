@@ -138,3 +138,15 @@ export function compilerBins(o: Options): [string, string] {
   if (o.compiler === "GCC") return ["gcc", "g++"]
   return [o.cc, o.cxx]
 }
+
+/** 目标环境变化后建议使用的独立构建目录。 */
+export function suggestedBuildDirectory(o: Options) {
+  const base = (o.directory || "build").replace(/[\\/]+$/, "")
+  if (o.mode === "CMake" && o.targetEnv === "cross") {
+    const triple = (o.targetTriple ?? "").trim().replace(/[^\w.-]+/g, "_")
+    return base + "-" + (triple || "cross")
+  }
+  if (o.mode === "CMake" && o.targetEnv === "toolchain")
+    return base + "-toolchain"
+  return base + "-native"
+}

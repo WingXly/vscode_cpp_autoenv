@@ -84,3 +84,32 @@ export async function firstConfigurePreset(
   }
   return undefined
 }
+
+/** 读取插件写入的 cpp-plus configure preset 的 cacheVariables，用于恢复编译配置。 */
+export async function managedPresetVariables(
+  root: string,
+): Promise<Record<string, string> | undefined> {
+  for (const file of ["CMakePresets.json", "CMakeUserPresets.json"]) {
+    try {
+      const raw = await fs.readFile(join(root, file), "utf8")
+      const data = parse(raw, [], {
+        allowTrailingComma: true,
+        disallowComments: false,
+      }) as {
+        configurePresets?: {
+          name?: unknown
+          cacheVariables?: Record<string, unknown>
+        }[]
+      }
+      const preset = (data?.configurePresets ?? []).find(
+        (x) => x?.name === "cpp-plus",
+      )
+      if (!preset?.cacheVariables) continue
+      const vars: Record<string, string> = {}
+      for (const [key, value] of Object.entries(preset.cacheVariables))
+        if (typeof value === "string") vars[key] = value
+      return vars
+    } catch {}
+  }
+  return undefined
+}

@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises"
 import { isAbsolute, join, resolve, relative as rel } from "node:path"
 import { run as execute, read, exists, commit, safe, json, patch } from "./io"
-import { Project, Options } from "./model"
+import { Project, Options, suggestedBuildDirectory } from "./model"
 import { targets, ignored, isC } from "./inspect"
 import {
   analysisSettings,
@@ -10,6 +10,7 @@ import {
   compileConfigActive,
   configuredCompilers,
   direct,
+  MANAGED_CMAKE_VARIABLES,
   cmakeArgs,
   formatPlan,
   planFor,
@@ -48,6 +49,67 @@ export type EngineHooks = {
   build?: (p: Project, o: Options, log: Log) => Promise<void>
 }
 export type ApplyIntent = PlanIntent
+
+const ELF_MACHINE_NAMES: Record<number, string> = {
+  3: "x86",
+  8: "MIPS",
+  20: "PowerPC",
+  21: "PowerPC64",
+  40: "ARM",
+  62: "x86-64",
+  183: "AArch64",
+  243: "RISC-V",
+}
+
+/** 由三元组前缀或 Node 架构名推导 ELF e_machine。 */
+export function elfMachineForTarget(
+  target: string,
+): { code: number; name: string } | undefined {
+  const token = target.trim().toLowerCase().split("-")[0]
+  if (!token) return undefined
+  if (/^(aarch64|arm64)/.test(token))
+    return { code: 183, name: ELF_MACHINE_NAMES[183] }
+  if (/^arm/.test(token)) return { code: 40, name: ELF_MACHINE_NAMES[40] }
+  if (/^riscv/.test(token)) return { code: 243, name: ELF_MACHINE_NAMES[243] }
+  if (/^(x86_64|amd64|x64)/.test(token))
+    return { code: 62, name: ELF_MACHINE_NAMES[62] }
+  if (/^(i[3-6]86|x86|ia32)/.test(token))
+    return { code: 3, name: ELF_MACHINE_NAMES[3] }
+  return undefined
+}
+
+async function readElfMachine(file: string): Promise<number | undefined> {
+  let handle
+  try {
+    handle = await fs.open(file, "r")
+    const header = Buffer.alloc(20)
+    const { bytesRead } = await handle.read(header, 0, 20, 0)
+    if (bytesRead < 20 || header.subarray(0, 4).toString("hex") !== "7f454c46")
+      return undefined
+    const little = header[5] !== 2
+    return little ? header.readUInt16LE(18) : header.readUInt16BE(18)
+  } finally {
+    await handle?.close()
+  }
+}
+
+async function expectedElfMachine(
+  root: string,
+  o: Options,
+  dbdir: string,
+): Promise<{ code: number; name: string } | undefined> {
+  if (o.mode !== "CMake") return undefined
+  const env = o.targetEnv ?? "native"
+  if (env === "cross") return elfMachineForTarget(o.targetTriple ?? "")
+  if (env === "native") return elfMachineForTarget(process.arch)
+  const binary = await configuredCompilers(root, dbdir)
+  const compiler = binary.c || binary.cxx
+  if (!compiler) return undefined
+  const triple = (await execute(root, compiler, ["-dumpmachine"]).catch(() => ""))
+    .trim()
+    .split(/\r?\n/)[0]
+  return triple ? elfMachineForTarget(triple) : undefined
+}
 
 async function executables(
   root: string,
@@ -98,10 +160,12 @@ export async function preflight(p: Project, o: Options) {
     if (cache && !custom && compileConfigActive(p, o)) {
       const vars = cmakeVars(p, o)
       const configured = await configuredCompilers(root, dir)
-      const cached = (key: string) =>
-        cache
-          .match(new RegExp(`^${key}:[^=]+=(.*)$`, "m"))?.[1]
-          ?.trim()
+      const cacheValues = new Map<string, string>()
+      for (const line of cache.split(/\r?\n/)) {
+        const match = line.match(/^([A-Za-z0-9_]+):[^=]+=(.*)$/)
+        if (match) cacheValues.set(match[1], match[2].trim())
+      }
+      const cached = (key: string) => cacheValues.get(key)
       const actualPath = async (value: string) => {
         let bin = value
         if (!isAbsolute(bin)) {
@@ -114,41 +178,64 @@ export async function preflight(p: Project, o: Options) {
         return fs.realpath(bin).catch(() => bin)
       }
       const changed: string[] = []
-      for (const [key, have] of [
-        ["CMAKE_C_COMPILER", configured.c],
-        ["CMAKE_CXX_COMPILER", configured.cxx],
-      ] as const) {
-        const want = vars[key]
-        if (!want || !have) continue
-        const a = await actualPath(want)
-        const b = await actualPath(have)
-        if (!a) throw Error("找不到编译器 " + want)
-        if (a !== b) changed.push(key)
+      const toolchainMode = (o.targetEnv ?? "native") === "toolchain"
+      if (!toolchainMode) {
+        for (const [key, have] of [
+          ["CMAKE_C_COMPILER", configured.c],
+          ["CMAKE_CXX_COMPILER", configured.cxx],
+        ] as const) {
+          const want = vars[key]
+          if (!want || !have) continue
+          const a = await actualPath(want)
+          const b = await actualPath(have)
+          if (!a) throw Error("找不到编译器 " + want)
+          if (a !== b) changed.push(key)
+        }
       }
-      for (const key of [
+      const managedKeys = toolchainMode
+        ? [
+            "CPPPLUS_TARGET_ENV",
+            "CMAKE_TOOLCHAIN_FILE",
+            "VCPKG_CHAINLOAD_TOOLCHAIN_FILE",
+            "VCPKG_TARGET_TRIPLET",
+          ]
+        : MANAGED_CMAKE_VARIABLES.filter(
+            (key) =>
+              key !== "CMAKE_C_COMPILER" && key !== "CMAKE_CXX_COMPILER",
+          )
+      const pathKeys = new Set([
         "CMAKE_TOOLCHAIN_FILE",
+        "VCPKG_CHAINLOAD_TOOLCHAIN_FILE",
         "CMAKE_SYSROOT",
-      ]) {
+        "CMAKE_FIND_ROOT_PATH",
+      ])
+      const legacyMarker = !cached("CPPPLUS_TARGET_ENV")
+      for (const key of managedKeys) {
         const want = vars[key]
         const have = cached(key)
-        if (!want || !have) continue
-        if (resolve(root, have) !== resolve(root, want)) changed.push(key)
-      }
-      for (const key of [
-        "CMAKE_SYSTEM_NAME",
-        "CMAKE_SYSTEM_PROCESSOR",
-        "CMAKE_C_COMPILER_TARGET",
-        "CMAKE_CXX_COMPILER_TARGET",
-      ]) {
-        const want = vars[key]
-        const have = cached(key)
-        if (want && have && want !== have) changed.push(key)
+        if (want === undefined && have === undefined) continue
+        if (
+          legacyMarker &&
+          (key === "CPPPLUS_TARGET_ENV" || key === "CPPPLUS_TARGET_TRIPLE") &&
+          want &&
+          !have
+        )
+          continue
+        if (want === undefined || have === undefined) {
+          changed.push(key)
+          continue
+        }
+        if (pathKeys.has(key)) {
+          if (resolve(root, have) !== resolve(root, want)) changed.push(key)
+        } else if (want !== have) changed.push(key)
       }
       if (changed.length)
         throw Error(
           "编译器或工具链已变更，当前构建目录的 CMakeCache 属于旧配置（" +
             changed.join("、") +
-            "）。请更换构建目录后重试",
+            "）。请改用独立构建目录，例如 " +
+            suggestedBuildDirectory(o) +
+            " 后重试",
         )
     }
     if (
@@ -158,6 +245,39 @@ export async function preflight(p: Project, o: Options) {
       throw Error("请在工具链页面安装 vcpkg 或指定根目录")
   }
   if (o.mode === "Make" && !p.make) throw Error("找不到 Makefile")
+}
+
+function vcpkgArchitecture(o: Options) {
+  const env = o.targetEnv ?? "native"
+  if (env !== "native") return (o.vcpkgTriplet ?? "").trim().split("-")[0] || undefined
+  return (
+    { x64: "x64", arm64: "arm64", ia32: "x86", arm: "arm" } as Record<
+      string,
+      string
+    >
+  )[process.arch] ?? process.arch
+}
+
+/** 按包名与 Architecture 检查 vcpkg status，避免把其他架构的包当作已满足。 */
+export function missingVcpkgPorts(
+  status: string | null,
+  ports: string[],
+  architecture?: string,
+) {
+  const installed = new Map<string, Set<string>>()
+  for (const block of status?.split(/\r?\n\r?\n/) ?? []) {
+    if (!block.includes("Status: install ok installed")) continue
+    const name = block.match(/^Package: (.+)$/m)?.[1]?.trim()
+    if (!name) continue
+    const arch = block.match(/^Architecture: (.+)$/m)?.[1]?.trim() ?? ""
+    if (!installed.has(name)) installed.set(name, new Set())
+    installed.get(name)!.add(arch)
+  }
+  return ports.filter((name) => {
+    const arches = installed.get(name)
+    if (!arches) return true
+    return !!architecture && !arches.has(architecture)
+  })
 }
 
 /** 配置完成后把 CMake Tools 实际使用的构建目录同步到选项与分析工具配置。 */
@@ -273,16 +393,14 @@ export async function applyConfig(
         cache?.match(/^VCPKG_INSTALLED_DIR:PATH=(.+)$/m)?.[1] ??
         join(buildDir, "vcpkg_installed")
       const status = await read(join(location, "vcpkg/status"))
-      const installed = new Set(
-        status
-          ?.split(/\r?\n\r?\n/)
-          .filter((s) => s.includes("Status: install ok installed"))
-          .map((s) => s.match(/^Package: (.+)$/m)?.[1]),
-      )
-      const missing = o.ports.filter((name) => !installed.has(name))
+      const architecture = vcpkgArchitecture(o)
+      const missing = missingVcpkgPorts(status, o.ports, architecture)
       if (missing.length)
         throw Error(
-          "vcpkg 未安装以下依赖，请检查工具链和清单配置 " + missing.join(", "),
+          "vcpkg 未安装目标架构 " +
+            (architecture ?? "未知") +
+            " 的以下依赖，请检查工具链和清单配置 " +
+            missing.join(", "),
         )
       log("✓ 已验证 vcpkg 依赖 · " + o.ports.join(", "))
     }
@@ -392,17 +510,37 @@ export async function verify(
     }
   }
   log("✓ 构建成功")
+  const expectedElf = await expectedElfMachine(root, o, dbdir)
+  if (o.mode === "CMake" && !expectedElf)
+    log("⚠ 无法识别目标架构，跳过 ELF 架构检查")
   const crossTarget =
     o.mode === "CMake" && (o.targetEnv ?? "native") !== "native"
   if (crossTarget)
     log("⚠ 交叉编译或自定义 Toolchain 目标，跳过本机 GDB 符号检查")
   for (const file of bins) {
-    if (crossTarget) continue
     if (!(await exists(join(root, file)))) {
       if (o.mode !== "CMake") throw Error("未找到调试程序 " + file)
       log("⚠ 未找到调试程序（可能未包含在默认构建中），跳过符号检查 · " + file)
       continue
     }
+    if (expectedElf) {
+      const actualMachine = await readElfMachine(join(root, file))
+      if (actualMachine === undefined)
+        throw Error("无法读取 ELF 架构信息 · " + file)
+      const actualName =
+        ELF_MACHINE_NAMES[actualMachine] ?? "e_machine=" + actualMachine
+      if (actualMachine !== expectedElf.code)
+        throw Error(
+          "目标架构不匹配：预期 " +
+            expectedElf.name +
+            "，实际 " +
+            actualName +
+            " · " +
+            file,
+        )
+      log("✓ 产物架构 · " + file + " · " + actualName)
+    }
+    if (crossTarget) continue
     let out = ""
     try {
       out = await run(root, "gdb", [

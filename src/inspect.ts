@@ -9,6 +9,7 @@ import {
 } from "node:path"
 import { homedir } from "node:os"
 import { run, read, exists, json, relative } from "./io"
+import { managedPresetVariables } from "./presets"
 import { cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
@@ -42,6 +43,163 @@ function cmakeEditable(model: CmakeModel) {
 }
 export const compilers = compilerBins
 export const std = (o: Options, c: boolean) => (c ? "c" + o.c : "c++" + o.cpp)
+
+function restoreCompileFromPreset(
+  vars: Record<string, string>,
+  o: Options,
+  saved: Partial<Options>,
+) {
+  if (saved.targetEnv !== undefined || !Object.keys(vars).length) return
+  const cc = vars.CMAKE_C_COMPILER ?? ""
+  const cxx = vars.CMAKE_CXX_COMPILER ?? ""
+  const ccName = basename(cc)
+  const cxxName = basename(cxx)
+  if (vars.CMAKE_C_STANDARD) o.c = vars.CMAKE_C_STANDARD
+  if (vars.CMAKE_CXX_STANDARD) o.cpp = vars.CMAKE_CXX_STANDARD
+  const toolchainFile =
+    vars.VCPKG_CHAINLOAD_TOOLCHAIN_FILE ||
+    (vars.CMAKE_TOOLCHAIN_FILE &&
+    !/vcpkg\.cmake$/i.test(vars.CMAKE_TOOLCHAIN_FILE)
+      ? vars.CMAKE_TOOLCHAIN_FILE
+      : "")
+  const env: "native" | "cross" | "toolchain" =
+    vars.CPPPLUS_TARGET_ENV === "cross" ||
+    vars.CPPPLUS_TARGET_ENV === "toolchain"
+      ? vars.CPPPLUS_TARGET_ENV
+      : toolchainFile
+        ? "toolchain"
+        : vars.CMAKE_SYSTEM_NAME ||
+            vars.CMAKE_SYSTEM_PROCESSOR ||
+            vars.CMAKE_C_COMPILER_TARGET ||
+            vars.CMAKE_CXX_COMPILER_TARGET ||
+            vars.CMAKE_SYSROOT
+          ? "cross"
+          : "native"
+  o.targetEnv = env
+  if (env === "native") {
+    if (ccName.startsWith("clang") || cxxName.startsWith("clang"))
+      o.compiler = "Clang"
+    else if (ccName === "gcc" && cxxName === "g++") o.compiler = "GCC"
+    else if (cc || cxx) {
+      o.compiler = "Custom"
+      if (cc) o.cc = cc
+      if (cxx) o.cxx = cxx
+    }
+    return
+  }
+  if (env === "toolchain") {
+    o.toolchainFile = toolchainFile
+    o.vcpkgTriplet = vars.VCPKG_TARGET_TRIPLET ?? ""
+    return
+  }
+  let triple = vars.CPPPLUS_TARGET_TRIPLE ?? ""
+  if (!triple) triple = vars.CMAKE_C_COMPILER_TARGET || vars.CMAKE_CXX_COMPILER_TARGET || ""
+  if (!triple) {
+    const fromC = ccName.endsWith("-gcc") ? ccName.slice(0, -4) : ""
+    const fromCXX = cxxName.endsWith("-g++") ? cxxName.slice(0, -4) : ""
+    if (fromC && fromC === fromCXX) triple = fromC
+  }
+  if (!triple) triple = vars.CMAKE_SYSTEM_PROCESSOR ?? ""
+  o.targetTriple = triple
+  o.sysroot = vars.CMAKE_SYSROOT ?? ""
+  o.vcpkgTriplet = vars.VCPKG_TARGET_TRIPLET ?? ""
+  o.toolchainFile = ""
+  if (cxxName.startsWith("clang") || ccName.startsWith("clang"))
+    o.compiler = "Clang"
+  else if (
+    triple &&
+    ccName === triple + "-gcc" &&
+    cxxName === triple + "-g++"
+  )
+    o.compiler = "GCC"
+  else {
+    o.compiler = "Custom"
+    if (cc) o.cc = cc
+    if (cxx) o.cxx = cxx
+  }
+}
+
+function compilerRoles(o: Options, includeDefaults: boolean) {
+  const roles = new Map<string, boolean>()
+  if (includeDefaults) {
+    roles.set("gcc", false)
+    roles.set("g++", true)
+    roles.set("clang", false)
+    roles.set("clang++", true)
+  }
+  const [cc, cxx] = compilers(o)
+  if (cc) roles.set(cc, false)
+  if (cxx) roles.set(cxx, true)
+  return roles
+}
+
+async function probeCompilerVersions(root: string, bins: string[]) {
+  const versions: Record<string, string> = {}
+  await Promise.all(
+    bins.map(async (bin) => {
+      const out = await run(root, bin, ["--version"], 6000).catch(() => "")
+      versions[bin] =
+        out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ||
+        out.split("\n")[0].slice(0, 40)
+    }),
+  )
+  return versions
+}
+
+async function probeStandards(
+  root: string,
+  o: Options,
+  roles: Map<string, boolean>,
+) {
+  const standards: Record<string, string[]> = {}
+  const targetFlags: string[] = []
+  if (o.mode === "CMake" && o.targetEnv === "cross") {
+    if (o.compiler === "Clang" && o.targetTriple)
+      targetFlags.push("--target=" + o.targetTriple)
+    if (o.sysroot) targetFlags.push("--sysroot=" + resolve(root, o.sysroot))
+  }
+  await Promise.all(
+    [...roles.entries()].map(async ([bin, cpp]) => {
+      const valid = []
+      for (const s of cpp ? cppVersions : cVersions) {
+        const lang = cpp ? "c++" : "c"
+        try {
+          await run(
+            root,
+            bin,
+            [
+              ...targetFlags,
+              "-std=" + lang + s,
+              "-x",
+              lang,
+              "-fsyntax-only",
+              "-",
+            ],
+            4000,
+          )
+          valid.push(s)
+        } catch {}
+      }
+      standards[bin] = valid
+    }),
+  )
+  return standards
+}
+
+/** 使用当前页面选项探测编译器版本和标准，不修改 workspaceState。 */
+export async function probeCompilers(root: string, o: Options) {
+  const roles = compilerRoles(o, false)
+  const versions = await probeCompilerVersions(root, [...roles.keys()])
+  return {
+    versions,
+    standards: await probeStandards(
+      root,
+      o,
+      new Map([...roles].filter(([bin]) => !!versions[bin])),
+    ),
+  }
+}
+
 export async function targets(root: string, dir: string) {
   const build = isAbsolute(dir) ? dir : join(root, relative(dir))
   const folder = join(build, ".cmake/api/v1/reply")
@@ -175,6 +333,12 @@ export async function discover(
       if (typeof stored?.[name] === "string") o.links[name] = stored[name]
     o.useVcpkg = true
   }
+  if (hasCppPlus)
+    restoreCompileFromPreset(
+      (await managedPresetVariables(root)) ?? {},
+      o,
+      saved,
+    )
   if (parsed)
     o.system = [
       ...new Set(
@@ -201,16 +365,13 @@ export async function discover(
         out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || out.split("\n")[0].slice(0, 40)
     }),
   )
-  const [selectedCC, selectedCXX] = compilers(o)
-  const selectedBins = [selectedCC, selectedCXX].filter(Boolean)
-  await Promise.all(
-    selectedBins.map(async (bin) => {
-      if (bin in versions) return
-      const out = await run(root, bin, ["--version"], 6000).catch(() => "")
-      versions[bin] =
-        out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ||
-        out.split("\n")[0].slice(0, 40)
-    }),
+  const roles = compilerRoles(o, true)
+  Object.assign(
+    versions,
+    await probeCompilerVersions(
+      root,
+      [...roles.keys()].filter((bin) => !(bin in versions)),
+    ),
   )
   if (!saved.generator) {
     const cache = await read(join(root, o.directory, "CMakeCache.txt"))
@@ -219,33 +380,10 @@ export async function discover(
       o.generator = generator
     else if (!versions.ninja) o.generator = "Unix Makefiles"
   }
-  const standards: Record<string, string[]> = {}
-  await Promise.all(
-    [...new Set(["gcc", "g++", "clang", "clang++", ...selectedBins])].map(async (bin) => {
-      if (!versions[bin]) return
-      const cpp = bin.endsWith("++")
-      const valid = []
-      const targetFlags: string[] = []
-      if (o.mode === "CMake" && o.targetEnv === "cross") {
-        if (o.compiler === "Clang" && o.targetTriple)
-          targetFlags.push("--target=" + o.targetTriple)
-        if (o.sysroot)
-          targetFlags.push("--sysroot=" + resolve(root, o.sysroot))
-      }
-      for (const s of cpp ? cppVersions : cVersions) {
-        const lang = cpp ? "c++" : "c"
-        try {
-          await run(
-            root,
-            bin,
-            [...targetFlags, "-std=" + lang + s, "-x", lang, "-fsyntax-only", "-"],
-            4000,
-          )
-          valid.push(s)
-        } catch {}
-      }
-      standards[bin] = valid
-    }),
+  const standards = await probeStandards(
+    root,
+    o,
+    new Map([...roles].filter(([bin]) => !!versions[bin])),
   )
   return {
     root,

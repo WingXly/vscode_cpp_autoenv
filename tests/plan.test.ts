@@ -7,11 +7,17 @@ import {
   assertCmakeUnchanged,
   analysisSettings,
   cmakeVars,
+  compileConfigActive,
   formatPlan,
   planFor,
   previewCmakeModel,
 } from "../src/generate"
-import { applyConfig, syncBuildDirectory } from "../src/engine"
+import {
+  applyConfig,
+  elfMachineForTarget,
+  missingVcpkgPorts,
+  syncBuildDirectory,
+} from "../src/engine"
 import { Options, Project, compilerBins, defaults, pack } from "../src/model"
 import { commit, restore, json } from "../src/io"
 import {
@@ -419,6 +425,8 @@ test("交叉编译、自定义 Toolchain 与 vcpkg 串联的 CMake 变量", asyn
   assert.equal(vars.CMAKE_CXX_COMPILER, "aarch64-linux-gnu-g++")
   assert.equal(vars.CMAKE_SYSTEM_NAME, "Linux")
   assert.equal(vars.CMAKE_SYSTEM_PROCESSOR, "aarch64")
+  assert.equal(vars.CPPPLUS_TARGET_ENV, "cross")
+  assert.equal(vars.CPPPLUS_TARGET_TRIPLE, "aarch64-linux-gnu")
   assert.equal(vars.CMAKE_CXX_STANDARD, cross.cpp)
   assert.equal(cmakeVars(p, { ...cross, compiler: "Clang" }).CMAKE_C_COMPILER_TARGET, "aarch64-linux-gnu")
   assert.throws(() => cmakeVars(p, { ...cross, targetTriple: "" }), /目标三元组/)
@@ -436,6 +444,7 @@ test("交叉编译、自定义 Toolchain 与 vcpkg 串联的 CMake 变量", asyn
   assert.equal(vars2.CMAKE_TOOLCHAIN_FILE, "/opt/vcpkg/scripts/buildsystems/vcpkg.cmake")
   assert.equal(vars2.VCPKG_CHAINLOAD_TOOLCHAIN_FILE, join(p.root, "cmake/toolchain.cmake").replace(/\\/g, "/"))
   assert.equal(vars2.VCPKG_TARGET_TRIPLET, "arm64-linux")
+  assert.equal(vars2.CPPPLUS_TARGET_ENV, "toolchain")
   assert.equal(vars2.CMAKE_C_COMPILER, undefined)
   assert.throws(
     () => cmakeVars(p, { ...toolchain, vcpkgTriplet: "" }),
@@ -459,4 +468,124 @@ test("clangd query-driver 仅保留当前编译器且重复应用会替换", asy
   assert.ok(args.includes("--log=verbose"))
   assert.ok(!args.includes("--query-driver=/old/compiler"))
   assert.ok(args.includes("--query-driver=/usr/bin/arm-linux-gnueabihf-gcc,/usr/bin/arm-linux-gnueabihf-g++"))
+})
+
+test("关闭受管 Preset 时清理当前模式不再使用的托管 CMake 变量", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const file = join(p.root, ".vscode", "settings.json")
+  await mkdir(join(p.root, ".vscode"), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      "cmake.useCMakePresets": "always",
+      "cmake.configureSettings": {
+        USER_FLAG: "keep",
+        CMAKE_C_COMPILER: "old-gcc",
+        CMAKE_SYSTEM_PROCESSOR: "aarch64",
+        CMAKE_CXX_COMPILER_TARGET: "aarch64-linux-gnu",
+        CMAKE_SYSROOT: "/opt/target",
+        CMAKE_FIND_ROOT_PATH_MODE_LIBRARY: "ONLY",
+        VCPKG_CHAINLOAD_TOOLCHAIN_FILE: "/tmp/chain.cmake",
+        VCPKG_TARGET_TRIPLET: "arm64-linux",
+      },
+    }),
+  )
+  const o = { ...p.options, preset: false, targetEnv: "native" as const }
+  const plan = await planFor(p, o)
+  const settings = json(
+    plan.changes.find((c) => c.file === ".vscode/settings.json")!.after,
+  )
+  const vars = settings["cmake.configureSettings"]
+  assert.equal(vars.USER_FLAG, "keep")
+  for (const key of [
+    "CMAKE_SYSTEM_PROCESSOR",
+    "CMAKE_CXX_COMPILER_TARGET",
+    "CMAKE_SYSROOT",
+    "CMAKE_FIND_ROOT_PATH_MODE_LIBRARY",
+    "VCPKG_CHAINLOAD_TOOLCHAIN_FILE",
+    "VCPKG_TARGET_TRIPLET",
+    "CPPPLUS_TARGET_ENV",
+    "CPPPLUS_TARGET_TRIPLE",
+  ])
+    assert.equal(vars[key], undefined, key)
+  assert.equal(vars.CMAKE_C_COMPILER, "gcc")
+  assert.equal(vars.CMAKE_CXX_COMPILER, "g++")
+})
+
+test("受管 Preset 恢复旧格式交叉编译配置，且托管标记与写入条件一致", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const lists = parseCmakeText(
+    "cmake_minimum_required(VERSION 3.20)\nproject(app LANGUAGES CXX)\nadd_executable(app main.cpp)\n",
+  )
+  await writeFile(join(p.root, "CMakeLists.txt"), renderCmake(lists))
+  await writeFile(join(p.root, "main.cpp"), "int main(){return 0;}\n")
+  await writeFile(
+    join(p.root, "CMakePresets.json"),
+    JSON.stringify({
+      version: 2,
+      configurePresets: [
+        {
+          name: "cpp-plus",
+          generator: "Ninja",
+          binaryDir: "${sourceDir}/build",
+          cacheVariables: {
+            CMAKE_SYSTEM_NAME: "Linux",
+            CMAKE_SYSTEM_PROCESSOR: "arm",
+            CMAKE_C_COMPILER: "arm-linux-gnueabihf-gcc",
+            CMAKE_CXX_COMPILER: "arm-linux-gnueabihf-g++",
+            CMAKE_CXX_STANDARD: "20",
+            CMAKE_SYSROOT: "/opt/sysroot",
+            VCPKG_TARGET_TRIPLET: "arm-linux",
+          },
+        },
+      ],
+    }),
+  )
+  const restored = await discover(p.root)
+  assert.equal(restored.options.targetEnv, "cross")
+  assert.equal(restored.options.targetTriple, "arm-linux-gnueabihf")
+  assert.equal(restored.options.compiler, "GCC")
+  assert.equal(restored.options.cpp, "20")
+  assert.equal(restored.options.sysroot, "/opt/sysroot")
+  assert.equal(restored.options.vcpkgTriplet, "arm-linux")
+  const managed: Project = {
+    ...restored,
+    existing: true,
+    managed: true,
+  }
+  assert.equal(
+    compileConfigActive(managed, {
+      ...restored.options,
+      preset: true,
+      standardOverride: false,
+    }),
+    true,
+  )
+  assert.equal(
+    compileConfigActive(managed, {
+      ...restored.options,
+      preset: false,
+      standardOverride: false,
+    }),
+    false,
+  )
+})
+
+test("ELF 架构映射与 vcpkg Architecture 校验", () => {
+  assert.equal(elfMachineForTarget("arm-linux-gnueabihf")?.code, 40)
+  assert.equal(elfMachineForTarget("aarch64-linux-gnu")?.code, 183)
+  assert.equal(elfMachineForTarget("riscv64-linux-gnu")?.code, 243)
+  assert.equal(elfMachineForTarget("x86_64-linux-gnu")?.code, 62)
+  const status = [
+    "Package: fmt\nArchitecture: x64\nStatus: install ok installed\n",
+    "Package: zlib\nArchitecture: arm64\nStatus: install ok installed\n",
+  ].join("\n")
+  assert.deepEqual(missingVcpkgPorts(status, ["fmt", "zlib"], "arm64"), ["fmt"])
+  assert.deepEqual(missingVcpkgPorts(status, ["fmt"], "x64"), [])
+  assert.deepEqual(missingVcpkgPorts(status, ["fmt", "missing"], "x64"), [
+    "missing",
+  ])
+  assert.deepEqual(missingVcpkgPorts(null, ["fmt"], "x64"), ["fmt"])
 })

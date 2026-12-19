@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises"
 import { join, basename, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, exists, restore, read } from "./io"
-import { discover, ignored, targets } from "./inspect"
+import { discover, ignored, probeCompilers, targets } from "./inspect"
 import {
   assertCmakeUnchanged,
   planFor,
@@ -381,6 +381,13 @@ export function activate(ctx: v.ExtensionContext) {
       case "verify": {
         const latest = p.options.mode === "CMake" ? await scan(root) : p
         await verify(latest, latest.options, log, hooks)
+        break
+      }
+      case "probe": {
+        void send("probe", {
+          root,
+          ...(await probeCompilers(root, o)),
+        })
         break
       }
       case "undo": {
