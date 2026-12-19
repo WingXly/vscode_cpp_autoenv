@@ -1,12 +1,21 @@
 import * as v from "vscode"
 import { Installer } from "./installer"
 import * as fs from "node:fs/promises"
-import { join, basename } from "node:path"
+import { join, basename, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, exists, restore, read } from "./io"
 import { discover, ignored } from "./inspect"
-import { planFor, selectDirectory } from "./generate"
+import { planFor, previewCmakeModel, selectDirectory } from "./generate"
 import { applyConfig, verify } from "./engine"
+import type { ApplyIntent, EngineHooks } from "./engine"
+import { renderCmake } from "./cmake"
+import type { CmakeModel } from "./cmake"
+import {
+  buildWithCMakeTools,
+  configuredBuildDirectory,
+  configureWithCMakeTools,
+  firstConfigurePreset,
+} from "./cmaketools"
 import { aptCommand, aptPreview, search } from "./packages"
 import { Project, Options, pack, tools } from "./model"
 const title = "C/C++ Extension Pack++"
@@ -47,12 +56,28 @@ export function activate(ctx: v.ExtensionContext) {
     output.appendLine(line)
     void send("log", line)
   }
+  const hooks: EngineHooks = {
+    configure: (p, o, write) => configureWithCMakeTools(p.root, o, write),
+    build: (p, o, write) => buildWithCMakeTools(p.root, o, write),
+  }
   async function scan(root: string) {
     const p = await discover(
       root,
       ctx.workspaceState.get<Options>(key(root)),
       roots(),
     )
+    if (p.options.mode === "CMake" && !p.cmake)
+      p.cmake = previewCmakeModel(p, p.options)
+    if (p.options.mode === "CMake" && p.existing) {
+      const build =
+        (await configuredBuildDirectory(root)) ??
+        (await firstConfigurePreset(root))?.binaryDir
+      if (build) {
+        const rel = pathRelative(root, build).replace(/\\/g, "/")
+        if (rel && rel !== "." && !rel.startsWith("..") && !rel.startsWith("/"))
+          p.options.directory = rel
+      }
+    }
     p.snap = await exists(snapshot(root))
     p.env =
       (v.env.remoteName ? v.env.remoteName + " · " : "") +
@@ -66,11 +91,23 @@ export function activate(ctx: v.ExtensionContext) {
     )
     if (doc) throw Error("请先保存 " + basename(doc.fileName))
   }
-  async function apply(p: Project, o: Options, test: boolean) {
+  async function apply(
+    p: Project,
+    o: Options,
+    test: boolean,
+    intent: ApplyIntent = {},
+  ) {
     checkEditors(p.root)
     const k = key(p.root)
     const previous = ctx.workspaceState.get<Options>(k)
-    const changes = await applyConfig(p, o, snapshot(p.root), log)
+    const changes = await applyConfig(
+      p,
+      o,
+      snapshot(p.root),
+      log,
+      intent,
+      hooks,
+    )
     if (changes.length)
       await ctx.workspaceState.update(k + ".before", previous ?? null)
     await ctx.workspaceState.update(k, o)
@@ -86,7 +123,7 @@ export function activate(ctx: v.ExtensionContext) {
           if (x) void v.commands.executeCommand("workbench.action.reloadWindow")
         })
     const latest = await scan(p.root)
-    if (test) await verify(latest, o, log)
+    if (test) await verify(latest, o, log, hooks)
     return latest
   }
   async function dialog(message: string, label: string, detail?: string) {
@@ -124,6 +161,37 @@ export function activate(ctx: v.ExtensionContext) {
     t.show()
     log("已交给终端，完成后请重新检测 · " + display)
   }
+  async function backupName(root: string) {
+    let name = "CMakeLists.txt.bak"
+    if (await exists(join(root, name))) {
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[-:T]/g, "")
+        .slice(0, 14)
+      name = "CMakeLists.txt.bak-" + stamp
+      let n = 1
+      while (await exists(join(root, name)))
+        name = "CMakeLists.txt.bak-" + stamp + "-" + n++
+    }
+    return name
+  }
+  function cmakeDynamics(model: CmakeModel) {
+    let count = 0
+    for (const target of model.targets)
+      for (const list of [
+        target.sources,
+        target.includes,
+        target.compileFeatures,
+        target.defines,
+        target.compileOptions,
+        target.linkOptions,
+        target.links,
+      ])
+        count += list.filter((x) => x.dynamic).length
+    for (const entry of model.pkgConfig)
+      count += entry.modules.filter((x) => x.dynamic).length
+    return count
+  }
   async function action(m: any) {
     let root = project?.root ?? roots()[0]
     if (m.type === "scan" && roots().includes(m.root)) root = m.root
@@ -142,7 +210,9 @@ export function activate(ctx: v.ExtensionContext) {
     switch (m.type) {
       case "preview": {
         await selectDirectory(p, o)
-        preview = (await planFor(p, o)).changes
+        preview = (
+          await planFor(p, o, m.cmake ? { cmake: m.cmake } : {})
+        ).changes
         void send(
           "preview",
           preview.map((c) => ({
@@ -151,6 +221,83 @@ export function activate(ctx: v.ExtensionContext) {
             after: c.after?.slice(0, 9000),
           })),
         )
+        break
+      }
+      case "format": {
+        if (!p.existing || p.managed)
+          throw Error("当前没有需要转换的未托管 CMakeLists.txt")
+        if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
+        let generated: string
+        try {
+          generated = renderCmake(p.cmake)
+        } catch (e) {
+          throw Error(
+            "生成 CMakeLists.txt 失败：" +
+              (e instanceof Error ? e.message : String(e)),
+          )
+        }
+        const unsupported = p.cmake.unsupported ?? []
+        const dynamic = cmakeDynamics(p.cmake)
+        const detail = [
+          "将按受管规范格式重新生成 CMakeLists.txt（" +
+            generated.split("\n").length +
+            " 行），并在首行加入受管标记。",
+          "新文件包含 " +
+            p.cmake.targets.length +
+            " 个目标、" +
+            p.cmake.packages.length +
+            " 个 find_package 声明。",
+          unsupported.length
+            ? "以下 " +
+              unsupported.length +
+              " 条命令/写法未识别，不会写入新文件：\n" +
+              [
+                ...new Set(
+                  unsupported.map(
+                    (x) =>
+                      x.command +
+                      (x.reason ? "（" + x.reason + "）" : ""),
+                  ),
+                ),
+              ]
+                .slice(0, 12)
+                .join("、")
+            : "未发现未识别的 CMake 命令。",
+          dynamic > 0
+            ? "另有 " +
+              dynamic +
+              " 个变量/生成表达式条目无法静态确定，不会写入新文件。"
+            : "",
+          p.cmake.targets.length
+            ? ""
+            : "没有识别到 add_executable / add_library 目标；生成后的文件暂无构建目标，请确认后再接管。",
+          "保留备份后可在工程根目录找回原文件；新文件成为受管文件后，可直接从面板修改源文件、头文件目录和依赖。",
+        ]
+          .filter(Boolean)
+          .join("\n\n")
+        const choice = await v.window.showWarningMessage(
+          "生成格式化 CMakeLists.txt？",
+          { modal: true, detail },
+          "保留备份并生成",
+          "直接生成",
+        )
+        if (!choice) return
+        const backup =
+          choice === "保留备份并生成" ? await backupName(root) : null
+        preview = []
+        try {
+          project = await apply(p, o, false, {
+            cmake: p.cmake,
+            format: true,
+            backup,
+          })
+          log("已生成受管 CMakeLists.txt · " + root)
+        } catch (e) {
+          project = await scan(root)
+          void send("failed", project)
+          throw e
+        }
+        void send("project", project)
         break
       }
       case "diff": {
@@ -182,7 +329,12 @@ export function activate(ctx: v.ExtensionContext) {
           }
         preview = []
         try {
-          project = await apply(p, o, m.type === "validate")
+          project = await apply(
+            p,
+            o,
+            m.type === "validate",
+            m.cmake ? { cmake: m.cmake } : {},
+          )
           log("配置已应用 · " + root)
         } catch (e) {
           project = await scan(root)
@@ -193,7 +345,7 @@ export function activate(ctx: v.ExtensionContext) {
         break
       }
       case "verify":
-        await verify(p, p.options, log)
+        await verify(p, p.options, log, hooks)
         break
       case "undo": {
         preview = []

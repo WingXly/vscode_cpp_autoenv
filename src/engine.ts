@@ -9,8 +9,20 @@ import {
   planFor,
   selectDirectory,
   buildEnv,
+  PlanIntent,
 } from "./generate"
+import type { CmakeModel } from "./cmake"
 export type Log = (line: string) => void
+export type EngineHooks = {
+  configure?: (p: Project, o: Options, log: Log) => Promise<void>
+  build?: (p: Project, o: Options, log: Log) => Promise<void>
+}
+export type ApplyIntent = PlanIntent & {
+  format?: boolean
+  cmake?: CmakeModel
+  backup?: string | null
+}
+
 async function executables(
   root: string,
   sub = "",
@@ -59,38 +71,57 @@ export async function preflight(p: Project, o: Options) {
   }
   if (o.mode === "Make" && !p.make) throw Error("找不到 Makefile")
 }
+
 export async function applyConfig(
   p: Project,
   o: Options,
   snapshot: string,
   log: Log,
+  intent: ApplyIntent = {},
+  hooks: EngineHooks = {},
 ) {
   const initialDir = o.directory
   await selectDirectory(p, o)
   if (o.directory !== initialDir) log("为 vcpkg 切换构建目录 · " + o.directory)
   await preflight(p, o)
-  const plan = await planFor(p, o)
+  const plan = await planFor(p, o, intent)
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
+  if (intent.backup) {
+    const original = changes.find((c) => c.file === "CMakeLists.txt")?.before
+    if (original != null)
+      changes.unshift({
+        file: intent.backup,
+        before: null,
+        after: original,
+      })
+  }
   await commit(root, changes, snapshot)
-  log("已写入 " + changes.length + " 个配置文件")
+  log("已写入 " + changes.length + " 个文件")
   if (previous["clangd.enable"] !== o.clangd)
     log("语言服务设置已更新，建议重新加载窗口")
   let db = join(root, "compile_commands.json")
   if (o.mode === "CMake") {
-    log("正在配置 CMake 并导出编译数据库…")
-    const q = await safe(root, o.directory + "/.cmake/api/v1/query")
-    await fs.mkdir(q, { recursive: true })
-    await fs.writeFile(
-      await safe(root, o.directory + "/.cmake/api/v1/query/codemodel-v2"),
-      "",
-    )
-    log(
-      (await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))).slice(
-        -1200,
-      ),
-    )
+    if (hooks.configure) {
+      await hooks.configure(p, o, log)
+    } else {
+      log("正在配置 CMake 并导出编译数据库…")
+      const q = await safe(root, o.directory + "/.cmake/api/v1/query")
+      await fs.mkdir(q, { recursive: true })
+      await fs.writeFile(
+        await safe(
+          root,
+          o.directory + "/.cmake/api/v1/query/codemodel-v2",
+        ),
+        "",
+      )
+      log(
+        (
+          await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))
+        ).slice(-1200),
+      )
+    }
     if (o.ports.length) {
       const cache = await read(join(root, o.directory, "CMakeCache.txt"))
       const location =
@@ -113,7 +144,7 @@ export async function applyConfig(
     p.targets = await targets(root, o.directory)
     db = join(root, o.directory, "compile_commands.json")
     if (!(await exists(db)))
-      throw Error("未生成 compile_commands.json，请确认目标包含可编译的源文件")
+      throw Error("未生成 compile_commands.json，请确认 CMake Tools 已成功配置")
     if (o.target && !p.targets.some((t) => t.name === o.target))
       throw Error("找不到选定目标 " + o.target)
   } else if (o.mode === "Make") {
@@ -150,21 +181,25 @@ export async function applyConfig(
         if (bins.length === 1) o.program = bins[0]
         else log("检测到 " + bins.length + " 个可执行文件，请检查程序路径")
       }
+      const latest = await planFor(p, o)
+      const launch = latest.changes.filter(
+        (c) => c.file === ".vscode/launch.json",
+      )
+      await commit(root, launch, snapshot, changes)
     } else if (!(await exists(db)))
       throw Error("已生成 Make 任务。请安装 Bear 后再次应用以生成编译数据库")
     else log("当前沿用已有编译数据库。安装 Bear 可以重新捕获")
   }
-  if (["CMake", "Make"].includes(o.mode)) {
-    const latest = await planFor(p, o)
-    const launch = latest.changes.filter(
-      (c) => c.file === ".vscode/launch.json",
-    )
-    await commit(root, launch, snapshot, changes)
-  }
   log("编译数据库 · " + rel(root, db))
   return changes
 }
-export async function verify(p: Project, o: Options, log: Log) {
+
+export async function verify(
+  p: Project,
+  o: Options,
+  log: Log,
+  hooks: EngineHooks = {},
+) {
   const root = p.root,
     dbdir = o.mode === "CMake" ? join(root, o.directory) : root
   const settings = json(await read(join(root, ".vscode/settings.json")))
@@ -184,19 +219,15 @@ export async function verify(p: Project, o: Options, log: Log) {
   log("✓ 编译数据库 · " + db.length + " 条记录")
   const bins: string[] = []
   if (o.mode === "CMake") {
-    await run(
-      root,
-      "cmake",
-      [
-        "--build",
-        o.directory,
-        "--parallel",
-        "4",
-        ...(o.target ? ["--target", o.target] : []),
-      ],
-      600000,
-      buildEnv(o),
-    )
+    if (hooks.build) await hooks.build(p, o, log)
+    else
+      await run(
+        root,
+        "cmake",
+        ["--build", o.directory, "--parallel", "4"],
+        600000,
+        buildEnv(o),
+      )
     const all = await targets(root, o.directory)
     for (const t of all)
       if (t.type === "EXECUTABLE" && (!o.target || t.name === o.target))
@@ -214,18 +245,30 @@ export async function verify(p: Project, o: Options, log: Log) {
     }
   }
   log("✓ 构建成功")
-  if (o.program && o.mode === "CMake") bins.splice(0, bins.length, o.program)
   for (const file of bins) {
     if (!(await exists(join(root, file)))) throw Error("未找到调试程序 " + file)
-    const out = await run(root, "gdb", [
-      "-nx",
-      "-batch",
-      "-iex",
-      "set auto-load off",
-      "-ex",
-      "info sources",
-      join(root, file),
-    ])
+    let out = ""
+    try {
+      out = await run(root, "gdb", [
+        "-nx",
+        "-batch",
+        "-iex",
+        "set auto-load off",
+        "-iex",
+        "set debuginfod enabled off",
+        "-ex",
+        "info sources",
+        join(root, file),
+      ])
+    } catch (e) {
+      log(
+        "⚠ 未能用 GDB 检查调试符号（不影响 CMake Tools 调试）· " +
+          file +
+          "：" +
+          (e instanceof Error ? e.message.split("\n")[0] : String(e)),
+      )
+      continue
+    }
     if (
       !out.includes("Source files") &&
       !out.includes("Full debug") &&

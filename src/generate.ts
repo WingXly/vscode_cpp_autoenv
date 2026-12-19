@@ -1,132 +1,198 @@
 import { join, basename, extname } from "node:path"
 import { Options, Project, pack } from "./model"
 import { Plan, patch, json, relative, read } from "./io"
-import { isC, compilers, std, managedCMake, generated } from "./inspect"
-import { libraries, manifest, list } from "./packages"
+import { isC, compilers, std } from "./inspect"
+import { manifest, list } from "./packages"
+import {
+  CmakeModel,
+  CmakePackage,
+  CmakePkgConfig,
+  CmakeScopedValue,
+  CmakeTarget,
+  emptyCmakeModel,
+  renderCmake,
+} from "./cmake"
 
 const ws = "${workspaceFolder}/",
   prefix = "C++ Pack++ · "
 export type Command = { command: string; args: string[]; label: string }
+export type PlanIntent = { cmake?: CmakeModel; format?: boolean }
 export const call = (
   label: string,
   command: string,
   ...args: string[]
 ): Command => ({ label: prefix + label, command, args })
-function quote(value: string) {
-  if (/[\n\r;$]/.test(value)) throw Error("CMake 参数包含特殊字符 " + value)
-  return '"' + value.replace(/["\\]/g, "\\$&") + '"'
+
+const slash = (value: string) => value.replace(/\\/g, "/")
+const cleanPath = (value: string) => slash(value).replace(/^\.\//, "")
+const scoped = (values: string[]): CmakeScopedValue[] =>
+  [...new Set(values.filter(Boolean))].map((value) => ({
+    scope: "PRIVATE" as const,
+    value,
+  }))
+
+function targetType(o: Options): CmakeTarget["type"] {
+  return o.type === "Static"
+    ? "STATIC"
+    : o.type === "Shared"
+      ? "SHARED"
+      : "EXECUTABLE"
 }
-function flags(o: Options) {
-  return [
-    ...list(o.warnings),
-    ...list(o.defines).map((x) => "-D" + x),
-    ...list(o.includes).map((x) => "-I" + x),
-    ...list(o.flags),
-    ...(o.sanitize
-      ? ["-fsanitize=" + o.sanitize, "-fno-omit-frame-pointer"]
-      : []),
-  ]
+
+function languagesOf(source: string[]) {
+  const c = source.some(isC),
+    cxx = source.some((x) => !isC(x))
+  return [...(c ? ["C"] : []), ...(cxx ? ["CXX"] : [])]
 }
-function section(old: string, content: string) {
-  const start = "# >>> C/C++ Extension Pack++",
-    end = "# <<< C/C++ Extension Pack++"
-  const block = content ? start + "\n" + content + "\n" + end : ""
-  const i = old.indexOf(start),
-    j = old.indexOf(end)
-  if (i === -1 && j === -1)
-    return block ? old.trimEnd() + "\n\n" + block + "\n" : old
-  if (i < 0 || j < i) throw Error("CMake 配置区域不完整，已停止修改")
-  return old.slice(0, i) + block + old.slice(j + end.length)
+
+export function initialSource(p: Project, o: Options) {
+  let source = p.source,
+    entries = p.entries
+  let created: { file: string; content: string } | null = null
+  if (!source.length && !p.existing && o.mode !== "Make") {
+    const c = o.language === "C"
+    const file = "src/main." + (c ? "c" : "cpp")
+    created = {
+      file,
+      content:
+        o.type === "Executable"
+          ? c
+            ? '#include <stdio.h>\n\nint main(void) {\n    puts("Hello, C!");\n    return 0;\n}\n'
+            : '#include <iostream>\n\nint main() {\n    std::cout << "Hello, C++!\\n";\n    return 0;\n}\n'
+          : "int answer(void) { return 42; }\n",
+    }
+    source = [file]
+    entries = o.type === "Executable" ? source : []
+  }
+  return { source, entries, created }
 }
-function cmakeText(
+
+/**
+ * 根据面板需求得到新建工程的 CMake 模型。
+ * 这是“按要求生成格式化 CMakeLists”的唯一入口，不读取旧 CMakeLists。
+ */
+export function buildCmakeModel(
   p: Project,
   o: Options,
   source: string[],
   entries: string[],
-  old: string | null,
-) {
-  if (p.existing) {
-    const target =
-      o.linkTarget ||
-      o.target ||
-      p.targets.find((t) => t.type === "EXECUTABLE")?.name
-    const need = o.system.length || o.ports.some((port) => o.links[port])
-    if (need && !target) throw Error("已有工程需要指定要链接库的 CMake 目标")
-    return section(old!, need ? libraries(o, target!) : "")
-  }
-  if (old && !generated(old))
-    throw Error("CMakeLists.txt 有手动修改，请重新检测以保留原文")
-  const body = [
-    "cmake_minimum_required(VERSION 3.20)",
-    `project(${o.name} LANGUAGES ${source.some(isC) ? "C " : ""}${source.some((f) => !isC(f)) ? "CXX" : ""})`,
-    "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)",
-  ]
-  for (const [lang, version] of [
-    ["C", o.c],
-    ["CXX", o.cpp],
-  ]) {
-    body.push(
-      `set(CMAKE_${lang}_STANDARD ${version})`,
-      `set(CMAKE_${lang}_STANDARD_REQUIRED ON)`,
-      `set(CMAKE_${lang}_EXTENSIONS OFF)`,
-    )
-  }
+): CmakeModel {
+  const model = emptyCmakeModel(o.name)
+  model.languages = languagesOf(source)
   const multi = entries.length > 1 && o.type === "Executable"
-  const names = new Set()
-  for (const entry of multi ? entries : [""]) {
+  const groups = multi ? entries : [""]
+  const names = new Map<string, string>()
+  const targets: CmakeTarget[] = []
+  for (const entry of groups) {
     const name = multi
       ? basename(entry, extname(entry)).replace(/[^\w-]/g, "_")
       : o.name
-    if (names.has(name)) throw Error("存在多个同名入口，请改用当前文件模式")
-    names.add(name)
+    const kind = targetType(o)
+    const key = name.toLowerCase()
+    if (names.has(key))
+      throw Error(
+        "存在多个同名目标：" + name + "，请减少入口或手动命名目标",
+      )
+    names.set(key, entry)
     const files = multi
       ? source.filter((s) => !entries.includes(s) || s === entry)
       : source
-    body.push(
-      "",
-      (o.type === "Executable"
-        ? "add_executable(" + name
-        : "add_library(" + name + " " + o.type.toUpperCase()) +
-        "\n  " +
-        files.map(quote).join("\n  ") +
-        "\n)",
-      `target_include_directories(${name} PRIVATE "src" "include")`,
-    )
-    const args = flags({ ...o, includes: "" })
-    if (args.length)
-      body.push(
-        `target_compile_options(${name} PRIVATE ${args.map(quote).join(" ")})`,
-      )
-    if (o.includes)
-      body.push(
-        `target_include_directories(${name} PRIVATE ${list(o.includes).map(quote).join(" ")})`,
-      )
-    if (o.sanitize)
-      body.push(`target_link_options(${name} PRIVATE -fsanitize=${o.sanitize})`)
-    if (!o.linkTarget || o.linkTarget === name) body.push(libraries(o, name))
+    if (kind !== "EXECUTABLE" && entry) continue
+    targets.push({
+      name,
+      type: kind,
+      sources: scoped(files.map(cleanPath)),
+      includes: scoped(["src", "include", ...list(o.includes)]),
+      compileFeatures: [],
+      defines: scoped(list(o.defines)),
+      compileOptions: scoped([
+        ...list(o.warnings),
+        ...list(o.flags),
+        ...(o.sanitize
+          ? ["-fsanitize=" + o.sanitize, "-fno-omit-frame-pointer"]
+          : []),
+      ]),
+      linkOptions: scoped(
+        o.sanitize ? ["-fsanitize=" + o.sanitize] : [],
+      ),
+      links: [],
+    })
   }
-  return managedCMake(body.join("\n").trimEnd() + "\n")
+  if (!targets.length) throw Error("请先添加源文件或入口")
+  if (o.linkTarget && !targets.some((t) => t.name === o.linkTarget))
+    throw Error("链接目标不存在：" + o.linkTarget)
+  const linked = o.linkTarget
+    ? targets.filter((t) => t.name === o.linkTarget)
+    : targets
+
+  const packages: CmakePackage[] = []
+  const pkgConfig: CmakePkgConfig[] = []
+  for (const port of o.ports) {
+    const raw = o.links[port]?.trim()
+    if (!raw) continue
+    const [pkg, ...libs] = raw.split(/\s+/)
+    if (
+      !/^[\w.+-]+$/.test(pkg) ||
+      !libs.length ||
+      libs.some((s) => !/^[\w.:+-]+$/.test(s))
+    )
+      throw Error("链接格式应为「包名 目标名」，如 fmt fmt::fmt")
+    if (!packages.some((x) => x.name === pkg))
+      packages.push({ name: pkg, args: ["REQUIRED"], required: true })
+    for (const target of linked)
+      for (const lib of libs)
+        if (!target.links.some((x) => x.value === lib))
+          target.links.push({ scope: "PRIVATE", value: lib })
+  }
+  for (const [index, module] of o.system.entries()) {
+    if (!/^[\w.+-]+$/.test(module))
+      throw Error("无效 pkg-config 名称 " + module)
+    const modulePrefix = "CPPPLUS_" + index
+    pkgConfig.push({
+      prefix: modulePrefix,
+      modules: [{ value: module }],
+    })
+    for (const target of linked)
+      target.links.push({
+        scope: "PRIVATE",
+        value: "PkgConfig::" + modulePrefix,
+      })
+  }
+  if (pkgConfig.length && !packages.some((x) => x.name === "PkgConfig"))
+    packages.push({ name: "PkgConfig", args: ["REQUIRED"], required: true })
+  model.targets = targets
+  model.packages = packages
+  model.pkgConfig = pkgConfig
+  return model
 }
+
+/** 供首次打开面板时预览要生成的新工程结构。 */
+export function previewCmakeModel(p: Project, o: Options) {
+  const { source, entries } = initialSource(p, o)
+  return buildCmakeModel(p, o, source, entries)
+}
+
 export function cmakeVars(p: Project, o: Options) {
   const [cc, cxx] = compilers(o)
   const vars: Record<string, string> = {
     CMAKE_EXPORT_COMPILE_COMMANDS: "ON",
     CMAKE_BUILD_TYPE: o.build,
   }
-  if (!p.existing || o.standardOverride) {
+  if (!p.existing || o.standardOverride || (p.managed && o.preset)) {
     Object.assign(vars, {
       CMAKE_C_COMPILER: cc,
       CMAKE_CXX_COMPILER: cxx,
       CMAKE_C_STANDARD: o.c,
       CMAKE_CXX_STANDARD: o.cpp,
+      CMAKE_C_EXTENSIONS: "OFF",
+      CMAKE_CXX_EXTENSIONS: "OFF",
       CMAKE_CXX_STANDARD_REQUIRED: "ON",
       CMAKE_C_STANDARD_REQUIRED: "ON",
     })
   }
   if (o.useVcpkg || o.ports.length)
-    vars.CMAKE_TOOLCHAIN_FILE = join(
-      o.vcpkg,
-      "scripts/buildsystems/vcpkg.cmake",
+    vars.CMAKE_TOOLCHAIN_FILE = slash(
+      join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"),
     )
   return vars
 }
@@ -171,7 +237,13 @@ export function direct(p: Project, o: Options, src: string[], active = "") {
       ...profile[o.build as keyof typeof profile],
       "-Isrc",
       "-Iinclude",
-      ...flags(o),
+      ...list(o.warnings),
+      ...list(o.defines).map((x) => "-D" + x),
+      ...list(o.includes).map((x) => "-I" + x),
+      ...list(o.flags),
+      ...(o.sanitize
+        ? ["-fsanitize=" + o.sanitize, "-fno-omit-frame-pointer"]
+        : []),
     ]
     const input = "./" + relative(s)
     database.push({
@@ -217,6 +289,29 @@ function mergeArray(
     [key]: [...values.filter((v: any) => !v[id]?.startsWith(prefix)), ...items],
   })
 }
+async function clearManaged(
+  plan: Plan,
+  file: string,
+  key: string,
+  id: string,
+) {
+  await plan.put(file, (s) => {
+    if (s === null) return null
+    const data = json(s)
+    const items = Array.isArray(data[key]) ? data[key] : []
+    const kept = items.filter(
+      (value: any) => !value?.[id]?.startsWith(prefix),
+    )
+    if (kept.length === items.length) return s
+    if (
+      !kept.length &&
+      Object.keys(data).every((name) => name === "version" || name === key)
+    )
+      return null
+    return patch(s, { [key]: kept })
+  })
+}
+
 export async function selectDirectory(p: Project, o: Options) {
   if (o.mode !== "CMake" || !(o.useVcpkg || o.ports.length)) return
   const cache = await read(
@@ -238,30 +333,180 @@ export async function selectDirectory(p: Project, o: Options) {
 export function buildEnv(o: Options): Record<string, string> {
   return o.systemBinaries ? { VCPKG_FORCE_SYSTEM_BINARIES: "1" } : {}
 }
-export async function planFor(p: Project, o: Options) {
+
+function cmakeSettings(p: Project, o: Options) {
+  const settings: Record<string, any> = {
+    "clangd.enable": o.clangd,
+    "C_Cpp.intelliSenseEngine": o.clangd ? "disabled" : "default",
+    "C_Cpp.default.compileCommands":
+      ws + slash(o.directory) + "/compile_commands.json",
+  }
+  if (o.preset) {
+    // 受管 Preset 是唯一配置来源，避免 CMake Tools 在 kit 模式与 preset 模式之间
+    // 根据文件出现时机摇摆。切换该设置也会触发 CMake Tools 重新扫描 Presets。
+    settings["cmake.useCMakePresets"] = "always"
+    if (p.managed || !p.existing)
+      settings["cmake.debugConfig"] = {
+        args: list(o.args),
+        cwd: "${workspaceFolder}",
+        MIMode: "gdb",
+        miDebuggerPath: "gdb",
+      }
+  } else {
+    const vars = cmakeVars(p, o)
+    settings["cmake.buildDirectory"] = ws + slash(o.directory)
+    settings["cmake.configureSettings"] = vars
+    settings["cmake.generator"] = o.generator
+    if (o.systemBinaries)
+      settings["cmake.environment"] = buildEnv(o)
+  }
+  return settings
+}
+
+async function planCmake(
+  p: Project,
+  o: Options,
+  plan: Plan,
+  intent: PlanIntent,
+  source: string[],
+  entries: string[],
+) {
+  let model: CmakeModel
+  if (!p.existing) {
+    model = buildCmakeModel(p, o, source, entries)
+  } else if (p.managed || intent.format) {
+    model = intent.cmake ?? p.cmake!
+    if (!model) throw Error("无法解析当前 CMakeLists.txt，不能生成受管格式")
+  } else {
+    model = p.cmake!
+  }
+  if (!p.existing || p.managed || intent.format)
+    await plan.put("CMakeLists.txt", () => renderCmake(model))
+  await manifest(plan, o)
+
+  if (o.preset)
+    await plan.put("CMakePresets.json", (s) => {
+      const vars = cmakeVars(p, o)
+      const preset = {
+        name: "cpp-plus",
+        displayName: "C/C++ Extension Pack++",
+        generator: o.generator,
+        binaryDir: "${sourceDir}/" + slash(o.directory),
+        cacheVariables: vars,
+        environment: buildEnv(o),
+      }
+      const data = json(s)
+      const replace = (items: any[] = [], item: any) => [
+        ...items.filter((v) => v.name !== "cpp-plus"),
+        item,
+      ]
+      return patch(s, {
+        version: Math.max(data.version ?? 2, 2),
+        configurePresets: replace(data.configurePresets, preset),
+        buildPresets: replace(data.buildPresets, {
+          name: "cpp-plus",
+          configurePreset: "cpp-plus",
+        }),
+      })
+    })
+
+  const settings = cmakeSettings(p, o)
+  await plan.put(".vscode/settings.json", (s) => {
+    const old = json(s)
+    const args = (old["clangd.arguments"] ?? []).filter(
+      (a: string) =>
+        !/^--(compile-commands-dir|clang-tidy|background-index)(=|$)/.test(a),
+    )
+    settings["clangd.arguments"] = [
+      ...args,
+      "--background-index",
+      ...(o.tidy ? ["--clang-tidy"] : []),
+      "--compile-commands-dir=" + join(p.root, o.directory),
+    ]
+    for (const key of ["[c]", "[cpp]"]) {
+      settings[key] = {
+        ...old[key],
+        "editor.formatOnSave": o.format,
+        "editor.defaultFormatter": o.format
+          ? "xaver.clang-format"
+          : o.clangd
+            ? "llvm-vs-code-extensions.vscode-clangd"
+            : "ms-vscode.cpptools",
+      }
+    }
+    if (o.preset) {
+      // Preset 文件是配置来源，不要再写一份会被 CMake Tools 忽略的重复设置。
+    } else {
+      settings["cmake.configureSettings"] = {
+        ...old["cmake.configureSettings"],
+        ...settings["cmake.configureSettings"],
+      }
+      if (o.systemBinaries)
+        settings["cmake.environment"] = {
+          ...old["cmake.environment"],
+          ...settings["cmake.environment"],
+        }
+    }
+    if (o.preset && (p.managed || !p.existing))
+      settings["cmake.debugConfig"] = {
+        ...old["cmake.debugConfig"],
+        ...settings["cmake.debugConfig"],
+      }
+    return patch(s, settings)
+  })
+  await plan.put(".vscode/extensions.json", (s) =>
+    patch(s, {
+      recommendations: [
+        ...new Set([...(json(s).recommendations ?? []), ...Object.keys(pack)]),
+      ],
+    }),
+  )
+  // CMake 的构建、调试和测试交给 CMake Tools；清理旧版本插件生成的条目。
+  await clearManaged(plan, ".vscode/tasks.json", "tasks", "label")
+  await clearManaged(plan, ".vscode/launch.json", "configurations", "name")
+
+  if (o.extras || o.format)
+    await plan.put(
+      ".clang-format",
+      (s) => s ?? "BasedOnStyle: " + o.style + "\n",
+    )
+  if (o.extras) {
+    await plan.put(
+      ".clang-tidy",
+      (s) => s ?? "Checks: 'clang-analyzer-*,bugprone-*,performance-*'\n",
+    )
+    await plan.put(".clangd", (s) => s ?? "Index:\n  Background: Build\n")
+    await plan.put(
+      ".gitignore",
+      (s) =>
+        s ??
+        "/build/\n/bin/\n/.cache/\n/vcpkg_installed/\n/compile_commands.json\n",
+    )
+  }
+  return plan
+}
+
+export async function planFor(
+  p: Project,
+  o: Options,
+  intent: PlanIntent = {},
+) {
   if (!/^[\w-]+$/.test(o.name) || !(/^\d+$/.test(o.c) && /^\d+$/.test(o.cpp)))
     throw Error("请检查工程名和语言标准")
   relative(o.directory)
   if (o.program) relative(o.program)
   const plan = new Plan(p.root)
-  let src = p.source,
-    entries = p.entries
-  if (!src.length && !p.existing && o.mode !== "Make") {
-    const c = o.language === "C"
-    const file = "src/main." + (c ? "c" : "cpp")
+  const initial = initialSource(p, o)
+  const source = initial.source,
+    entries = initial.entries
+  if (initial.created)
     await plan.put(
-      file,
-      (s) =>
-        s ??
-        (o.type === "Executable"
-          ? c
-            ? '#include <stdio.h>\n\nint main(void) {\n    puts("Hello, C!");\n    return 0;\n}\n'
-            : '#include <iostream>\n\nint main() {\n    std::cout << "Hello, C++!\\n";\n    return 0;\n}\n'
-          : "int answer(void) { return 42; }\n"),
+      initial.created.file,
+      (s) => s ?? initial.created!.content,
     )
-    src = [file]
-    entries = o.type === "Executable" ? src : []
-  }
+
+  if (o.mode === "CMake") return planCmake(p, o, plan, intent, source, entries)
+
   if (o.mode !== "CMake" && o.system.length)
     throw Error("依赖自动链接需要 CMake 模式")
   const settings: Record<string, any> = {
@@ -302,71 +547,21 @@ export async function planFor(p: Project, o: Options) {
       ...(main ? { group: { kind: "build", isDefault: true } } : {}),
     })
   }
-  if (o.mode === "CMake") {
-    await plan.put("CMakeLists.txt", (s) => cmakeText(p, o, src, entries, s))
-    await manifest(plan, o)
-    const vars = cmakeVars(p, o)
-    settings["cmake.buildDirectory"] = ws + o.directory
-    settings["cmake.configureSettings"] = vars
-    settings["cmake.generator"] = o.generator
-    if (o.preset)
-      await plan.put("CMakePresets.json", (s) => {
-        const preset = {
-          name: "cpp-plus",
-          displayName: "C/C++ Extension Pack++",
-          generator: o.generator,
-          binaryDir: "${sourceDir}/" + o.directory,
-          cacheVariables: vars,
-          environment: buildEnv(o),
-        }
-        const data = json(s)
-        const replace = (items: any[] = [], item: any) => [
-          ...items.filter((v) => v.name !== "cpp-plus"),
-          item,
-        ]
-        return patch(s, {
-          version: Math.max(data.version ?? 2, 2),
-          configurePresets: replace(data.configurePresets, preset),
-          buildPresets: replace(data.buildPresets, {
-            name: "cpp-plus",
-            configurePreset: "cpp-plus",
-          }),
-        })
-      })
-    commands.push(
-      call("配置", "cmake", ...cmakeArgs(p, o)),
-      call(
-        "生成",
-        "cmake",
-        "--build",
-        o.directory,
-        "--parallel",
-        ...(o.target ? ["--target", o.target] : []),
-      ),
-    )
-    const targets = p.targets.filter((t) => t.type === "EXECUTABLE")
-    const chosen = targets.find((t) => t.name === o.target)
-    if (o.program) launch("GDB", ws + o.program, buildLabel)
-    else if (chosen || (!o.target && targets.length))
-      for (const t of chosen ? [chosen] : targets)
-        launch(t.name, ws + t.program, buildLabel)
-    else if (!p.existing && o.type === "Executable")
-      launch(o.name, ws + o.directory + "/" + o.name, buildLabel)
-  } else if (o.mode === "Make") {
+  if (o.mode === "Make") {
     commands.push(call("Make", "make", "-j4"))
     launch("GDB", ws + (o.program || "bin/" + o.name), buildLabel)
   } else {
-    if (!src.length) throw Error("请先添加源文件")
-    const d = direct(p, o, src)
+    if (!source.length) throw Error("请先添加源文件")
+    const d = direct(p, o, source)
     await plan.put(
       "compile_commands.json",
       () => JSON.stringify(d.database, null, 2) + "\n",
     )
     if (o.mode === "Active") {
       for (const c of [false, true]) {
-        const s = src.find((f) => isC(f) === c)
+        const s = source.find((f) => isC(f) === c)
         if (!s) continue
-        const cmd = direct(p, o, src, s).commands[0]
+        const cmd = direct(p, o, source, s).commands[0]
         cmd.label = prefix + (c ? "当前 C" : "当前 C++")
         cmd.args.splice(
           -3,
@@ -419,8 +614,7 @@ export async function planFor(p: Project, o: Options) {
       ...args,
       "--background-index",
       ...(o.tidy ? ["--clang-tidy"] : []),
-      "--compile-commands-dir=" +
-        (o.mode === "CMake" ? join(p.root, o.directory) : p.root),
+      "--compile-commands-dir=" + p.root,
     ]
     for (const key of ["[c]", "[cpp]"]) {
       settings[key] = {
@@ -432,17 +626,6 @@ export async function planFor(p: Project, o: Options) {
             ? "llvm-vs-code-extensions.vscode-clangd"
             : "ms-vscode.cpptools",
       }
-    }
-    if (o.mode === "CMake") {
-      settings["cmake.configureSettings"] = {
-        ...old["cmake.configureSettings"],
-        ...settings["cmake.configureSettings"],
-      }
-      if (o.systemBinaries)
-        settings["cmake.environment"] = {
-          ...old["cmake.environment"],
-          ...buildEnv(o),
-        }
     }
     return patch(s, settings)
   })

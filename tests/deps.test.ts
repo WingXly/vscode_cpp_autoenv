@@ -1,0 +1,116 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { emptyCmakeModel } from "../src/cmake"
+import {
+  addPkgConfigDependency,
+  addVcpkgDependency,
+  removePkgConfigDependency,
+  removeVcpkgDependency,
+} from "../src/deps"
+
+function model() {
+  const doc = emptyCmakeModel("app")
+  doc.targets.push(
+    {
+      name: "app",
+      type: "EXECUTABLE",
+      sources: [{ scope: "PRIVATE", value: "src/main.cpp" }],
+      includes: [{ scope: "PRIVATE", value: "include" }],
+      compileFeatures: [],
+      defines: [],
+      compileOptions: [],
+      linkOptions: [],
+      links: [],
+    },
+    {
+      name: "tool",
+      type: "EXECUTABLE",
+      sources: [{ scope: "PRIVATE", value: "tools/tool.cpp" }],
+      includes: [],
+      compileFeatures: [],
+      defines: [],
+      compileOptions: [],
+      linkOptions: [],
+      links: [],
+    },
+  )
+  return doc
+}
+
+test("vcpkg 依赖同时补充 find_package 与目标链接", () => {
+  const doc = addVcpkgDependency(model(), "fmt fmt::fmt", "")
+  assert.deepEqual(doc.packages, [
+    { name: "fmt", args: ["REQUIRED"], required: true },
+  ])
+  assert.deepEqual(
+    doc.targets.map((t) => t.links.map((x) => x.value)),
+    [["fmt::fmt"], ["fmt::fmt"]],
+  )
+  const one = addVcpkgDependency(model(), "fmt fmt::fmt", "tool")
+  assert.deepEqual(
+    one.targets.map((t) => t.links.map((x) => x.value)),
+    [[], ["fmt::fmt"]],
+  )
+})
+
+test("移除一个目标上的链接保留共享依赖，全部移除才删除 find_package", () => {
+  let doc = addVcpkgDependency(model(), "fmt fmt::fmt", "app")
+  assert.equal(doc.packages.length, 1)
+  doc = removeVcpkgDependency(doc, "fmt fmt::fmt")
+  assert.equal(doc.packages.length, 0)
+  assert.deepEqual(doc.targets[0].links, [])
+
+  doc = addVcpkgDependency(doc, "fmt fmt::fmt", "")
+  doc.targets[0].links = []
+  doc = removeVcpkgDependency(doc, "fmt fmt::fmt")
+  assert.equal(doc.packages.length, 0)
+})
+
+test("已有其他 find_package 与用户链接不被误删", () => {
+  let doc = model()
+  doc.packages.push({ name: "Boost", args: ["REQUIRED"], required: true })
+  doc.targets[0].links.push({ scope: "PRIVATE", value: "Boost::system" })
+  doc = addVcpkgDependency(doc, "fmt fmt::fmt", "")
+  doc.targets[0].links = doc.targets[0].links.filter(
+    (x) => x.value !== "fmt::fmt",
+  )
+  doc.targets[1].links = []
+  doc = removeVcpkgDependency(doc, "fmt fmt::fmt")
+  assert.deepEqual(
+    doc.packages.map((x) => x.name),
+    ["Boost"],
+  )
+  assert.ok(doc.targets[0].links.some((x) => x.value === "Boost::system"))
+})
+
+test("pkg-config 依赖按模块增删并生成独立前缀", () => {
+  let doc = addPkgConfigDependency(model(), "zlib", "")
+  assert.deepEqual(doc.pkgConfig, [
+    { prefix: "CPPPLUS_0", modules: [{ value: "zlib" }] },
+  ])
+  doc = addPkgConfigDependency(doc, "openssl", "app")
+  assert.equal(doc.pkgConfig.length, 2)
+  doc.targets[0].links.push({ scope: "PRIVATE", value: "m" })
+  doc = removePkgConfigDependency(doc, "zlib")
+  assert.deepEqual(doc.pkgConfig, [
+    { prefix: "CPPPLUS_1", modules: [{ value: "openssl" }] },
+  ])
+  assert.ok(
+    !doc.targets[0].links.some((x) => x.value === "PkgConfig::CPPPLUS_0"),
+  )
+  assert.ok(
+    doc.targets[0].links.some((x) => x.value === "PkgConfig::CPPPLUS_1"),
+  )
+  assert.ok(doc.targets[0].links.some((x) => x.value === "m"))
+  assert.ok(
+    !doc.targets[1].links.some((x) => x.value === "PkgConfig::CPPPLUS_1"),
+  )
+})
+
+test("未知链接目标给出明确错误", () => {
+  assert.throws(
+    () => addVcpkgDependency(model(), "fmt fmt::fmt", "missing"),
+    /不存在/,
+  )
+  assert.throws(() => addPkgConfigDependency(model(), "bad name", ""), /无效/)
+})

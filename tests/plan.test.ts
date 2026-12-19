@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { planFor } from "../src/generate"
 import { Options, Project, defaults, pack } from "../src/model"
 import { commit, restore, json } from "../src/io"
-import { generated } from "../src/inspect"
+import { isManagedCmake, parseCmakeText } from "../src/cmake"
 async function sample(options: Partial<Options> = {}) {
   const root = await mkdtemp(join(tmpdir(), "pack-plus-"))
   const p: Project = {
@@ -52,17 +52,37 @@ test("默认语言服务、反向切换与变更预览", async (t) => {
   await restore(p.root, snapshot)
   await assert.rejects(readFile(settings))
 })
-test("保护手动修改过的 CMake 工程", async (t) => {
+test("未托管的手写 CMake 工程不会被自动改写，可显式生成受管格式", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const plan = await planFor(p, p.options)
   const before = plan.changes.find((c) => c.file === "CMakeLists.txt")!.after!
-  assert.ok(generated(before))
-  const custom = before + "# user customization\n"
-  assert.ok(!generated(custom))
+  assert.ok(isManagedCmake(before))
+  const custom =
+    before.split("\n").slice(1).join("\n") + "# user customization\n"
+  assert.ok(!isManagedCmake(custom))
   await writeFile(join(p.root, "CMakeLists.txt"), custom)
-  await assert.rejects(planFor(p, p.options), /手动修改/)
+  const unmanaged = {
+    ...p,
+    existing: true,
+    managed: false,
+    cmake: parseCmakeText(custom),
+  }
+  const keep = await planFor(unmanaged, p.options)
+  assert.equal(
+    keep.changes.some((c) => c.file === "CMakeLists.txt"),
+    false,
+  )
   assert.equal(await readFile(join(p.root, "CMakeLists.txt"), "utf8"), custom)
+  const formatted = await planFor(unmanaged, { ...p.options, preset: false }, {
+    cmake: unmanaged.cmake,
+    format: true,
+  })
+  const after = formatted.changes.find(
+    (c) => c.file === "CMakeLists.txt",
+  )!.after!
+  assert.ok(isManagedCmake(after))
+  assert.match(after, /target_sources\(app PRIVATE/)
 })
 test("CMake 自动链接与含空格的直接编译路径", async (t) => {
   const p = await sample({ ports: ["fmt"], links: { fmt: "fmt fmt::fmt" } })
@@ -70,7 +90,17 @@ test("CMake 自动链接与含空格的直接编译路径", async (t) => {
   const plan = await planFor(p, p.options)
   assert.match(
     plan.changes.find((x) => x.file === "CMakeLists.txt")!.after!,
-    /target_link_libraries\(app PRIVATE fmt::fmt\)/,
+    /target_link_libraries\(app PRIVATE\s+fmt::fmt\s*\)/,
+  )
+  assert.ok(
+    isManagedCmake(
+      plan.changes.find((x) => x.file === "CMakeLists.txt")!.after!,
+    ),
+  )
+  assert.deepEqual(
+    JSON.parse(plan.changes.find((x) => x.file === "vcpkg.json")!.after!)
+      .dependencies,
+    ["fmt"],
   )
   const d = await planFor(
     { ...p, source: ["src/c file.c", "src/main.cpp"] },

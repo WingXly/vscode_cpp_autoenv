@@ -12,6 +12,17 @@ import {
   cVersions,
   cppVersions,
 } from "./model"
+import type {
+  CmakeModel,
+  CmakeScopedValue,
+  CmakeTarget,
+} from "./cmake"
+import {
+  addPkgConfigDependency,
+  addVcpkgDependency,
+  removePkgConfigDependency,
+  removeVcpkgDependency,
+} from "./deps"
 import "@vscode/codicons/dist/codicon.css"
 import "./web.css"
 declare function acquireVsCodeApi(): { postMessage(m: any): void }
@@ -114,6 +125,283 @@ function Extensions({ items }: { items: Inventory }) {
     </section>
   )
 }
+const targetTypes: Record<string, string> = {
+  EXECUTABLE: "可执行文件",
+  STATIC: "静态库",
+  SHARED: "动态库",
+  MODULE: "模块库",
+  OBJECT: "对象库",
+  DEFAULT: "库",
+}
+function ScopedList({
+  items,
+  editable,
+  placeholder,
+  onChange,
+}: {
+  items: CmakeScopedValue[]
+  editable: boolean
+  placeholder: string
+  onChange: (items: CmakeScopedValue[]) => void
+}) {
+  const [text, setText] = useState("")
+  const add = () => {
+    const values = text
+      .split(/[\n,]+/)
+      .map((x) => x.trim())
+      .filter(Boolean)
+    if (!values.length) return
+    const known = new Set(items.map((x) => x.value))
+    const added = [...new Set(values)]
+      .filter((x) => !known.has(x))
+      .map((value) => ({ scope: "PRIVATE" as const, value }))
+    if (added.length) onChange([...items, ...added])
+    setText("")
+  }
+  return (
+    <div className="prop">
+      <div className="chips">
+        {items.length ? (
+          items.map((item, index) => (
+            <span
+              className={"chip" + (item.dynamic ? " dynamic" : "")}
+              key={item.value + ":" + index}
+              title={item.dynamic ? "变量或生成表达式，转换时不会写入" : item.scope}
+            >
+              {item.scope !== "PRIVATE" && (
+                <small>{item.scope.toLowerCase()}</small>
+              )}
+              {item.value}
+              {editable && (
+                <button
+                  type="button"
+                  className="chip-x"
+                  aria-label={"移除 " + item.value}
+                  onClick={() =>
+                    onChange(items.filter((_, i) => i !== index))
+                  }
+                >
+                  ×
+                </button>
+              )}
+            </span>
+          ))
+        ) : (
+          <small>无</small>
+        )}
+      </div>
+      {editable && (
+        <div className="row add-row">
+          <input
+            value={text}
+            placeholder={placeholder}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                add()
+              }
+            }}
+          />
+          <button type="button" onClick={add}>
+            添加
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+function CmakeStructure({
+  project,
+  doc,
+  editable,
+  onEdit,
+  onFormat,
+}: {
+  project: Project
+  doc: CmakeModel
+  editable: boolean
+  onEdit: (doc: CmakeModel) => void
+  onFormat: () => void
+}) {
+  const dynamicCount =
+    doc.targets.reduce(
+      (sum, target) =>
+        sum +
+        [
+          target.sources,
+          target.includes,
+          target.compileFeatures,
+          target.defines,
+          target.compileOptions,
+          target.linkOptions,
+          target.links,
+        ].reduce(
+          (n, list) => n + list.filter((x) => x.dynamic).length,
+          0,
+        ),
+      0,
+    ) +
+    doc.pkgConfig.reduce(
+      (sum, entry) =>
+        sum + entry.modules.filter((x) => x.dynamic).length,
+      0,
+    )
+  const bad = doc.unsupported ?? []
+  function editTarget(index: number, patch: Partial<CmakeTarget>) {
+    onEdit({
+      ...doc,
+      targets: doc.targets.map((target, i) =>
+        i === index ? { ...target, ...patch } : target,
+      ),
+    })
+  }
+  return (
+    <section className="cmake-project">
+      <div className="row wrap">
+        <h2>{icon("type-hierarchy")} CMake 工程结构</h2>
+        <span
+          className={editable ? "good" : "warn"}
+          data-managed={editable ? "true" : "false"}
+        >
+          {icon(editable ? "unlock" : "lock")}{" "}
+          {!project.existing
+            ? "首次应用后生成受管文件"
+            : editable
+              ? "受管 · 可直接修改"
+              : "未托管 · 只读"}
+        </span>
+        <span className="spacer" />
+        {project.existing && !editable && (
+          <button type="button" onClick={onFormat}>
+            {icon("file-code")} 生成格式化 CMakeLists
+          </button>
+        )}
+      </div>
+      <p>
+        {!project.existing
+          ? "以下是根据当前需求将生成的 CMakeLists 结构；首次应用后即可在面板中直接编辑源文件、头文件目录和依赖。"
+          : editable
+            ? "CMakeLists.txt 由本插件按规范格式管理。修改会重新生成同一格式的文件，构建、调试和测试仍由 CMake Tools 负责。"
+            : "已识别现有 CMakeLists.txt 中显式声明的目标与依赖。当前只读；生成格式化 CMakeLists 后，才会由插件按规范格式重建并从面板修改。"}
+      </p>
+      {(bad.length > 0 || dynamicCount > 0) && (
+        <p className="warn cmake-warning">
+          {icon("warning")}{" "}
+          {bad.length > 0 &&
+            "未识别 " + bad.length + " 条命令或写法，转换时不会写入新文件：" +
+              [...new Set(bad.map((x) => x.command))].slice(0, 8).join("、") +
+              (new Set(bad.map((x) => x.command)).size > 8 ? "…" : "")}
+          {bad.length > 0 && dynamicCount > 0 && "；"}
+          {dynamicCount > 0 &&
+            "包含 " +
+              dynamicCount +
+              " 个变量/生成表达式条目，转换时不会写入，需在受管文件中改为具体值。"}
+        </p>
+      )}
+      {!doc.targets.length && (
+        <p>未识别到 add_executable / add_library 目标；可生成格式化文件后补充。</p>
+      )}
+      {doc.targets.map((target, index) => (
+        <div className="target" key={target.name + ":" + index}>
+          <div className="row wrap target-title">
+            <b>{target.name}</b>
+            <span className="tag">
+              {targetTypes[target.type] ?? target.type}
+            </span>
+          </div>
+          <div className="prop-row">
+            <span className="prop-name">源文件</span>
+            <ScopedList
+              items={target.sources}
+              editable={editable}
+              placeholder="src/example.cpp，可逗号分隔"
+              onChange={(sources) => editTarget(index, { sources })}
+            />
+          </div>
+          <div className="prop-row">
+            <span className="prop-name">头文件目录</span>
+            <ScopedList
+              items={target.includes}
+              editable={editable}
+              placeholder="include，可逗号分隔"
+              onChange={(includes) => editTarget(index, { includes })}
+            />
+          </div>
+          <div className="prop-row">
+            <span className="prop-name">链接目标</span>
+            <ScopedList
+              items={target.links}
+              editable={editable}
+              placeholder="fmt::fmt，可逗号分隔"
+              onChange={(links) => editTarget(index, { links })}
+            />
+          </div>
+          {(target.compileFeatures.length > 0 ||
+            target.compileOptions.length > 0 ||
+            target.defines.length > 0 ||
+            target.linkOptions.length > 0) && (
+            <div className="target-meta">
+              {target.compileFeatures.length > 0 && (
+                <span>
+                  标准特性：
+                  {target.compileFeatures.map((x) => x.value).join(" ")}
+                </span>
+              )}
+              {target.defines.length > 0 && (
+                <span>
+                  宏定义：{target.defines.map((x) => x.value).join(" ")}
+                </span>
+              )}
+              {target.compileOptions.length > 0 && (
+                <span>
+                  编译选项：
+                  {target.compileOptions.map((x) => x.value).join(" ")}
+                </span>
+              )}
+              {target.linkOptions.length > 0 && (
+                <span>
+                  链接选项：
+                  {target.linkOptions.map((x) => x.value).join(" ")}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      ))}
+      {doc.packages.length > 0 && (
+        <div className="prop-row">
+          <span className="prop-name">find_package</span>
+          <div className="chips">
+            {doc.packages.map((x) => (
+              <span className="chip" key={x.name + ":" + x.args.join(" ")}>
+                {x.name}
+                {x.args.length > 0 && (
+                  <small>{x.args.join(" ")}</small>
+                )}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      {doc.pkgConfig.length > 0 && (
+        <div className="prop-row">
+          <span className="prop-name">pkg-config</span>
+          <div className="chips">
+            {doc.pkgConfig.flatMap((entry) =>
+              entry.modules.map((module) => (
+                <span className="chip" key={entry.prefix + ":" + module.value}>
+                  {module.value}
+                  <small>{entry.prefix}</small>
+                </span>
+              )),
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
 function App() {
   const [items, inventory] = useState<Inventory>({})
   const missing = Object.values(items).filter(
@@ -126,6 +414,7 @@ function App() {
     [error, fail] = useState(""),
     [logs, log] = useState<string[]>([]),
     [files, show] = useState<any[] | null>(null)
+  const [doc, setDoc] = useState<CmakeModel | null>(null)
   const [backend, source] = useState("vcpkg"),
     [query, querySet] = useState(""),
     [installed, filter] = useState(false),
@@ -136,9 +425,18 @@ function App() {
     wait(true)
     fail("")
     note("")
-    host.postMessage({ type, options: o, ...data })
+    host.postMessage({
+      type,
+      options: o,
+      ...(doc ? { cmake: doc } : {}),
+      ...data,
+    })
   }
-  const dirty = JSON.stringify(o) !== JSON.stringify(p?.options)
+  const dirty =
+    JSON.stringify(o) !== JSON.stringify(p?.options) ||
+    (!!doc &&
+      !!p?.cmake &&
+      JSON.stringify(doc) !== JSON.stringify(p.cmake))
   useEffect(() => {
     if (files)
       document.querySelector(".preview")?.scrollIntoView({ block: "center" })
@@ -148,6 +446,12 @@ function App() {
     show(null)
     note("")
   }
+  const editDoc = (next: CmakeModel) => {
+    setDoc(next)
+    show(null)
+    note("")
+    fail("")
+  }
   useEffect(() => {
     function receive({ data: { type, data } }: MessageEvent) {
       if (type === "inventory") inventory(data)
@@ -155,10 +459,12 @@ function App() {
       if (type === "project") {
         set(data)
         opts(data.options)
+        setDoc(data.cmake ?? null)
         show(null)
       }
       if (type === "failed") {
         set(data)
+        setDoc(data.cmake ?? null)
         show(null)
       }
       if (type === "busy") wait(data)
@@ -287,6 +593,52 @@ function App() {
         action: remove ? "remove" : "install",
         name: x.name,
       })
+    if (cm) {
+      if (p?.existing && !p.managed) {
+        fail("当前 CMakeLists 未托管，请先生成格式化 CMakeLists 再修改依赖")
+        return
+      }
+      if (!doc) {
+        fail("尚未识别到 CMake 工程结构")
+        return
+      }
+      try {
+        if (backend === "pkg-config") {
+          const next = remove
+            ? removePkgConfigDependency(doc, x.name)
+            : addPkgConfigDependency(doc, x.name, o.linkTarget)
+          update({
+            system: remove
+              ? o.system.filter((n) => n !== x.name)
+              : o.system.includes(x.name)
+                ? o.system
+                : [...o.system, x.name],
+          })
+          editDoc(next)
+        } else {
+          const mapping = mappings[x.name] ?? (remove ? o.links[x.name] ?? "" : "")
+          const links = { ...o.links }
+          if (remove) delete links[x.name]
+          else links[x.name] = mapping
+          const next = remove
+            ? removeVcpkgDependency(doc, mapping)
+            : addVcpkgDependency(doc, mapping, o.linkTarget)
+          update({
+            useVcpkg: true,
+            ports: remove
+              ? o.ports.filter((n) => n !== x.name)
+              : o.ports.includes(x.name)
+                ? o.ports
+                : [...o.ports, x.name],
+            links,
+          })
+          editDoc(next)
+        }
+      } catch (e) {
+        fail(e instanceof Error ? e.message : String(e))
+      }
+      return
+    }
     if (backend === "pkg-config")
       update({
         system: remove
@@ -428,11 +780,6 @@ function App() {
                     </>
                   )}
                   {cm && field("directory", "构建目录")}
-                  {cm &&
-                    field("target", "构建目标", [
-                      ["", "全部目标"],
-                      ...p.targets.map((t) => [t.name, t.name]),
-                    ])}
                 </div>
                 {existing &&
                   toggle(
@@ -469,7 +816,12 @@ function App() {
                     "Mozilla",
                     "GNU",
                   ])}
-                {cm && toggle("preset", "生成 CMake Presets")}
+                {cm &&
+                  toggle(
+                    "preset",
+                    "生成受管 CMake Presets",
+                    "新建或受管工程推荐开启；已有工程默认沿用其 CMake Tools 配置。",
+                  )}
                 {toggle(
                   "extras",
                   "补全工程辅助文件",
@@ -484,6 +836,15 @@ function App() {
                 </p>
               </section>
             </div>
+            {cm && doc && (
+              <CmakeStructure
+                project={p}
+                doc={doc}
+                editable={!!p.managed}
+                onEdit={editDoc}
+                onFormat={() => send("format")}
+              />
+            )}
             <details>
               <summary>高级编译与调试选项</summary>
               <div className="grid">
@@ -517,6 +878,7 @@ function App() {
                   </>
                 )}
                 {o.mode !== "Active" &&
+                  o.mode !== "CMake" &&
                   field(
                     "program",
                     "调试程序路径",
@@ -575,7 +937,8 @@ function App() {
               </div>
               {backend === "vcpkg" && (
                 <p>
-                  添加到项目清单后，应用配置将通过 CMake 安装。
+                  添加后会写入项目清单和受管 CMakeLists；应用时由 CMake Tools
+                  配置并自动安装。
                   {!p.versions.vcpkg && (
                     <button className="link" onClick={() => go(2)}>
                       设置 vcpkg 路径或安装工具
@@ -588,6 +951,13 @@ function App() {
               )}
               {backend === "pkg-config" && (
                 <p>选择已安装的系统模块，添加至 CMake 链接目标。</p>
+              )}
+              {cm && p.existing && !p.managed && backend !== "APT" && (
+                <p className="warn">
+                  {icon("warning")}{" "}
+                  当前 CMakeLists 未托管，依赖修改已锁定；请先在“工程配置”中生成格式化
+                  CMakeLists。
+                </p>
               )}
               {!busy && !results.length && (
                 <p>没有匹配项，请检查关键词或工具链。</p>
@@ -607,7 +977,13 @@ function App() {
                         <small className="desc">{x.description}</small>
                       </div>
                       <button
-                        disabled={!cm && backend !== "APT"}
+                        disabled={
+                          (!cm && backend !== "APT") ||
+                          (cm &&
+                            p.existing &&
+                            !p.managed &&
+                            backend !== "APT")
+                        }
                         onClick={() => modifyPackage(x, added)}
                       >
                         {added ? "移除" : backend === "APT" ? "安装" : "添加"}
@@ -624,10 +1000,15 @@ function App() {
                 {field(
                   "linkTarget",
                   "链接到目标",
-                  undefined,
-                  "新建工程默认全部，已有工程可填写目标名称",
+                  [
+                    ["", "全部目标"],
+                    ...(doc?.targets.map((t) => [t.name, t.name]) ?? []),
+                  ],
+                  "",
+                  false,
                 )}
-                {o.ports.map((name) => (
+                {!p.existing &&
+                  o.ports.map((name) => (
                   <div className="item" key={name}>
                     <b>{name}</b>
                     <input
@@ -648,7 +1029,8 @@ function App() {
                     </button>
                   </div>
                 ))}
-                {o.system.map((x) => (
+                {!p.existing &&
+                  o.system.map((x) => (
                   <div key={x} className="item">
                     {x}
                     <button
@@ -660,7 +1042,16 @@ function App() {
                     </button>
                   </div>
                 ))}
-                <p>例如 fmt fmt::fmt。留空时由工程自行管理链接。</p>
+                {!p.existing ? (
+                  <p>
+                    例如 fmt fmt::fmt。留空时由工程自行管理链接；受管工程生成后可直接在
+                    CMake 工程结构中增删链接目标。
+                  </p>
+                ) : (
+                  <p>
+                    依赖与链接目标请在“工程配置 → CMake 工程结构”或上方包管理器中修改。
+                  </p>
+                )}
               </section>
             )}
           </>

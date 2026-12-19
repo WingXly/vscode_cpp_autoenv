@@ -1,3 +1,5 @@
+import type { CmakeModel } from "./cmake"
+
 export const pack = {
   "ms-vscode.cpptools-extension-pack": "C/C++ Extension Pack",
   "ajshort.include-autocomplete": "Include Autocomplete",
@@ -86,6 +88,8 @@ export type Project = {
   folders: string[]
   snap: boolean
   env: string
+  cmake?: CmakeModel
+  managed?: boolean
 }
 export type Package = {
   name: string

@@ -418,3 +418,112 @@ pre {
     flex-wrap: wrap;
   }
 }
+
+.cmake-project .target {
+  border-top: 1px solid var(--line);
+  padding: 13px 0 15px;
+}
+.cmake-project .target:first-of-type {
+  border-top: 0;
+  padding-top: 4px;
+}
+.target-title {
+  margin-bottom: 8px;
+}
+.tag {
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+.prop-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  margin: 7px 0;
+}
+.prop-name {
+  color: var(--muted);
+  font-size: 12px;
+  padding-top: 3px;
+}
+.prop {
+  min-width: 0;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-height: 24px;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  font: 12px var(--vscode-editor-font-family, monospace);
+  overflow-wrap: anywhere;
+}
+.chip small {
+  color: var(--muted);
+  font-size: 10px;
+}
+.chip.dynamic {
+  border-style: dashed;
+  color: var(--vscode-editorWarning-foreground, #f5b950);
+}
+.chip-x {
+  min-height: auto;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  padding: 0 1px;
+  font-size: 14px;
+  line-height: 1;
+}
+.chip-x:hover {
+  color: var(--vscode-errorForeground, #fb8181);
+  background: none;
+}
+.add-row {
+  margin-top: 6px;
+  gap: 6px;
+}
+.add-row input {
+  min-height: 28px;
+  padding: 4px 8px;
+}
+.add-row button {
+  min-height: 28px;
+  padding: 4px 9px;
+}
+.target-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 9px;
+  color: var(--muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.cmake-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 10px;
+  white-space: normal;
+  color: var(--vscode-editorWarning-foreground, #f5b950);
+}
+@media (max-width: 510px) {
+  .prop-row {
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+}

@@ -9,6 +9,7 @@ import { restore, read, json, exists, run } from "../src/io"
 import { applyConfig, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
 import { Options, pack } from "../src/model"
+import { addPkgConfigDependency } from "../src/deps"
 const linux = process.platform === "linux"
 test("APT 安装、移除影响预览", { skip: !linux }, async () => {
   assert.match(
@@ -84,7 +85,7 @@ test(
     const off = await setup(root, { clangd: false, directory: "build-off" })
     assert.equal((await settings())["C_Cpp.intelliSenseEngine"], "default")
     assert.equal((await settings())["clangd.enable"], false)
-    await fs.appendFile(join(root, ".vscode/tasks.json"), "\n")
+    await fs.appendFile(join(root, ".vscode/settings.json"), "\n")
     await assert.rejects(restore(root, snapshot(root)), /其他修改/)
     assert.equal(off.options.clangd, false)
   },
@@ -114,10 +115,9 @@ test("多入口和多目标", { skip: !linux }, async () => {
   assert.equal(active.options.mode, "Active")
   const multi = await setup(await fixture(files), { mode: "CMake" })
   assert.equal(multi.targets.length, 2)
-  assert.equal(
-    json(await read(join(multi.root, ".vscode/launch.json"))).configurations
-      .length,
-    2,
+  assert.deepEqual(
+    multi.cmake?.targets.map((x) => x.name),
+    ["a", "b"],
   )
 })
 test("已有 CMake 目标和输出路径、保留原文", { skip: !linux }, async () => {
@@ -127,16 +127,91 @@ test("已有 CMake 目标和输出路径、保留原文", { skip: !linux }, asyn
   const p = await setup(root)
   assert.equal(p.targets[0].program, "build/nested/diff")
   assert.equal(await read(join(root, "CMakeLists.txt")), old)
-  assert.match(
-    (await read(join(root, ".vscode/launch.json")))!,
-    /build\/nested\/diff/,
-  )
+  assert.equal(p.managed, false)
+  assert.equal(p.cmake?.targets[0].name, "myexe")
+  assert.equal(await exists(join(root, ".vscode/launch.json")), false)
 })
+test(
+  "未托管工程生成格式化文件、保留备份并在受管后编辑",
+  { skip: !linux },
+  async () => {
+    const original =
+      'cmake_minimum_required(VERSION 3.20)\nproject(demo LANGUAGES CXX)\nadd_executable(demo main.cpp)\n'
+    const root = await fixture({
+      "CMakeLists.txt": original,
+      "main.cpp": starter,
+    })
+    const before = await discover(root)
+    assert.equal(before.existing, true)
+    assert.equal(before.managed, false)
+    assert.equal(before.cmake?.targets[0].name, "demo")
+    assert.equal(
+      (await planFor(before, before.options)).changes.some(
+        (c) => c.file === "CMakeLists.txt",
+      ),
+      false,
+    )
+    const o = { ...before.options, preset: false }
+    await applyConfig(before, o, snapshot(root), log, {
+      cmake: before.cmake,
+      format: true,
+      backup: "CMakeLists.txt.bak",
+    })
+    assert.equal(await read(join(root, "CMakeLists.txt.bak")), original)
+    assert.match(
+      (await read(join(root, "CMakeLists.txt")))!,
+      /^# cpp-plus-format: 1\n/,
+    )
+    const managed = await discover(root)
+    assert.equal(managed.managed, true)
+    assert.equal(managed.cmake?.targets[0].name, "demo")
+    const edited = structuredClone(managed.cmake!)
+    edited.targets[0].includes.push({
+      scope: "PRIVATE",
+      value: "include",
+    })
+    edited.targets[0].links.push({ scope: "PRIVATE", value: "m" })
+    await fs.mkdir(join(root, "include"), { recursive: true })
+    await applyConfig(managed, o, snapshot(root), log, {
+      cmake: edited,
+    })
+    const text = (await read(join(root, "CMakeLists.txt")))!
+    assert.match(text, /target_include_directories\(demo PRIVATE\s+include/)
+    assert.match(text, /target_link_libraries\(demo PRIVATE\s+m/)
+    assert.equal(await read(join(root, "CMakeLists.txt.bak")), original)
+    await restore(root, snapshot(root))
+    const restored = (await read(join(root, "CMakeLists.txt")))!
+    assert.match(restored, /^# cpp-plus-format: 1\n/)
+    assert.doesNotMatch(restored, /target_link_libraries\(demo PRIVATE\s+m/)
+  },
+)
 test("库工程", { skip: !linux }, async () => {
   const p = await setup(
     await fixture({ "lib.cpp": "int value(){return 42;}\n" }),
   )
   assert.equal(p.targets[0].type, "STATIC_LIBRARY")
+})
+test("受管工程从包管理添加 pkg-config 依赖并构建", { skip: !linux }, async () => {
+  const root = await fixture({})
+  const p = await setup(root)
+  assert.equal(p.managed, true)
+  const doc = addPkgConfigDependency(p.cmake!, "zlib", "")
+  await applyConfig(p, { ...p.options, system: ["zlib"] }, snapshot(root), log, {
+    cmake: doc,
+  })
+  const text = (await read(join(root, "CMakeLists.txt")))!
+  assert.match(text, /find_package\(PkgConfig REQUIRED\)/)
+  assert.match(
+    text,
+    /pkg_check_modules\(CPPPLUS_0 REQUIRED IMPORTED_TARGET zlib\)/,
+  )
+  assert.match(
+    text,
+    /target_link_libraries\([\w.-]+ PRIVATE\s+PkgConfig::CPPPLUS_0/,
+  )
+  const after = await discover(root)
+  assert.deepEqual(after.options.system, ["zlib"])
+  await verify(after, after.options, log)
 })
 test(
   "Make 执行 Bear 捕获",
