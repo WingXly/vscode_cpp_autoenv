@@ -28,7 +28,7 @@ import {
 } from "../src/cmake"
 import { firstConfigurePreset, selectPreset } from "../src/presets"
 import { discover } from "../src/inspect"
-import { manifest } from "../src/packages"
+import { manifest, dependencyEnvironment, nativeTriplet } from "../src/packages"
 import { Plan } from "../src/io"
 async function sample(options: Partial<Options> = {}) {
   const root = await mkdtemp(join(tmpdir(), "pack-plus-"))
@@ -48,6 +48,75 @@ async function sample(options: Partial<Options> = {}) {
   }
   return p
 }
+test("共享项目环境按需启用，预览不落盘，保留原有忽略规则", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  await writeFile(join(p.root, ".gitignore"), "custom\r\n# keep")
+  const plain = await planFor(p, p.options)
+  assert.ok(
+    !plain.changes.some((c) => [".gitignore", "vcpkg.json"].includes(c.file)),
+  )
+  const o = { ...p.options, useVcpkg: true }
+  const plan = await planFor(p, o)
+  const content = (file: string) =>
+    plan.changes.find((c) => c.file === file)!.after!
+  assert.equal(content(".gitignore"), "custom\r\n# keep\r\n/.venv_cxx/\r\n")
+  assert.deepEqual(json(content("vcpkg.json")).dependencies, [])
+  const vars = json(content("CMakePresets.json")).configurePresets[0]
+    .cacheVariables
+  assert.equal(
+    vars.VCPKG_INSTALLED_DIR,
+    "${sourceDir}/.venv_cxx/" + nativeTriplet,
+  )
+  assert.equal((await dependencyEnvironment(p.root)).exists, false)
+  const direct = await planFor(p, { ...o, preset: false })
+  const settings = json(
+    direct.changes.find((c) => c.file === ".vscode/settings.json")!.after,
+  )
+  assert.equal(
+    settings["cmake.configureSettings"].VCPKG_INSTALLED_DIR,
+    join(p.root, ".venv_cxx", nativeTriplet).replaceAll("\\", "/"),
+  )
+  await assert.rejects(
+    planFor(p, {
+      ...o,
+      targetEnv: "cross",
+      targetTriple: "arm-linux-gnueabihf",
+      vcpkgTriplet: "..",
+    }),
+    /triplet/,
+  )
+  await commit(p.root, plan.changes)
+  const latest = await discover(p.root)
+  assert.ok(
+    !(await planFor(latest, latest.options)).changes.some(
+      (c) => c.file === ".gitignore",
+    ),
+  )
+})
+test("环境清单按完整 triplet 过滤并忽略 feature 与工具包", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const dir = join(p.root, ".venv_cxx", "arm64-linux", "vcpkg")
+  await mkdir(dir, { recursive: true })
+  const row =
+    "Package: fmt\nVersion: 11\nArchitecture: arm64-linux\nStatus: install ok installed"
+  await writeFile(
+    join(dir, "status"),
+    [
+      row,
+      "Feature: core\n" + row,
+      row.replace("arm64-linux", "arm64-linux-musl"),
+      row.replace("arm64-linux", "x64-linux"),
+    ].join("\n\n"),
+  )
+  const state = await dependencyEnvironment(p.root)
+  assert.deepEqual(state.installed, [
+    { name: "fmt", triplet: "arm64-linux", version: "11" },
+  ])
+  await writeFile(join(p.root, ".venv_cxx", "foreign"), "keep")
+  assert.ok((await dependencyEnvironment(p.root)).warning)
+})
 test("独立安装，保留全部 15 个可选扩展", async () => {
   const data = json(await readFile("package.json", "utf8"))
   assert.equal(data.extensionPack,undefined)

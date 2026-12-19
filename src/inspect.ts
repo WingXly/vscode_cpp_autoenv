@@ -1,3 +1,4 @@
+import {dependencyEnvironment} from "./packages"
 import * as fs from "node:fs/promises"
 import {
   join,
@@ -318,6 +319,7 @@ export async function discover(
     o.c = cmake?.match(/(?:CMAKE_C_STANDARD\s+|c_std_)(\d+)/i)?.[1] ?? o.c
   }
   const manifest = await read(join(root, "vcpkg.json"))
+  const conditionalPorts: string[] = []
   if (manifest !== null) {
     const data = json(manifest)
     o.ports = [
@@ -327,6 +329,15 @@ export async function discover(
         ),
       ),
     ]
+    // vcpkg evaluates platform expressions and installs host tools separately.
+    for (const port of o.ports) {
+      if (
+        !data.dependencies.some(
+          (d: any) => d === port || (d.name === port && !d.host && !d.platform),
+        )
+      )
+        conditionalPorts.push(port)
+    }
     const stored = data["$cpp-plus-links"]
     o.links = { ...o.links }
     for (const name of o.ports)
@@ -399,6 +410,8 @@ export async function discover(
     cmakeSource: cmake,
     cmakeChildren: parsed?.children,
     manifestSource: manifest,
+    conditionalPorts,
+    dependencies: await dependencyEnvironment(root),
     hasPresets,
     // 标记只表示“曾经是受管文件”。若它被手工改出了插件无法表达的
     // 命令或表达式，就不应再从面板重写，而是按未托管处理并提示重新生成。

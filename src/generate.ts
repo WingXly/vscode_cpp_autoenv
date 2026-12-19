@@ -7,10 +7,10 @@ import {
   isAbsolute,
   resolve,
 } from "node:path"
-import { Options, Project, pack } from "./model"
+import { Options, Project, pack, envFolder } from "./model"
 import { Change, Plan, patch, json, relative, read, run } from "./io"
 import { isC, compilers, std } from "./inspect"
-import { manifest, list } from "./packages"
+import { manifest, list, nativeTriplet } from "./packages"
 import {
   CmakeModel,
   CmakePackage,
@@ -241,6 +241,7 @@ export const MANAGED_CMAKE_VARIABLES = [
   "CMAKE_TOOLCHAIN_FILE",
   "VCPKG_CHAINLOAD_TOOLCHAIN_FILE",
   "VCPKG_TARGET_TRIPLET",
+  "VCPKG_INSTALLED_DIR",
   "CPPPLUS_TARGET_ENV",
   "CPPPLUS_TARGET_TRIPLE",
 ] as const
@@ -307,19 +308,24 @@ export function cmakeVars(p: Project, o: Options) {
     }
   }
   if (vcpkg) {
+    vars.VCPKG_TARGET_TRIPLET = nativeTriplet
     vars.CMAKE_TOOLCHAIN_FILE = slash(
       join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"),
     )
     if (toolchain) vars.VCPKG_CHAINLOAD_TOOLCHAIN_FILE = toolchainFile
-    if (active && env !== "native") {
+    if (env !== "native") {
       const triplet = (o.vcpkgTriplet ?? "").trim()
       if (!triplet)
         throw Error(
           "交叉或自定义 Toolchain 使用 vcpkg 时需要填写 vcpkg 目标 triplet",
         )
-      if (!/^[\w.-]+$/.test(triplet)) throw Error("无效的 vcpkg 目标 triplet")
+      if (!/^[\w][\w.-]*$/.test(triplet) || triplet.includes(".."))
+        throw Error("无效的 vcpkg 目标 triplet")
       vars.VCPKG_TARGET_TRIPLET = triplet
     }
+    vars.VCPKG_INSTALLED_DIR = slash(
+      join(p.root, envFolder, vars.VCPKG_TARGET_TRIPLET),
+    )
   } else if (toolchain) vars.CMAKE_TOOLCHAIN_FILE = toolchainFile
   return vars
 }
@@ -445,13 +451,27 @@ export async function selectDirectory(p: Project, o: Options) {
     join(p.root, relative(o.directory), "CMakeCache.txt"),
   )
   if (!cache) return
-  const current = cache.match(
-    /^CMAKE_TOOLCHAIN_FILE:(?:FILEPATH|STRING)=(.+)$/m,
-  )?.[1]
+  const current = cache.match(/^CMAKE_TOOLCHAIN_FILE:[^=]+=(.+)$/m)?.[1]
   const desired = join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake")
   const currentResolved = current ? resolve(p.root, current) : ""
   const desiredResolved = resolve(p.root, desired)
-  if (currentResolved === desiredResolved) return
+  if (currentResolved === desiredResolved) {
+    const vars = cmakeVars(p, o)
+    const installed = cache
+      .match(/^VCPKG_INSTALLED_DIR:[^=]+=(.+)$/m)?.[1]
+      ?.trim()
+    if (installed === vars.VCPKG_INSTALLED_DIR) return
+    const next = o.directory + "-venv-" + vars.VCPKG_TARGET_TRIPLET
+    const other = await read(join(p.root, next, "CMakeCache.txt"))
+    if (
+      other &&
+      other.match(/^VCPKG_INSTALLED_DIR:[^=]+=(.+)$/m)?.[1]?.trim() !==
+        vars.VCPKG_INSTALLED_DIR
+    )
+      throw Error("备用目录已包含其他环境，请指定新的构建目录")
+    o.directory = next
+    return
+  }
   const userToolchain =
     o.targetEnv === "toolchain" && o.toolchainFile?.trim()
       ? resolve(p.root, o.toolchainFile.trim())
@@ -460,7 +480,10 @@ export async function selectDirectory(p: Project, o: Options) {
     throw Error("已有项目使用其他工具链，请先在工程中配置工具链串联")
   const next = o.directory + "-vcpkg"
   const other = await read(join(p.root, next, "CMakeCache.txt"))
-  if (other && !other.includes("CMAKE_TOOLCHAIN_FILE:FILEPATH=" + desired))
+  if (
+    other &&
+    other.match(/^CMAKE_TOOLCHAIN_FILE:[^=]+=(.+)$/m)?.[1] !== desired
+  )
     throw Error("备用目录已包含其他配置，请指定新的构建目录")
   o.directory = next
 }
@@ -624,12 +647,17 @@ async function planCmake(
       checkSource(p, current)
       return renderCmake(model)
     })
-  if (!p.existing || p.managed || intent.format)
+  const useEnv = o.useVcpkg || o.ports.length > 0
+  if (useEnv && p.dependencies?.warning) throw Error(p.dependencies.warning)
+  if (!p.existing || p.managed || intent.format || p.manifestSource === null)
     await manifest(plan, o, p.manifestSource)
 
   if (o.preset)
     await plan.put("CMakePresets.json", (s) => {
       const vars = cmakeVars(p, o)
+      if (useEnv)
+        vars.VCPKG_INSTALLED_DIR =
+          "${sourceDir}/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
       const preset = {
         name: "cpp-plus",
         displayName: "C/C++ Extension Pack++",
@@ -729,13 +757,25 @@ async function planCmake(
       (s) => s ?? "Checks: 'clang-analyzer-*,bugprone-*,performance-*'\n",
     )
     await plan.put(".clangd", (s) => s ?? "Index:\n  Background: Build\n")
-    await plan.put(
-      ".gitignore",
-      (s) =>
-        s ??
-        "/build/\n/bin/\n/.cache/\n/vcpkg_installed/\n/compile_commands.json\n",
-    )
   }
+  if (o.extras || useEnv)
+    await plan.put(".gitignore", (s) => {
+      const text =
+        s ??
+        (o.extras
+          ? "/build/\n/bin/\n/.cache/\n/vcpkg_installed/\n/compile_commands.json\n"
+          : "")
+      if (!useEnv || /^\/?\.venv_cxx\/?\r?$/m.test(text)) return text
+      const eol = text.includes("\r\n") ? "\r\n" : "\n"
+      return (
+        text +
+        (text && !text.endsWith("\n") ? eol : "") +
+        "/" +
+        envFolder +
+        "/" +
+        eol
+      )
+    })
   return plan
 }
 
@@ -748,6 +788,8 @@ export async function planFor(
   if (!/^[\w-]+$/.test(o.name) || !(/^\d+$/.test(o.c) && /^\d+$/.test(o.cpp)))
     throw Error("请检查工程名和语言标准")
   relative(o.directory)
+  if (o.directory.split(/[\\/]/).includes(envFolder))
+    throw Error("构建目录不能放在 .venv_cxx 内")
   if (o.program) relative(o.program)
   const plan = new Plan(p.root)
   const initial = initialSource(p, o)

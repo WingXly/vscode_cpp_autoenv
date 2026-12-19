@@ -650,8 +650,8 @@ function App() {
     if (!values.includes(current)) result.push([current, current])
     return result
   }
-  function modifyPackage(x: Package, remove: boolean) {
-    if (backend === "APT")
+  function modifyPackage(x: Package, remove: boolean, provider = backend) {
+    if (provider === "APT")
       return send("apt", {
         action: remove ? "remove" : "install",
         name: x.name,
@@ -666,7 +666,7 @@ function App() {
         return
       }
       try {
-        if (backend === "pkg-config") {
+        if (provider === "pkg-config") {
           const next = remove
             ? removePkgConfigDependency(doc, x.name)
             : addPkgConfigDependency(doc, x.name, o.linkTarget)
@@ -704,7 +704,7 @@ function App() {
       }
       return
     }
-    if (backend === "pkg-config")
+    if (provider === "pkg-config")
       update({
         system: remove
           ? o.system.filter((n) => n !== x.name)
@@ -723,6 +723,17 @@ function App() {
       })
     }
   }
+  const environment = p.dependencies
+  const triplet =
+    o.targetEnv === "native" ? environment?.native : o.vcpkgTriplet.trim()
+  const localPackages =
+    environment?.installed.filter((pkg) => pkg.triplet === triplet) ?? []
+  const versionsHere = new Map(
+    localPackages.map((pkg) => [pkg.name, pkg.version]),
+  )
+  const missingPorts = o.ports.filter(
+    (name) => !versionsHere.has(name) && !p.conditionalPorts?.includes(name),
+  )
   const summary = [
     ...(bins[1] ? [bins[1]] : []),
     o.clangd ? "clangd" : "gdb",
@@ -805,11 +816,7 @@ function App() {
           <>
             <div className="summary">
               {[...new Set(summary)].map((key) => (
-                <button
-                  key={key}
-                  title={key}
-                  onClick={() => go("tools")}
-                >
+                <button key={key} title={key} onClick={() => go("tools")}>
                   <span>{key}</span>
                   {badge(p.versions[key])}
                 </button>
@@ -937,7 +944,13 @@ function App() {
                         {o.compiler === "Custom" && (
                           <>
                             {field("cc", "C 编译器", undefined, "gcc", locked)}
-                            {field("cxx", "C++ 编译器", undefined, "g++", locked)}
+                            {field(
+                              "cxx",
+                              "C++ 编译器",
+                              undefined,
+                              "g++",
+                              locked,
+                            )}
                           </>
                         )}
                       </div>
@@ -952,10 +965,7 @@ function App() {
                         </p>
                       )}
                     {!(cm && o.targetEnv === "toolchain") && (
-                      <button
-                        type="button"
-                        onClick={() => send("probe")}
-                      >
+                      <button type="button" onClick={() => send("probe")}>
                         {icon("search")} 检测工具链
                       </button>
                     )}
@@ -992,9 +1002,7 @@ function App() {
                     )}
                     {existing &&
                       (p.managed && o.preset ? (
-                        <p>
-                          受管 Preset 由插件维护，编译参数可直接修改。
-                        </p>
+                        <p>受管 Preset 由插件维护，编译参数可直接修改。</p>
                       ) : (
                         <>
                           <p>
@@ -1124,6 +1132,101 @@ function App() {
         )}
         {tab === "packages" && (
           <>
+            {cm && environment && (
+              <section className="environment">
+                <div className="row wrap">
+                  <h2>{icon("archive")} 项目依赖环境</h2>
+                  <code>.venv_cxx</code>
+                  <span className="spacer" />
+                  {environment.exists && !environment.warning && (
+                    <button onClick={() => send("openEnvironment")}>
+                      {icon("folder-opened")} 打开目录
+                    </button>
+                  )}
+                  <button
+                    className="primary"
+                    disabled={!!environment.warning || !triplet}
+                    onClick={() =>
+                      send("apply", { options: { ...o, useVcpkg: true } })
+                    }
+                  >
+                    {icon("sync")}{" "}
+                    {environment.platforms.includes(triplet ?? "")
+                      ? "同步依赖"
+                      : p.manifestSource
+                        ? "恢复环境"
+                        : "创建环境"}
+                    并应用
+                  </button>
+                </div>
+                <p>
+                  C 和 C++ 共用 ·{" "}
+                  {triplet || "请在工程配置填写 vcpkg 目标 triplet"} · 已安装{" "}
+                  {localPackages.length} 个包（含间接依赖） · 清单{" "}
+                  {o.ports.length} 项 · 缺少 {missingPorts.length} 项
+                </p>
+                {environment.platforms.length > 0 && (
+                  <p>本地环境 · {environment.platforms.join(" · ")}</p>
+                )}
+                {!p.versions.vcpkg && (
+                  <p className="warn">
+                    尚未检测到 vcpkg。
+                    <button className="link" onClick={() => go("tools")}>
+                      设置路径或完成安装
+                    </button>
+                  </p>
+                )}
+                {environment.warning && (
+                  <p className="warn">{environment.warning}</p>
+                )}
+                <p>
+                  应用时根据 vcpkg.json
+                  安装当前平台的依赖，同时保存面板更改。提交清单即可在其他机器恢复环境。
+                </p>
+                {o.ports.map((name) => (
+                  <div className="item" key={name}>
+                    <b>{name}</b>
+                    <span className={versionsHere.has(name) ? "good" : "warn"}>
+                      {versionsHere.has(name)
+                        ? "已安装 " + versionsHere.get(name)
+                        : p.conditionalPorts?.includes(name)
+                          ? "条件依赖或主机工具"
+                          : "待同步"}
+                    </span>
+                    <button
+                      disabled={p.existing && !p.managed}
+                      onClick={() =>
+                        modifyPackage(
+                          {
+                            name,
+                            version: "",
+                            description: "",
+                            installed: true,
+                          },
+                          true,
+                          "vcpkg",
+                        )
+                      }
+                    >
+                      移除
+                    </button>
+                  </div>
+                ))}
+                {localPackages.some((pkg) => !o.ports.includes(pkg.name)) && (
+                  <details>
+                    <summary>其他已安装的包</summary>
+                    {localPackages
+                      .filter((pkg) => !o.ports.includes(pkg.name))
+                      .map((pkg) => (
+                        <div className="item" key={pkg.name}>
+                          {pkg.name}
+                          <small>{pkg.version}</small>
+                        </div>
+                      ))}
+                  </details>
+                )}
+              </section>
+            )}
             <section>
               <h2>
                 {icon("library")} 依赖库{" "}
@@ -1162,7 +1265,7 @@ function App() {
                 <p>
                   添加后会写入项目清单和受管 CMakeLists；应用时由 CMake Tools
                   配置并自动安装。
-                  {!p.versions.vcpkg && (
+                  {!cm && !p.versions.vcpkg && (
                     <button className="link" onClick={() => go("tools")}>
                       设置 vcpkg 路径或安装工具
                     </button>

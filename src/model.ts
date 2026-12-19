@@ -80,7 +80,16 @@ export const defaults = {
 }
 export type Options = typeof defaults
 export type Target = { name: string; program: string; type: string }
+export const envFolder = ".venv_cxx"
+export type DependencyEnvironment = {
+  platforms: string[]
+  exists: boolean
+  native: string
+  installed: { name: string; triplet: string; version: string }[]
+  warning?: string
+}
 export type Project = {
+  dependencies?: DependencyEnvironment
   root: string
   source: string[]
   entries: string[]
@@ -99,6 +108,7 @@ export type Project = {
   cmakeChildren?: Record<string, string | null>
   hasPresets?: boolean
   actualBuild?: string
+  conditionalPorts?: string[]
   manifestSource?: string | null
   managed?: boolean
 }

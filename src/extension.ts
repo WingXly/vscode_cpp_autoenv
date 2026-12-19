@@ -22,7 +22,7 @@ import {
 } from "./cmaketools"
 import { firstConfigurePreset } from "./presets"
 import { aptCommand, aptPreview, search } from "./packages"
-import { Project, Options, pack, tools } from "./model"
+import { Project, Options, pack, tools, envFolder } from "./model"
 const title = "C/C++ Extension Pack++"
 export function activate(ctx: v.ExtensionContext) {
   const register = (name: string, run: () => any) =>
@@ -417,6 +417,12 @@ export function activate(ctx: v.ExtensionContext) {
           await search(root, o, m.backend, String(m.query), !!m.installed),
         )
         break
+      case "openEnvironment":
+        await v.commands.executeCommand(
+          "revealInExplorer",
+          v.Uri.file(join(root, envFolder)),
+        )
+        break
       case "apt":
         await terminal(aptCommand(m.action, m.name), root)
         break
@@ -426,7 +432,7 @@ export function activate(ctx: v.ExtensionContext) {
             [
               "/bin/bash",
               "-c",
-              'set -e; git clone --depth 1 https://github.com/microsoft/vcpkg.git "$1" && "$1/bootstrap-vcpkg.sh" -disableMetrics',
+              'set -e; if [ ! -f "$1/bootstrap-vcpkg.sh" ]; then git clone --depth 1 https://github.com/microsoft/vcpkg.git "$1"; fi; "$1/bootstrap-vcpkg.sh" -disableMetrics',
               "cpp-plus",
               o.vcpkg,
             ],

@@ -1,7 +1,67 @@
 import { join } from "node:path"
-import { readdir } from "node:fs/promises"
-import { Options, Package } from "./model"
-import { read, run, Plan, patch, json } from "./io"
+import { readdir, stat } from "node:fs/promises"
+import { Options, Package, envFolder, DependencyEnvironment } from "./model"
+import { read, run, Plan, patch, json, safe } from "./io"
+export const nativeTriplet =
+  (process.arch === "ia32" ? "x86" : process.arch) + "-linux"
+
+export function installedPackages(status: string | null) {
+  const entries: DependencyEnvironment["installed"] = []
+  for (const block of status?.split(/\r?\n\r?\n/) ?? []) {
+    if (
+      !/^Status: install ok installed\s*$/m.test(block) ||
+      /^Feature:/m.test(block)
+    )
+      continue
+    const name = block.match(/^Package: (.+)$/m)?.[1]?.trim()
+    const triplet = block.match(/^Architecture: (.+)$/m)?.[1]?.trim()
+    const version = block.match(/^Version: (.+)$/m)?.[1]?.trim() ?? ""
+    if (name && triplet) entries.push({ name, triplet, version })
+  }
+  return entries
+}
+
+export async function dependencyEnvironment(
+  root: string,
+): Promise<DependencyEnvironment> {
+  const empty = {
+    platforms: [],
+    exists: false,
+    native: nativeTriplet,
+    installed: [],
+  }
+  try {
+    const dir = await safe(root, envFolder)
+    const info = await stat(dir).catch((e) => {
+      if (e.code !== "ENOENT") throw e
+    })
+    if (!info) return empty
+    if (!info.isDirectory()) throw Error(envFolder + " 已被文件占用")
+    const installed: DependencyEnvironment["installed"] = []
+    const platforms: string[] = []
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (
+        !entry.isDirectory() ||
+        !/^[\w][\w.-]*$/.test(entry.name) ||
+        entry.name.includes("..")
+      )
+        throw Error("无法识别已有 .venv_cxx 内容，请检查 " + entry.name)
+      const folder = await safe(root, join(envFolder, entry.name))
+      const marker = await safe(root, join(envFolder, entry.name, ".cpp-plus"))
+      const path = await safe(root, join(envFolder, entry.name, "vcpkg/status"))
+      const status = await read(path)
+      if ((await read(marker)) !== "1\n" && !status)
+        throw Error("未托管的依赖目录 " + folder)
+      const packages = installedPackages(status)
+      installed.push(...packages.filter((pkg) => pkg.triplet === entry.name))
+      platforms.push(entry.name)
+    }
+    return { ...empty, exists: true, installed, platforms }
+  } catch (e) {
+    return { ...empty, warning: e instanceof Error ? e.message : String(e) }
+  }
+}
+
 export const list = (s: string) =>
   s
     .split(/[\n,]+/)

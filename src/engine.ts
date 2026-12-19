@@ -1,7 +1,8 @@
 import * as fs from "node:fs/promises"
 import { isAbsolute, join, resolve, relative as rel } from "node:path"
 import { run as execute, read, exists, commit, safe, json, patch } from "./io"
-import { Project, Options, suggestedBuildDirectory } from "./model"
+import { installedPackages, dependencyEnvironment } from "./packages"
+import { Project, Options, suggestedBuildDirectory, envFolder } from "./model"
 import { targets, ignored, isC } from "./inspect"
 import {
   analysisSettings,
@@ -198,6 +199,7 @@ export async function preflight(p: Project, o: Options) {
             "CMAKE_TOOLCHAIN_FILE",
             "VCPKG_CHAINLOAD_TOOLCHAIN_FILE",
             "VCPKG_TARGET_TRIPLET",
+            "VCPKG_INSTALLED_DIR",
           ]
         : MANAGED_CMAKE_VARIABLES.filter(
             (key) =>
@@ -206,6 +208,7 @@ export async function preflight(p: Project, o: Options) {
       const pathKeys = new Set([
         "CMAKE_TOOLCHAIN_FILE",
         "VCPKG_CHAINLOAD_TOOLCHAIN_FILE",
+        "VCPKG_INSTALLED_DIR",
         "CMAKE_SYSROOT",
         "CMAKE_FIND_ROOT_PATH",
       ])
@@ -238,46 +241,33 @@ export async function preflight(p: Project, o: Options) {
             " 后重试",
         )
     }
-    if (
-      (o.useVcpkg || o.ports.length) &&
-      !(await exists(join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake")))
-    )
-      throw Error("请在工具链页面安装 vcpkg 或指定根目录")
+    if (o.useVcpkg || o.ports.length) {
+      const state = await dependencyEnvironment(root)
+      if (state.warning) throw Error(state.warning)
+      if (
+        !o.vcpkg ||
+        !(await exists(join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"))) ||
+        !(await exists(join(o.vcpkg, "vcpkg")))
+      )
+        throw Error("请在工具链页面完成 vcpkg 安装或指定有效根目录")
+      const triplet = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
+      await safe(root, join(envFolder, triplet))
+    }
   }
   if (o.mode === "Make" && !p.make) throw Error("找不到 Makefile")
 }
 
-function vcpkgArchitecture(o: Options) {
-  const env = o.targetEnv ?? "native"
-  if (env !== "native") return (o.vcpkgTriplet ?? "").trim().split("-")[0] || undefined
-  return (
-    { x64: "x64", arm64: "arm64", ia32: "x86", arm: "arm" } as Record<
-      string,
-      string
-    >
-  )[process.arch] ?? process.arch
-}
-
-/** 按包名与 Architecture 检查 vcpkg status，避免把其他架构的包当作已满足。 */
 export function missingVcpkgPorts(
   status: string | null,
   ports: string[],
-  architecture?: string,
+  triplet?: string,
 ) {
-  const installed = new Map<string, Set<string>>()
-  for (const block of status?.split(/\r?\n\r?\n/) ?? []) {
-    if (!block.includes("Status: install ok installed")) continue
-    const name = block.match(/^Package: (.+)$/m)?.[1]?.trim()
-    if (!name) continue
-    const arch = block.match(/^Architecture: (.+)$/m)?.[1]?.trim() ?? ""
-    if (!installed.has(name)) installed.set(name, new Set())
-    installed.get(name)!.add(arch)
-  }
-  return ports.filter((name) => {
-    const arches = installed.get(name)
-    if (!arches) return true
-    return !!architecture && !arches.has(architecture)
-  })
+  const installed = new Set(
+    installedPackages(status)
+      .filter((pkg) => !triplet || pkg.triplet === triplet)
+      .map((pkg) => pkg.name),
+  )
+  return ports.filter((name) => !installed.has(name))
 }
 
 /** 配置完成后把 CMake Tools 实际使用的构建目录同步到选项与分析工具配置。 */
@@ -351,6 +341,15 @@ export async function applyConfig(
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
+  if (o.mode === "CMake" && (o.useVcpkg || o.ports.length)) {
+    const triplet = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
+    const folder = await safe(root, join(envFolder, triplet))
+    await fs.mkdir(folder, { recursive: true })
+    const marker = await safe(root, join(envFolder, triplet, ".cpp-plus"))
+    if (!(await exists(marker)))
+      await fs.writeFile(marker, "1\n", { flag: "wx" })
+    log("同步项目依赖 · " + folder)
+  }
   await commit(root, changes, snapshot)
   if (changes.length) await hooks.onCommitted?.()
   log("已写入 " + changes.length + " 个文件")
@@ -387,14 +386,30 @@ export async function applyConfig(
     }
     const buildDir = resolve(root, actualBuild || o.directory)
     p.actualBuild = buildDir
-    if (o.ports.length) {
+    if (o.useVcpkg || o.ports.length) {
       const cache = await read(join(buildDir, "CMakeCache.txt"))
-      const location =
-        cache?.match(/^VCPKG_INSTALLED_DIR:PATH=(.+)$/m)?.[1] ??
-        join(buildDir, "vcpkg_installed")
-      const status = await read(join(location, "vcpkg/status"))
-      const architecture = vcpkgArchitecture(o)
-      const missing = missingVcpkgPorts(status, o.ports, architecture)
+      const location = cache
+        ?.match(/^VCPKG_INSTALLED_DIR:[^=]+=(.+)$/m)?.[1]
+        ?.trim()
+      const architecture = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
+      const target = cache
+        ?.match(/^VCPKG_TARGET_TRIPLET:[^=]+=(.+)$/m)?.[1]
+        ?.trim()
+      if (
+        !location ||
+        resolve(root, location) !== join(root, envFolder, architecture) ||
+        target !== architecture
+      )
+        throw Error(
+          "CMake 未使用预期的 .venv_cxx 环境，请检查当前预设和构建目录",
+        )
+      const status = await read(
+        await safe(root, join(envFolder, architecture, "vcpkg/status")),
+      )
+      const required = o.ports.filter(
+        (name) => !p.conditionalPorts?.includes(name),
+      )
+      const missing = missingVcpkgPorts(status, required, architecture)
       if (missing.length)
         throw Error(
           "vcpkg 未安装目标架构 " +
@@ -402,7 +417,12 @@ export async function applyConfig(
             " 的以下依赖，请检查工具链和清单配置 " +
             missing.join(", "),
         )
-      log("✓ 已验证 vcpkg 依赖 · " + o.ports.join(", "))
+      log(
+        "✓ .venv_cxx 已同步 · " +
+          architecture +
+          " · " +
+          (o.ports.join(", ") || "空环境"),
+      )
     }
     p.targets = await targets(root, buildDir)
     db = join(buildDir, "compile_commands.json")

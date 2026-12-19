@@ -531,6 +531,97 @@ test("APT 系统库查询和已安装过滤", { skip: !linux }, async () => {
   assert.ok((await search(p.root, p.options, "pkg-config", "")).length)
 })
 test(
+  "项目环境从空清单创建，移除最后一项后可继续同步",
+  { skip: !linux || !process.env.VCPKG_ROOT },
+  async (t) => {
+    const root = await fixture({ "main.cpp": starter })
+    t.after(() => fs.rm(root, { recursive: true, force: true }))
+    const p = await setup(root, { useVcpkg: true, systemBinaries: true })
+    assert.equal(p.dependencies?.exists, true)
+    const o = { ...p.options, ports: ["vcpkg-cmake"] }
+    await applyConfig(p, o, snapshot(root), log)
+    const latest = await discover(root, o)
+    assert.ok(
+      latest.dependencies?.installed.some((x) => x.name === "vcpkg-cmake"),
+    )
+    await applyConfig(latest, { ...o, ports: [] }, snapshot(root), log)
+    assert.deepEqual((await discover(root)).dependencies?.installed, [])
+  },
+)
+test(
+  "项目环境为 C 和 C++ 共享依赖，删除目录后从清单恢复",
+  { skip: !linux || !process.env.VCPKG_ROOT },
+  async (t) => {
+    const root = await fixture({
+      "main.cpp":
+        '#include <localmath.h>\nextern "C" int from_c(void);\nint main(){return from_c()-ANSWER;}\n',
+      "part.c": "#include <localmath.h>\nint from_c(void){return ANSWER;}\n",
+      "vcpkg-configuration.json": JSON.stringify({
+        "overlay-ports": ["./ports"],
+      }),
+      "ports/localmath/vcpkg.json": JSON.stringify({
+        name: "localmath",
+        version: "1.0.0",
+      }),
+      "ports/localmath/portfile.cmake": [
+        'file(WRITE "${CURRENT_PACKAGES_DIR}/include/localmath.h" "#define ANSWER 42\\n")',
+        'file(WRITE "${CURRENT_PACKAGES_DIR}/share/localmath/copyright" "Test fixture")',
+        'file(WRITE "${CURRENT_PACKAGES_DIR}/share/localmath/localmathConfig.cmake" [=[',
+        "add_library(localmath::localmath INTERFACE IMPORTED)",
+        'set_target_properties(localmath::localmath PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/../../include")',
+        "]=])",
+      ].join("\n"),
+    })
+    t.after(() => fs.rm(root, { force: true, recursive: true }))
+    const p = await setup(root, {
+      ports: ["localmath"],
+      links: { localmath: "localmath localmath::localmath" },
+      systemBinaries: true,
+    })
+    assert.equal(
+      p.dependencies?.installed.find((x) => x.name === "localmath")?.version,
+      "1.0.0",
+    )
+    await run(root, "./" + p.targets[0].program, [])
+    await fs.rename(join(root, ".venv_cxx"), join(root, ".previous"))
+    const empty = await discover(root)
+    assert.equal(empty.dependencies?.exists, false)
+    await applyConfig(
+      empty,
+      { ...empty.options, systemBinaries: true },
+      snapshot(root),
+      log,
+    )
+    const restored = await discover(root)
+    assert.ok(
+      restored.dependencies?.installed.some((x) => x.name === "localmath"),
+    )
+    if (
+      process.arch === "x64" &&
+      (await run(root, "which", ["arm-linux-gnueabihf-g++"]).catch(() => ""))
+    ) {
+      const cross = {
+        ...restored.options,
+        targetEnv: "cross",
+        targetTriple: "arm-linux-gnueabihf",
+        vcpkgTriplet: "arm-linux",
+        directory: "build-arm",
+        systemBinaries: true,
+      }
+      await applyConfig(restored, cross, snapshot(root), log)
+      await verify(restored, cross, log)
+      const env = (await discover(root)).dependencies!
+      assert.deepEqual(
+        env.installed
+          .filter((x) => x.name === "localmath")
+          .map((x) => x.triplet)
+          .sort(),
+        ["arm-linux", "x64-linux"],
+      )
+    }
+  },
+)
+test(
   "vcpkg fmt 安装和自动链接",
   { skip: !linux || !process.env.VCPKG_ROOT },
   async () => {
