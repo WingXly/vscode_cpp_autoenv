@@ -1,3 +1,6 @@
+import { assertSources } from "./providers"
+import { mirrorSource } from "./mirror"
+import { setModuleTargets, setPackageTargets } from "./deps"
 import * as fs from "node:fs/promises"
 import {
   join,
@@ -13,8 +16,6 @@ import { isC, compilers, std } from "./inspect"
 import { manifest, list, nativeTriplet } from "./packages"
 import {
   CmakeModel,
-  CmakePackage,
-  CmakePkgConfig,
   CmakeScopedValue,
   CmakeTarget,
   cmakeSemanticIssues,
@@ -99,9 +100,7 @@ export function buildCmakeModel(
     const kind = targetType(o)
     const key = name.toLowerCase()
     if (names.has(key))
-      throw Error(
-        "存在多个同名目标：" + name + "，请减少入口或手动命名目标",
-      )
+      throw Error("存在多个同名目标：" + name + "，请减少入口或手动命名目标")
     names.set(key, entry)
     const files = multi
       ? source.filter((s) => !entries.includes(s) || s === entry)
@@ -121,9 +120,7 @@ export function buildCmakeModel(
           ? ["-fsanitize=" + o.sanitize, "-fno-omit-frame-pointer"]
           : []),
       ]),
-      linkOptions: scoped(
-        o.sanitize ? ["-fsanitize=" + o.sanitize] : [],
-      ),
+      linkOptions: scoped(o.sanitize ? ["-fsanitize=" + o.sanitize] : []),
       links: [],
     })
   }
@@ -134,45 +131,30 @@ export function buildCmakeModel(
     ? targets.filter((t) => t.name === o.linkTarget)
     : targets
 
-  const packages: CmakePackage[] = []
-  const pkgConfig: CmakePkgConfig[] = []
-  for (const port of o.ports) {
-    const raw = o.links[port]?.trim()
-    if (!raw) continue
-    const [pkg, ...libs] = raw.split(/\s+/)
-    if (
-      !/^[\w.+-]+$/.test(pkg) ||
-      !libs.length ||
-      libs.some((s) => !/^[\w.:+-]+$/.test(s))
-    )
-      throw Error("链接格式应为「包名 目标名」，如 fmt fmt::fmt")
-    if (!packages.some((x) => x.name === pkg))
-      packages.push({ name: pkg, args: ["REQUIRED"], required: true })
-    for (const target of linked)
-      for (const lib of libs)
-        if (!target.links.some((x) => x.value === lib))
-          target.links.push({ scope: "PRIVATE", value: lib })
-  }
-  for (const [index, module] of o.system.entries()) {
-    if (!/^[\w.+-]+$/.test(module))
-      throw Error("无效 pkg-config 名称 " + module)
-    const modulePrefix = "CPPPLUS_" + index
-    pkgConfig.push({
-      prefix: modulePrefix,
-      modules: [{ value: module }],
-    })
-    for (const target of linked)
-      target.links.push({
-        scope: "PRIVATE",
-        value: "PkgConfig::" + modulePrefix,
-      })
-  }
-  if (pkgConfig.length && !packages.some((x) => x.name === "PkgConfig"))
-    packages.push({ name: "PkgConfig", args: ["REQUIRED"], required: true })
   model.targets = targets
-  model.packages = packages
-  model.pkgConfig = pkgConfig
-  return model
+  // Older configurations used one global target and PRIVATE for every library.
+  const fallback = linked.map((t) => ({
+    target: t.name,
+    scope: "PRIVATE" as const,
+  }))
+  let result = model
+  for (const port of o.ports) {
+    const text = o.links[port]?.trim()
+    if (!text) continue
+    result = setPackageTargets(
+      result,
+      "",
+      text,
+      o.linkChoices?.[port] ?? fallback,
+    )
+  }
+  for (const module of o.system)
+    result = setModuleTargets(
+      result,
+      module,
+      o.linkChoices?.["pkg:" + module] ?? fallback,
+    )
+  return result
 }
 
 /** 扫描后 CMakeLists.txt 发生变化时拒绝继续，避免用旧模型覆盖手工修改。 */
@@ -199,10 +181,8 @@ export async function formatPlan(p: Project, backup?: string | null) {
   if (before === null) throw Error("CMakeLists.txt 不存在")
   const after = renderCmake(p.cmake)
   const changes: Change[] = []
-  if (backup)
-    changes.push({ file: backup, before: null, after: before })
-  if (before !== after)
-    changes.push({ file: "CMakeLists.txt", before, after })
+  if (backup) changes.push({ file: backup, before: null, after: before })
+  if (before !== after) changes.push({ file: "CMakeLists.txt", before, after })
   return changes
 }
 
@@ -248,7 +228,9 @@ export const MANAGED_CMAKE_VARIABLES = [
 
 const resolvedPath = (root: string, value: string) =>
   value.trim()
-    ? slash(isAbsolute(value.trim()) ? value.trim() : resolve(root, value.trim()))
+    ? slash(
+        isAbsolute(value.trim()) ? value.trim() : resolve(root, value.trim()),
+      )
     : ""
 
 export function cmakeVars(p: Project, o: Options) {
@@ -277,8 +259,7 @@ export function cmakeVars(p: Project, o: Options) {
     if (toolchain) {
       vars.CPPPLUS_TARGET_ENV = "toolchain"
       Object.assign(vars, standards)
-    }
-    else {
+    } else {
       if (cross && !(o.targetTriple ?? "").trim())
         throw Error("交叉编译需要填写目标三元组，例如 aarch64-linux-gnu")
       Object.assign(vars, standards, {
@@ -422,19 +403,12 @@ function mergeArray(
     [key]: [...values.filter((v: any) => !v[id]?.startsWith(prefix)), ...items],
   })
 }
-async function clearManaged(
-  plan: Plan,
-  file: string,
-  key: string,
-  id: string,
-) {
+async function clearManaged(plan: Plan, file: string, key: string, id: string) {
   await plan.put(file, (s) => {
     if (s === null) return null
     const data = json(s)
     const items = Array.isArray(data[key]) ? data[key] : []
-    const kept = items.filter(
-      (value: any) => !value?.[id]?.startsWith(prefix),
-    )
+    const kept = items.filter((value: any) => !value?.[id]?.startsWith(prefix))
     if (kept.length === items.length) return s
     if (
       !kept.length &&
@@ -488,7 +462,11 @@ export async function selectDirectory(p: Project, o: Options) {
   o.directory = next
 }
 export function buildEnv(o: Options): Record<string, string> {
-  return o.systemBinaries ? { VCPKG_FORCE_SYSTEM_BINARIES: "1" } : {}
+  const env: Record<string, string> = {}
+  if (o.systemBinaries) env.VCPKG_FORCE_SYSTEM_BINARIES = "1"
+  if (o.assetMirror && o.mode === "CMake" && (o.useVcpkg || o.ports.length))
+    env.X_VCPKG_ASSET_SOURCES = mirrorSource(o)
+  return env
 }
 
 export async function configuredCompilers(
@@ -573,7 +551,9 @@ export function analysisSettings(
   const local = sub && !/^\.\.(\/|$)/.test(sub) && !isAbsolute(sub)
   const args = (old["clangd.arguments"] ?? []).filter(
     (a: string) =>
-      !/^--(compile-commands-dir|clang-tidy|background-index|query-driver)(=|$)/.test(a),
+      !/^--(compile-commands-dir|clang-tidy|background-index|query-driver)(=|$)/.test(
+        a,
+      ),
   )
   return {
     "C_Cpp.default.compileCommands": local
@@ -584,9 +564,7 @@ export function analysisSettings(
       "--background-index",
       ...(o.tidy ? ["--clang-tidy"] : []),
       "--compile-commands-dir=" + path,
-      ...(drivers.length
-        ? ["--query-driver=" + drivers.join(",")]
-        : []),
+      ...(drivers.length ? ["--query-driver=" + drivers.join(",")] : []),
     ],
   }
 }
@@ -595,7 +573,6 @@ function cmakeSettings(p: Project, o: Options) {
   const settings: Record<string, any> = {
     "clangd.enable": o.clangd,
     "C_Cpp.intelliSenseEngine": o.clangd ? "disabled" : "default",
-
   }
   if (o.preset) {
     // 受管 Preset 是唯一配置来源，避免 CMake Tools 在 kit 模式与 preset 模式之间
@@ -615,8 +592,6 @@ function cmakeSettings(p: Project, o: Options) {
       settings["cmake.generator"] = o.generator
     }
     settings["cmake.configureSettings"] = vars
-    if (o.systemBinaries)
-      settings["cmake.environment"] = buildEnv(o)
   }
   return settings
 }
@@ -689,13 +664,7 @@ async function planCmake(
     const old = json(s)
     Object.assign(
       settings,
-      analysisSettings(
-        p.root,
-        settingsBuild,
-        o,
-        old,
-        settingsDrivers,
-      ),
+      analysisSettings(p.root, settingsBuild, o, old, settingsDrivers),
     )
     for (const key of ["[c]", "[cpp]"]) {
       settings[key] = {
@@ -722,12 +691,15 @@ async function planCmake(
         ...keptVars,
         ...settings["cmake.configureSettings"],
       }
-      if (o.systemBinaries)
-        settings["cmake.environment"] = {
-          ...old["cmake.environment"],
-          ...settings["cmake.environment"],
-        }
     }
+    const env = { ...old["cmake.environment"] }
+    // Only remove values previously written by this workspace.
+    if (!p.options.preset)
+      for (const [key, value] of Object.entries(buildEnv(p.options)))
+        if (env[key] === value) delete env[key]
+    if (!o.preset) Object.assign(env, buildEnv(o))
+    if (Object.keys(env).length || old["cmake.environment"])
+      settings["cmake.environment"] = env
     if (o.preset && (p.managed || !p.existing))
       settings["cmake.debugConfig"] = {
         ...old["cmake.debugConfig"],
@@ -779,12 +751,11 @@ async function planCmake(
   return plan
 }
 
-export async function planFor(
-  p: Project,
-  o: Options,
-  intent: PlanIntent = {},
-) {
-  if (o.mode === "CMake") await assertCmakeUnchanged(p)
+export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
+  if (o.mode === "CMake") {
+    await assertCmakeUnchanged(p)
+    assertSources(p.options, o)
+  }
   if (!/^[\w-]+$/.test(o.name) || !(/^\d+$/.test(o.c) && /^\d+$/.test(o.cpp)))
     throw Error("请检查工程名和语言标准")
   relative(o.directory)
@@ -796,10 +767,7 @@ export async function planFor(
   const source = initial.source,
     entries = initial.entries
   if (initial.created)
-    await plan.put(
-      initial.created.file,
-      (s) => s ?? initial.created!.content,
-    )
+    await plan.put(initial.created.file, (s) => s ?? initial.created!.content)
 
   if (o.mode === "CMake") return planCmake(p, o, plan, intent, source, entries)
 

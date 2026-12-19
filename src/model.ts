@@ -1,4 +1,4 @@
-import type { CmakeModel } from "./cmake"
+import type { CmakeModel, CmakeScope } from "./cmake"
 
 export const pack = {
   "ms-vscode.cpptools-extension-pack": "C/C++ Extension Pack",
@@ -37,6 +37,13 @@ export const tools: Record<string, string> = {
   zip: "zip",
   unzip: "unzip",
 }
+export type LinkChoice = { target: string; scope: CmakeScope }
+export type VcpkgCheck = {
+  root: string
+  state: "missing" | "bootstrap" | "permission" | "timeout" | "error" | "ready"
+  message: string
+  version?: string
+}
 export const defaults = {
   language: "C++",
   mode: "CMake",
@@ -73,10 +80,12 @@ export const defaults = {
   vcpkg: "",
   ports: [] as string[],
   links: {} as Record<string, string>,
+  linkChoices: {} as Record<string, LinkChoice[]>,
   system: [] as string[],
   linkTarget: "",
   useVcpkg: false,
   systemBinaries: false,
+  assetMirror: "",
 }
 export type Options = typeof defaults
 export type Target = { name: string; program: string; type: string }
@@ -89,6 +98,8 @@ export type DependencyEnvironment = {
   warning?: string
 }
 export type Project = {
+  vcpkgCheck?: VcpkgCheck
+  availableModules?: string[]
   dependencies?: DependencyEnvironment
   root: string
   source: string[]
@@ -117,6 +128,9 @@ export type Package = {
   version: string
   description: string
   installed: boolean
+  provider?: "pkg-config" | "vcpkg"
+  modules?: string[]
+  owner?: string
 }
 export const mappings: Record<string, string> = {
   fmt: "fmt fmt::fmt",

@@ -26,7 +26,7 @@ import {
   parseCmakeProject,
   renderCmake,
 } from "../src/cmake"
-import { firstConfigurePreset, selectPreset } from "../src/presets"
+import { firstConfigurePreset, selectPreset, configureOnce, ConfigurationFailed } from "../src/presets"
 import { discover } from "../src/inspect"
 import { manifest, dependencyEnvironment, nativeTriplet } from "../src/packages"
 import { Plan } from "../src/io"
@@ -48,6 +48,22 @@ async function sample(options: Partial<Options> = {}) {
   }
   return p
 }
+test("项目镜像写入受管预设或 CMake Tools 环境，切回默认源保留其他变量", async (t) => {
+  const p = await sample({useVcpkg:true, assetMirror:"https://cache.example/vcpkg"})
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const plan = await planFor(p, p.options)
+  const preset = json(plan.changes.find(x=>x.file==="CMakePresets.json")!.after).configurePresets[0]
+  const source = "x-azurl,https://cache.example/vcpkg/,,read"
+  assert.equal(preset.environment.X_VCPKG_ASSET_SOURCES,source)
+  p.options.preset=false
+  await mkdir(join(p.root,".vscode"))
+  await writeFile(join(p.root,".vscode/settings.json"), JSON.stringify({
+    "cmake.environment":{KEEP:"yes",X_VCPKG_ASSET_SOURCES:source},
+  }))
+  const clear = await planFor(p, {...p.options,assetMirror:""})
+  const settings = json(clear.changes.find(x=>x.file===".vscode/settings.json")!.after)
+  assert.deepEqual(settings["cmake.environment"],{KEEP:"yes"})
+})
 test("共享项目环境按需启用，预览不落盘，保留原有忽略规则", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
@@ -117,6 +133,33 @@ test("环境清单按完整 triplet 过滤并忽略 feature 与工具包", async
   await writeFile(join(p.root, ".venv_cxx", "foreign"), "keep")
   assert.ok((await dependencyEnvironment(p.root)).warning)
 })
+test("新工程单独安装不产生链接，多目标作用域与预览保持一致", async (t) => {
+  const p = await sample({ ports: ["fmt"], links: { fmt: "" } })
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  p.source = p.entries = ["app.cpp", "tool.cpp"]
+  const first = await planFor(p, p.options)
+  assert.deepEqual(
+    json(first.changes.find((c) => c.file === "vcpkg.json")!.after)
+      .dependencies,
+    ["fmt"],
+  )
+  assert.doesNotMatch(
+    first.changes.find((c) => c.file === "CMakeLists.txt")!.after!,
+    /find_package|target_link_libraries/,
+  )
+  p.options.links.fmt = "fmt fmt::fmt"
+  p.options.linkChoices = { fmt: [{ target: "tool", scope: "PUBLIC" }] }
+  const next = await planFor(p, p.options)
+  const doc = parseCmakeText(
+    next.changes.find((c) => c.file === "CMakeLists.txt")!.after!,
+  )
+  assert.deepEqual(
+    doc.targets.map((t) => t.links),
+    [[], [{ scope: "PUBLIC", value: "fmt::fmt" }]],
+  )
+  p.options.linkChoices.fmt = []
+  assert.deepEqual(previewCmakeModel(p, p.options).packages, [])
+})
 test("独立安装，保留全部 15 个可选扩展", async () => {
   const data = json(await readFile("package.json", "utf8"))
   assert.equal(data.extensionPack,undefined)
@@ -152,6 +195,35 @@ test("子工程的版本不覆盖根工程，子文件变化后不能用旧结�
     }),
     /lib\/CMakeLists.txt/,
   )
+})
+test("中断、忙碌或配置失败只请求一次，不自动重试", async () => {
+  for (const status of [-1, 1, 130, "already running", "Canceled"]) {
+    let calls = 0
+    const project = {
+      async configure() { assert.fail("不能切换 API 重试") },
+      async configureWithResult() {
+        calls++
+        if(typeof status === "string") throw Error(status)
+        return {exitCode: status}
+      },
+    }
+    await assert.rejects(configureOnce(project, () => {}), (e: unknown) =>
+      e instanceof ConfigurationFailed && e.message === "项目配置失败")
+    assert.equal(calls, 1)
+  }
+  let legacyCalls = 0
+  await assert.rejects(configureOnce({
+    async configure() { legacyCalls++; throw Error("code -1") },
+  }, () => {}), /项目配置失败/)
+  assert.equal(legacyCalls, 1)
+})
+test("已有预设不重新选择，取消预设切换不重试", async () => {
+  let calls = 0
+  const cancel = async () => { calls++; throw Error("cancelled") }
+  await selectPreset("dev", "a", { configurePreset: {name:"dev"} }, () => {}, () => true, cancel)
+  assert.equal(calls, 0)
+  await assert.rejects(selectPreset("dev", "a", {}, () => {}, () => true, cancel), /cancelled/)
+  assert.equal(calls, 1)
 })
 test("预设切换等待期间活动工程改变时停止重试", async () => {
   let calls = 0

@@ -1,6 +1,11 @@
 import * as v from "vscode"
 import { resolve } from "node:path"
-import { selectPreset, firstConfigurePreset } from "./presets"
+import {
+  selectPreset,
+  firstConfigurePreset,
+  configureOnce,
+  ConfigurationFailed,
+} from "./presets"
 import type { Options } from "./model"
 
 type Log = (line: string) => void
@@ -92,32 +97,19 @@ export async function configureWithCMakeTools(
       : undefined
   if (name)
     await selectPreset(name, root, project, log, isActive, () =>
-      v.commands.executeCommand("cmake.setConfigurePreset", name, folder),
+      Promise.resolve(
+        v.commands.executeCommand("cmake.setConfigurePreset", name, folder),
+      ).catch((e) => {
+        log(String(e))
+        throw new ConfigurationFailed(e)
+      }),
     )
   log(
     o.preset
       ? "正在通过 CMake Tools 配置并生成编译数据库…"
       : "正在通过 CMake Tools 按现有配置生成编译数据库…",
   )
-  for (let attempt = 0; ; attempt++) {
-    try {
-      if (project.configureWithResult)
-        report(await project.configureWithResult(), "configure", log)
-      else await project.configure()
-      break
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
-      // 写入 CMakeLists / Presets 后 CMake Tools 可能已经自行开始配置。
-      // 此时 API 会返回 code -1 或“配置已在进行中”，等它结束后重试即可。
-      const busy =
-        /code -1|already in progress|already running|配置已在进行中/i.test(
-          message,
-        )
-      if (!busy || attempt >= 30) throw e
-      if (attempt === 0) log("CMake Tools 已在自动配置，等待其完成…")
-      await new Promise((resolve) => setTimeout(resolve, 1000))
-    }
-  }
+  await configureOnce(project, log)
   const build = await project.getBuildDirectory()
   if (build) log("CMake Tools 构建目录 · " + build)
   return build

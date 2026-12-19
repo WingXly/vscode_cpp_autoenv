@@ -3,14 +3,37 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
-import { discover, probeCompilers } from "../src/inspect"
+import { discover, probeCompilers, probeVcpkg } from "../src/inspect"
 import { planFor } from "../src/generate"
 import { restore, read, json, exists, run } from "../src/io"
 import { applyConfig, formatCmake, preflight, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
 import { Options, defaults, pack } from "../src/model"
-import { addPkgConfigDependency } from "../src/deps"
+import { addPkgConfigDependency, setPackageTargets } from "../src/deps"
 const linux = process.platform === "linux"
+test(
+  "vcpkg 状态检测区分未安装、待初始化、无权限、超时、失败及就绪",
+  { skip: !linux },
+  async (t) => {
+    const root = await fixture({})
+    t.after(() => fs.rm(root, { force: true, recursive: true }))
+    const bin = join(root, "vcpkg")
+    assert.equal((await probeVcpkg(root)).state, "missing")
+    await fs.writeFile(join(root, "bootstrap-vcpkg.sh"), "")
+    assert.equal((await probeVcpkg(root)).state, "bootstrap")
+    await fs.writeFile(bin, "#!/bin/sh\nexec sleep 4\n", { mode: 0o644 })
+    assert.equal((await probeVcpkg(root)).state, "permission")
+    await fs.chmod(bin, 0o755)
+    assert.equal((await probeVcpkg(root, 100)).state, "timeout")
+    await fs.writeFile(bin, "#!/bin/sh\nexit 4\n")
+    assert.equal((await probeVcpkg(root)).state, "error")
+    await fs.writeFile(
+      bin,
+      "#!/bin/sh\necho 'vcpkg package management program version 2026-11-30-hash'\n",
+    )
+    assert.equal((await probeVcpkg(root)).version, "2026-11-30")
+  },
+)
 test("APT 安装、移除影响预览", { skip: !linux }, async () => {
   assert.match(
     await aptPreview(tmpdir(), "install", "bear"),
@@ -516,6 +539,21 @@ test(
     assert.equal(p.options.program, "sample")
   },
 )
+test("APT 的 fmt 复用系统模块，不创建项目 vcpkg 清单", { skip: !linux }, async (t) => {
+  const root = await fixture({
+    "main.cpp": '#include <fmt/core.h>\nint main(){fmt::print("system fmt");}\n',
+  })
+  const p = await discover(root)
+  const pkg = (await search(root, p.options, "APT", "libfmt-dev")).find(x=>x.name==="libfmt-dev")
+  if(!pkg?.installed) return t.skip("未安装 libfmt-dev")
+  assert.ok(pkg.modules?.includes("fmt"))
+  const hit=(await search(root,p.options,"自动","fmt"))[0]
+  assert.equal(hit.provider,"pkg-config")
+  assert.equal(hit.owner,"libfmt-dev")
+  const built=await setup(root,{system:[hit.name]})
+  assert.equal(await run(root,"./"+built.targets[0].program,[]),"system fmt")
+  assert.equal(await read(join(root,"vcpkg.json")),null)
+})
 test("APT 系统库查询和已安装过滤", { skip: !linux }, async () => {
   const p = await discover(await fixture({}))
   assert.ok(
@@ -583,6 +621,24 @@ test(
       "1.0.0",
     )
     await run(root, "./" + p.targets[0].program, [])
+    const mapping = "localmath localmath::localmath"
+    const unlinked = setPackageTargets(p.cmake!, mapping, mapping, [])
+    await applyConfig(p, p.options, snapshot(root), log, { cmake: unlinked })
+    const stillInstalled = await discover(root, p.options)
+    assert.deepEqual(stillInstalled.options.ports, ["localmath"])
+    assert.ok(
+      stillInstalled.dependencies?.installed.some(
+        (x) => x.name === "localmath",
+      ),
+    )
+    assert.deepEqual(stillInstalled.cmake!.targets[0].links, [])
+    const relinked = setPackageTargets(stillInstalled.cmake!, "", mapping, [
+      { target: p.cmake!.targets[0].name, scope: "PRIVATE" },
+    ])
+    await applyConfig(stillInstalled, p.options, snapshot(root), log, {
+      cmake: relinked,
+    })
+    await verify(stillInstalled, p.options, log)
     await fs.rename(join(root, ".venv_cxx"), join(root, ".previous"))
     const empty = await discover(root)
     assert.equal(empty.dependencies?.exists, false)
@@ -631,6 +687,7 @@ test(
     })
     const p = await setup(root, {
       ports: ["fmt"],
+      assetMirror: process.env.TEST_ASSET_MIRROR || "",
       useVcpkg: true,
       links: { fmt: "fmt fmt::fmt" },
     })

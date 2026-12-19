@@ -1,4 +1,6 @@
-import {dependencyEnvironment} from "./packages"
+import { execFile } from "node:child_process"
+import type { VcpkgCheck } from "./model"
+import { dependencyEnvironment } from "./packages"
 import * as fs from "node:fs/promises"
 import {
   join,
@@ -28,18 +30,19 @@ export const ignored =
 export const isC = (file: string) => file.endsWith(".c")
 function cmakeEditable(model: CmakeModel) {
   if (model.unsupported.length) return false
-  return !model.targets.some((target) =>
-    [
-      target.sources,
-      target.includes,
-      target.compileFeatures,
-      target.defines,
-      target.compileOptions,
-      target.linkOptions,
-      target.links,
-    ].some((list) => list.some((item) => item.dynamic)),
-  ) && !model.pkgConfig.some((entry) =>
-    entry.modules.some((item) => item.dynamic),
+  return (
+    !model.targets.some((target) =>
+      [
+        target.sources,
+        target.includes,
+        target.compileFeatures,
+        target.defines,
+        target.compileOptions,
+        target.linkOptions,
+        target.links,
+      ].some((list) => list.some((item) => item.dynamic)),
+    ) &&
+    !model.pkgConfig.some((entry) => entry.modules.some((item) => item.dynamic))
   )
 }
 export const compilers = compilerBins
@@ -94,7 +97,9 @@ function restoreCompileFromPreset(
     return
   }
   let triple = vars.CPPPLUS_TARGET_TRIPLE ?? ""
-  if (!triple) triple = vars.CMAKE_C_COMPILER_TARGET || vars.CMAKE_CXX_COMPILER_TARGET || ""
+  if (!triple)
+    triple =
+      vars.CMAKE_C_COMPILER_TARGET || vars.CMAKE_CXX_COMPILER_TARGET || ""
   if (!triple) {
     const fromC = ccName.endsWith("-gcc") ? ccName.slice(0, -4) : ""
     const fromCXX = cxxName.endsWith("-g++") ? cxxName.slice(0, -4) : ""
@@ -107,11 +112,7 @@ function restoreCompileFromPreset(
   o.toolchainFile = ""
   if (cxxName.startsWith("clang") || ccName.startsWith("clang"))
     o.compiler = "Clang"
-  else if (
-    triple &&
-    ccName === triple + "-gcc" &&
-    cxxName === triple + "-g++"
-  )
+  else if (triple && ccName === triple + "-gcc" && cxxName === triple + "-g++")
     o.compiler = "GCC"
   else {
     o.compiler = "Custom"
@@ -134,14 +135,76 @@ function compilerRoles(o: Options, includeDefaults: boolean) {
   return roles
 }
 
+export async function probeVcpkg(
+  root: string,
+  timeout = 6000,
+): Promise<VcpkgCheck> {
+  const bin = join(root, "vcpkg")
+  const result = (
+    state: VcpkgCheck["state"],
+    message: string,
+    version?: string,
+  ) => ({ root, state, message, version })
+  if (!root || !isAbsolute(root))
+    return result("error", "请填写 vcpkg 根目录的绝对路径")
+  try {
+    const info = await fs.stat(bin)
+    if (!info.isFile()) return result("error", "vcpkg 路径不是可执行文件")
+    await fs.access(bin, fs.constants.X_OK)
+  } catch (e: any) {
+    if (e.code === "EACCES") return result("permission", "缺少执行权限")
+    if (e.code !== "ENOENT")
+      return result("error", "无法访问 vcpkg · " + e.message)
+    if (await exists(join(root, "bootstrap-vcpkg.sh")))
+      return result("bootstrap", "已下载，待初始化")
+    if (
+      (await exists(root)) &&
+      (await fs.readdir(root).catch(() => ["?"])).length
+    )
+      return result("error", "目录不完整或不可读，请检查根目录")
+    return result("missing", "未安装")
+  }
+  return new Promise((resolveCheck) => {
+    execFile(
+      bin,
+      ["--version"],
+      {
+        timeout,
+        killSignal: "SIGKILL",
+        encoding: "utf8",
+        env: { ...process.env, VCPKG_DISABLE_METRICS: "1" },
+      },
+      (err, out, stderr) => {
+        if (err?.killed) return resolveCheck(result("timeout", "版本检测超时"))
+        if (err?.code === "EACCES")
+          return resolveCheck(result("permission", "缺少执行权限"))
+        if (err)
+          return resolveCheck(
+            result(
+              "error",
+              "版本检测失败 · " + (stderr || err.message).trim().slice(0, 150),
+            ),
+          )
+        const version = (out + stderr).match(
+          /\d{4}-\d\d-\d\d|\d+\.\d+(?:\.\d+)?/,
+        )?.[0]
+        resolveCheck(
+          version
+            ? result("ready", "已就绪 · " + version, version)
+            : result("error", "无法识别 vcpkg 版本"),
+        )
+      },
+    )
+  })
+}
+
 async function probeCompilerVersions(root: string, bins: string[]) {
   const versions: Record<string, string> = {}
   await Promise.all(
     bins.map(async (bin) => {
       const out = await run(root, bin, ["--version"], 6000).catch(() => "")
       versions[bin] =
-        out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ||
-        out.split("\n")[0].slice(0, 40)
+        out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || out.split("\n")[0].slice(0, 40)
     }),
   )
   return versions
@@ -363,19 +426,25 @@ export async function discover(
     o.vcpkg =
       process.env.VCPKG_ROOT ||
       (bin ? dirname(await fs.realpath(bin.trim())) : join(homedir(), "vcpkg"))
+  const vcpkgCheckPromise = probeVcpkg(o.vcpkg)
   const versions: Record<string, string> = {}
   await Promise.all(
-    Object.keys(tools).map(async (t) => {
-      const out = await run(
-        root,
-        t === "vcpkg" ? join(o.vcpkg, "vcpkg") : t,
-        [t === "zip" || t === "unzip" ? "-v" : "--version"],
-        6000,
-      ).catch(() => "")
-      versions[t] =
-        out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || out.split("\n")[0].slice(0, 40)
-    }),
+    Object.keys(tools)
+      .filter((t) => t !== "vcpkg")
+      .map(async (t) => {
+        const out = await run(
+          root,
+          t,
+          [t === "zip" || t === "unzip" ? "-v" : "--version"],
+          6000,
+        ).catch(() => "")
+        versions[t] =
+          out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ||
+          out.split("\n")[0].slice(0, 40)
+      }),
   )
+  const vcpkgCheck = await vcpkgCheckPromise
+  versions.vcpkg = vcpkgCheck.version ?? ""
   const roles = compilerRoles(o, true)
   Object.assign(
     versions,
@@ -412,10 +481,18 @@ export async function discover(
     manifestSource: manifest,
     conditionalPorts,
     dependencies: await dependencyEnvironment(root),
+    vcpkgCheck,
+    availableModules: (
+      await run(root, "pkg-config", ["--list-all"], 6000).catch(() => "")
+    )
+      .split(/\r?\n/)
+      .map((line) => line.split(/\s+/)[0])
+      .filter(Boolean),
     hasPresets,
     // 标记只表示“曾经是受管文件”。若它被手工改出了插件无法表达的
     // 命令或表达式，就不应再从面板重写，而是按未托管处理并提示重新生成。
-    managed: (parsed?.managed ?? false) && !!parsed && cmakeEditable(parsed.model),
+    managed:
+      (parsed?.managed ?? false) && !!parsed && cmakeEditable(parsed.model),
     folders: folderList,
     snap: false,
     env: "Linux",

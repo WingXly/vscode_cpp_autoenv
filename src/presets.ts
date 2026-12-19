@@ -2,6 +2,41 @@ import * as fs from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { parse } from "jsonc-parser"
 
+export class ConfigurationFailed extends Error {
+  constructor(cause: unknown) {
+    super("项目配置失败", { cause })
+  }
+}
+
+// CMake Tools also returns -1 on cancellation. Never queue a second configure
+// for a busy project: the user may have cancelled the first one meanwhile.
+export async function configureOnce(
+  project: {
+    configureWithResult?(): Promise<{
+      exitCode: number
+      stdout?: string
+      stderr?: string
+    }>
+    configure(): Promise<void>
+  },
+  log: (line: string) => void,
+) {
+  try {
+    if (!project.configureWithResult) {
+      await project.configure()
+      return
+    }
+    const result = await project.configureWithResult()
+    if (result.stdout) log(result.stdout.trimEnd())
+    if (result.stderr) log(result.stderr.trimEnd())
+    if (result.exitCode !== 0)
+      throw Error("configure failed with code " + result.exitCode)
+  } catch (e) {
+    log(e instanceof Error ? e.message : String(e))
+    throw new ConfigurationFailed(e)
+  }
+}
+
 export async function selectPreset(
   presetName: string,
   root: string,
@@ -10,7 +45,7 @@ export async function selectPreset(
   isActive: () => boolean,
   select: () => PromiseLike<unknown>,
 ) {
-  let lastError = ""
+  if (project.configurePreset?.name === presetName) return
   // 刚写入的 CMakePresets.json 需要等 CMake Tools 的文件监听器重新加载；
   // 在它识别到 cpp-plus 之前，设置预设的命令可能被静默忽略。
   for (let attempt = 0; attempt < 40; attempt++) {
@@ -25,11 +60,8 @@ export async function selectPreset(
     // CMake Tools 1.25.10 的 setConfigurePreset(presetName, folder) 传入 folder
     // 时内部仍操作“当前活动工程”。这里已确认目标工程就是活动工程，因此安全；
     // 绝不使用省略 folder 的形式，那会遍历并修改所有工程。
-    try {
-      await select()
-    } catch (e) {
-      lastError = e instanceof Error ? e.message : String(e)
-    }
+    // 只等待命令被静默忽略的情况。取消或报错时立即返回给调用方。
+    await select()
     await new Promise((resolve) => setTimeout(resolve, 500))
     if (project.configurePreset?.name === presetName) {
       log("已选择 CMake 预设 " + presetName)
@@ -41,8 +73,7 @@ export async function selectPreset(
       presetName +
       "（当前：" +
       (project.configurePreset?.name || "未选择") +
-      "）" +
-      (lastError ? "：" + lastError : ""),
+      "）",
   )
 }
 

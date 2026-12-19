@@ -1,3 +1,4 @@
+import type { LinkChoice } from "./model"
 import type { CmakeModel, CmakeTarget } from "./cmake"
 
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
@@ -9,7 +10,7 @@ function selected(model: CmakeModel, linkTarget: string): CmakeTarget[] {
   return [target]
 }
 
-function mapping(value: string) {
+export function mapping(value: string) {
   const parts = value.trim().split(/\s+/).filter(Boolean)
   if (!parts.length) return null
   const [pkg, ...libs] = parts
@@ -44,6 +45,166 @@ function nextPrefix(model: CmakeModel) {
   return "CPPPLUS_" + index
 }
 
+/** The project model is authoritative for managed projects, including manual edits. */
+export function linkedTargets(model: CmakeModel, libs: string[]): LinkChoice[] {
+  return model.targets.flatMap((t) =>
+    t.links
+      .filter((l) => !l.dynamic && libs.includes(l.value))
+      .map((l) => ({ target: t.name, scope: l.scope })),
+  )
+}
+
+function assignTargets(
+  model: CmakeModel,
+  libs: string[],
+  choices: LinkChoice[],
+  preserve = false,
+) {
+  for (const { target, scope } of choices) {
+    if (!["PUBLIC", "PRIVATE", "INTERFACE"].includes(scope))
+      throw Error("无效链接作用域")
+    if (!target || !model.targets.some((t) => t.name === target))
+      throw Error("链接目标不存在：" + target)
+  }
+  for (const t of model.targets) {
+    const choice = choices.find((c) => c.target === t.name)
+    if (!choice) {
+      t.links = t.links.filter((l) => l.dynamic || !libs.includes(l.value))
+      continue
+    }
+    // Do not expand unchanged partial or mixed-scope imports on another target.
+    if (
+      preserve &&
+      t.links.find((l) => !l.dynamic && libs.includes(l.value))?.scope ===
+        choice.scope
+    )
+      continue
+    for (const lib of libs) {
+      const matches = t.links.filter((l) => !l.dynamic && l.value === lib)
+      if (!matches.length) t.links.push({ value: lib, scope: choice.scope })
+      else for (const l of matches) l.scope = choice.scope
+    }
+  }
+}
+
+export function setPackageTargets(
+  model: CmakeModel,
+  previous: string,
+  value: string,
+  choices: LinkChoice[],
+) {
+  const prior = mapping(previous)
+  const current = mapping(value)
+  if (choices.length && !current) throw Error("请填写 CMake 包名和导入目标")
+  const next = copy(model)
+  if (prior) {
+    const obsolete = prior.libs.filter(
+      (lib) => !choices.length || !current?.libs.includes(lib),
+    )
+    removeLinks(next, obsolete)
+    if (!choices.length || current?.pkg !== prior.pkg) {
+      const prefixes = [
+        prior.pkg,
+        ...prior.libs.map((lib) => lib.split("::")[0]),
+      ].map((x) => x + "::")
+      if (
+        !next.targets.some((t) =>
+          t.links.some((l) =>
+            prefixes.some((prefix) => l.value.startsWith(prefix)),
+          ),
+        )
+      )
+        next.packages = next.packages.filter(
+          (pkg) => pkg.name !== prior.pkg || pkg.args.join(" ") !== "REQUIRED",
+        )
+    }
+  }
+  if (current && choices.length) {
+    if (!next.packages.some((p) => p.name === current.pkg))
+      next.packages.push({
+        name: current.pkg,
+        args: ["REQUIRED"],
+        required: true,
+      })
+    assignTargets(next, current.libs, choices, previous.trim() === value.trim())
+  }
+  return next
+}
+
+/** For unmanaged projects emit additions only, never replace existing declarations. */
+export function linkSnippet(
+  model: CmakeModel,
+  module: string,
+  text: string,
+  choices: LinkChoice[],
+) {
+  const lines: string[] = []
+  let libs: string[]
+  if (module) {
+    if (!/^[\w.+-]+$/.test(module)) throw Error("无效模块名")
+    const entry = model.pkgConfig.find(
+      (e) => e.modules.length === 1 && e.modules[0].value === module,
+    )
+    const prefix = entry?.prefix ?? nextPrefix(model)
+    if (!entry) {
+      if (!model.packages.some((x) => x.name === "PkgConfig"))
+        lines.push("find_package(PkgConfig REQUIRED)")
+      lines.push(
+        "pkg_check_modules(" +
+          prefix +
+          " REQUIRED IMPORTED_TARGET " +
+          module +
+          ")",
+      )
+    }
+    libs = ["PkgConfig::" + prefix]
+  } else {
+    const m = mapping(text)
+    if (!m) throw Error("请填写 CMake 包名和导入目标")
+    if (!model.packages.some((x) => x.name === m.pkg))
+      lines.push("find_package(" + m.pkg + " REQUIRED)")
+    libs = m.libs
+  }
+  for (const c of choices) {
+    const t = model.targets.find((t) => t.name === c.target)
+    if (!t || !/^[\w.+-]+$/.test(t.name))
+      throw Error("请在原工程手动选择链接目标")
+    const extra = libs.filter((lib) => !t.links.some((x) => x.value === lib))
+    if (extra.length)
+      lines.push(
+        "target_link_libraries(" +
+          t.name +
+          " " +
+          c.scope +
+          " " +
+          extra.join(" ") +
+          ")",
+      )
+  }
+  return lines.join("\n")
+}
+
+export function setModuleTargets(
+  model: CmakeModel,
+  name: string,
+  choices: LinkChoice[],
+) {
+  const entries = model.pkgConfig.filter((x) =>
+    x.modules.some((m) => m.value === name),
+  )
+  if (entries.length > 1 || entries.some((e) => e.modules.length !== 1))
+    throw Error("此模块与其他模块共用导入目标，请在 CMake 工程结构中管理")
+  if (!choices.length) return removePkgConfigDependency(model, name)
+  const next = entries.length
+    ? copy(model)
+    : addPkgConfigDependency(model, name, choices[0].target)
+  const prefix = next.pkgConfig.find((x) =>
+    x.modules.some((m) => m.value === name),
+  )!.prefix
+  assignTargets(next, ["PkgConfig::" + prefix], choices, entries.length > 0)
+  return next
+}
+
 export function addVcpkgDependency(
   model: CmakeModel,
   mappingText: string,
@@ -62,10 +223,7 @@ export function addVcpkgDependency(
   return next
 }
 
-export function removeVcpkgDependency(
-  model: CmakeModel,
-  mappingText: string,
-) {
+export function removeVcpkgDependency(model: CmakeModel, mappingText: string) {
   const next = copy(model)
   const parsed = mapping(mappingText)
   if (!parsed) return next

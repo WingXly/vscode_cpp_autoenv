@@ -4,7 +4,13 @@ import * as fs from "node:fs/promises"
 import { join, basename, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, exists, restore, read } from "./io"
-import { discover, ignored, probeCompilers, targets } from "./inspect"
+import {
+  discover,
+  ignored,
+  probeCompilers,
+  probeVcpkg,
+  targets,
+} from "./inspect"
 import {
   assertCmakeUnchanged,
   planFor,
@@ -20,7 +26,7 @@ import {
   configuredBuildDirectory,
   configureWithCMakeTools,
 } from "./cmaketools"
-import { firstConfigurePreset } from "./presets"
+import { ConfigurationFailed, firstConfigurePreset } from "./presets"
 import { aptCommand, aptPreview, search } from "./packages"
 import { Project, Options, pack, tools, envFolder } from "./model"
 const title = "C/C++ Extension Pack++"
@@ -95,7 +101,7 @@ export function activate(ctx: v.ExtensionContext) {
     configure: (p, o, write) => configureWithCMakeTools(p.root, o, write),
     build: (p, o, write) => buildWithCMakeTools(p.root, o, write),
   }
-  async function scan(root: string) {
+  async function scan(root: string, afterFailure = false) {
     const p = await discover(
       root,
       ctx.workspaceState.get<Options>(key(root)),
@@ -103,7 +109,7 @@ export function activate(ctx: v.ExtensionContext) {
     )
     if (p.options.mode === "CMake" && !p.cmake)
       p.cmake = previewCmakeModel(p, p.options)
-    if (p.options.mode === "CMake" && p.existing) {
+    if (!afterFailure && p.options.mode === "CMake" && p.existing) {
       const build =
         (await configuredBuildDirectory(root)) ??
         (await firstConfigurePreset(root))?.binaryDir
@@ -371,7 +377,9 @@ export function activate(ctx: v.ExtensionContext) {
           )
           log("配置已应用 · " + root)
         } catch (e) {
-          project = await scan(root)
+          if (e instanceof ConfigurationFailed)
+            await ctx.workspaceState.update(key(root), o)
+          project = await scan(root, e instanceof ConfigurationFailed)
           void send("failed", project)
           throw e
         }
@@ -383,6 +391,12 @@ export function activate(ctx: v.ExtensionContext) {
         await verify(latest, latest.options, log, hooks)
         break
       }
+      case "checkVcpkg":
+        void send("vcpkgCheck", {
+          workspace: root,
+          check: await probeVcpkg(o.vcpkg),
+        })
+        break
       case "probe": {
         void send("probe", {
           root,
@@ -414,7 +428,22 @@ export function activate(ctx: v.ExtensionContext) {
       case "search":
         void send(
           "results",
-          await search(root, o, m.backend, String(m.query), !!m.installed),
+          await search(
+            root,
+            o,
+            m.backend,
+            String(m.query),
+            !!m.installed,
+            p.dependencies?.installed
+              .filter(
+                (x) =>
+                  x.triplet ===
+                  (o.targetEnv === "native"
+                    ? p.dependencies?.native
+                    : o.vcpkgTriplet),
+              )
+              .map((x) => x.name),
+          ),
         )
         break
       case "openEnvironment":
@@ -427,7 +456,14 @@ export function activate(ctx: v.ExtensionContext) {
         await terminal(aptCommand(m.action, m.name), root)
         break
       case "tool": {
-        if (m.name === "vcpkg")
+        if (m.name === "vcpkg") {
+          const state = await probeVcpkg(o.vcpkg)
+          if (state.state === "permission") {
+            await terminal(["chmod", "u+x", "--", join(o.vcpkg, "vcpkg")], root)
+            break
+          }
+          if (state.state !== "missing" && state.state !== "bootstrap")
+            throw Error(state.message + "，请重新检测")
           await terminal(
             [
               "/bin/bash",
@@ -438,7 +474,7 @@ export function activate(ctx: v.ExtensionContext) {
             ],
             root,
           )
-        else if (Object.hasOwn(tools, m.name))
+        } else if (Object.hasOwn(tools, m.name))
           await terminal(aptCommand("install", tools[m.name]), root)
         break
       }
@@ -518,7 +554,12 @@ export function activate(ctx: v.ExtensionContext) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       log("✗ " + msg)
-      void send("error", msg.split(/\r?\n/)[0].slice(0, 160) + " · 详情见终端")
+      void send(
+        "error",
+        e instanceof ConfigurationFailed
+          ? e.message
+          : msg.split(/\r?\n/)[0].slice(0, 160) + " · 详情见终端",
+      )
       if (!panel) void v.window.showErrorMessage(msg)
     } finally {
       busy = false

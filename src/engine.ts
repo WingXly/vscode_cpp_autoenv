@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve, relative as rel } from "node:path"
 import { run as execute, read, exists, commit, safe, json, patch } from "./io"
 import { installedPackages, dependencyEnvironment } from "./packages"
 import { Project, Options, suggestedBuildDirectory, envFolder } from "./model"
-import { targets, ignored, isC } from "./inspect"
+import { targets, ignored, isC, probeVcpkg } from "./inspect"
 import {
   analysisSettings,
   cmakeVars,
@@ -42,6 +42,49 @@ function runner(log: Log) {
     } finally {
       log.write?.("\n")
     }
+  }
+}
+// CMake Tools can be silent while vcpkg fetches its own build tools.
+function watchDownloads(o: Options, log: Log) {
+  const dir = process.env.VCPKG_DOWNLOADS || join(o.vcpkg, "downloads")
+  const start = Date.now()
+  let active = true,
+    checking = false
+  const timer = setInterval(async () => {
+    if (checking) return
+    checking = true
+    try {
+      const parts = (await fs.readdir(dir).catch(() => [] as string[])).filter(
+        (x) => /^[\w.+-]+\.part$/.test(x),
+      )
+      const progress: string[] = []
+      for (const file of parts.slice(-50)) {
+        const info = await fs.stat(join(dir, file)).catch(() => null)
+        if (info && info.mtimeMs >= start)
+          progress.push(
+            file.replace(/\.\d+\.part$/, "") +
+              " · " +
+              (info.size / 1048576).toFixed(1) +
+              " MiB",
+          )
+      }
+      const seconds = Math.floor((Date.now() - start) / 1000)
+      if (active && (progress.length || seconds >= 60))
+        log(
+          "配置中 · " +
+            seconds +
+            " 秒 · " +
+            (progress.length
+              ? "vcpkg 下载目录 · " + progress.slice(-3).join("，")
+              : "请查看 CMake Tools 输出，检查构建进度或其他 vcpkg 进程是否占用锁"),
+        )
+    } finally {
+      checking = false
+    }
+  }, 15000)
+  return () => {
+    active = false
+    clearInterval(timer)
   }
 }
 export type EngineHooks = {
@@ -106,7 +149,9 @@ async function expectedElfMachine(
   const binary = await configuredCompilers(root, dbdir)
   const compiler = binary.c || binary.cxx
   if (!compiler) return undefined
-  const triple = (await execute(root, compiler, ["-dumpmachine"]).catch(() => ""))
+  const triple = (
+    await execute(root, compiler, ["-dumpmachine"]).catch(() => "")
+  )
     .trim()
     .split(/\r?\n/)[0]
   return triple ? elfMachineForTarget(triple) : undefined
@@ -202,8 +247,7 @@ export async function preflight(p: Project, o: Options) {
             "VCPKG_INSTALLED_DIR",
           ]
         : MANAGED_CMAKE_VARIABLES.filter(
-            (key) =>
-              key !== "CMAKE_C_COMPILER" && key !== "CMAKE_CXX_COMPILER",
+            (key) => key !== "CMAKE_C_COMPILER" && key !== "CMAKE_CXX_COMPILER",
           )
       const pathKeys = new Set([
         "CMAKE_TOOLCHAIN_FILE",
@@ -244,12 +288,11 @@ export async function preflight(p: Project, o: Options) {
     if (o.useVcpkg || o.ports.length) {
       const state = await dependencyEnvironment(root)
       if (state.warning) throw Error(state.warning)
-      if (
-        !o.vcpkg ||
-        !(await exists(join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"))) ||
-        !(await exists(join(o.vcpkg, "vcpkg")))
-      )
-        throw Error("请在工具链页面完成 vcpkg 安装或指定有效根目录")
+      const check = await probeVcpkg(o.vcpkg)
+      if (check.state !== "ready")
+        throw Error("vcpkg " + check.message + "，请查看工具链页面")
+      if (!(await exists(join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"))))
+        throw Error("找不到 vcpkg.cmake，请检查 vcpkg 根目录")
       const triplet = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
       await safe(root, join(envFolder, triplet))
     }
@@ -349,6 +392,11 @@ export async function applyConfig(
     if (!(await exists(marker)))
       await fs.writeFile(marker, "1\n", { flag: "wx" })
     log("同步项目依赖 · " + folder)
+    log(
+      "vcpkg 下载 · " +
+        (o.assetMirror || "默认源") +
+        (o.systemBinaries ? " · 使用系统工具" : " · 自动获取构建工具"),
+    )
   }
   await commit(root, changes, snapshot)
   if (changes.length) await hooks.onCommitted?.()
@@ -359,7 +407,13 @@ export async function applyConfig(
   if (o.mode === "CMake") {
     let actualBuild: string | undefined
     if (hooks.configure) {
-      actualBuild = (await hooks.configure(p, o, log)) || undefined
+      const stop =
+        o.useVcpkg || o.ports.length ? watchDownloads(o, log) : undefined
+      try {
+        actualBuild = (await hooks.configure(p, o, log)) || undefined
+      } finally {
+        stop?.()
+      }
     } else {
       log("正在配置 CMake 并导出编译数据库…")
       const q = await safe(root, o.directory + "/.cmake/api/v1/query")
@@ -616,9 +670,7 @@ export async function verify(
       const result = await run(root, "clangd", [
         "--check=" + join(root, file),
         "--compile-commands-dir=" + dbdir,
-        ...(drivers.length
-          ? ["--query-driver=" + drivers.join(",")]
-          : []),
+        ...(drivers.length ? ["--query-driver=" + drivers.join(",")] : []),
       ])
       if (!result.includes("Compile command from CDB"))
         throw Error("clangd 未使用编译数据库 " + file)

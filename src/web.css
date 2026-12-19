@@ -556,3 +556,19 @@ details p {
     gap: 3px;
   }
 }
+.link-editor {
+  margin: 4px 0 16px;
+  padding: 14px 16px;
+  background: var(--bg);
+  border-left: 3px solid var(--accent);
+}
+.link-editor h3 { margin-top: 0; }
+.link-choice { margin: 8px 0; }
+.link-choice label { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.link-choice input { width: auto; min-height: auto; accent-color: var(--accent); }
+.link-choice select { width: 130px; }
+.link-editor .end { margin-top: 14px; }
+.item .grow { overflow-wrap: anywhere; }
+.item.wrap .warn { white-space: normal; overflow-wrap: anywhere; }
+.snippet { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; padding: 10px; background: var(--vscode-textCodeBlock-background); }
+.link-editor summary { cursor: pointer; margin-bottom: 10px; }

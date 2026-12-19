@@ -6,6 +6,9 @@ import {
   addVcpkgDependency,
   removePkgConfigDependency,
   removeVcpkgDependency,
+  linkedTargets,
+  setModuleTargets,
+  setPackageTargets,
 } from "../src/deps"
 
 function model() {
@@ -37,6 +40,56 @@ function model() {
   return doc
 }
 
+test("每个目标独立设置作用域，可以单独解绑或全部解除", () => {
+  const text = "fmt fmt::fmt"
+  const original = model()
+  original.targets[0].links.push({ value: "m", scope: "PRIVATE" })
+  const choices = [
+    { target: "app", scope: "PUBLIC" as const },
+    { target: "tool", scope: "PRIVATE" as const },
+  ]
+  const both = setPackageTargets(original, "", text, choices)
+  assert.deepEqual(linkedTargets(both, ["fmt::fmt"]), choices)
+  assert.deepEqual(setPackageTargets(both, text, text, choices), both)
+  const one = setPackageTargets(both, text, text, [
+    { target: "app", scope: "INTERFACE" },
+  ])
+  assert.deepEqual(one.targets[1].links, [])
+  assert.equal(one.targets[0].links[1].scope, "INTERFACE")
+  assert.deepEqual(setPackageTargets(one, text, text, []), original)
+  assert.throws(
+    () =>
+      setPackageTargets(one, text, text, [
+        { target: "deleted", scope: "PRIVATE" },
+      ]),
+    /不存在/,
+  )
+})
+
+test("替换导入目标不遗留旧链接；pkg-config 也支持按目标解绑", () => {
+  const first = setPackageTargets(model(), "", "fmt fmt::fmt", [
+    { target: "app", scope: "PRIVATE" },
+  ])
+  const next = setPackageTargets(
+    first,
+    "fmt fmt::fmt",
+    "fmt fmt::fmt-header-only",
+    [{ target: "tool", scope: "PUBLIC" }],
+  )
+  assert.deepEqual(next.targets[0].links, [])
+  assert.deepEqual(next.targets[1].links, [
+    { scope: "PUBLIC", value: "fmt::fmt-header-only" },
+  ])
+  const sys = setModuleTargets(next, "zlib", [
+    { target: "tool", scope: "PRIVATE" },
+  ])
+  const moved = setModuleTargets(sys, "zlib", [
+    { target: "app", scope: "PUBLIC" },
+  ])
+  assert.equal(moved.targets[0].links[0].scope, "PUBLIC")
+  assert.deepEqual(moved.targets[1].links, next.targets[1].links)
+  assert.equal(setModuleTargets(moved, "zlib", []).targets[0].links.length, 0)
+})
 test("vcpkg 依赖同时补充 find_package 与目标链接", () => {
   const doc = addVcpkgDependency(model(), "fmt fmt::fmt", "")
   assert.deepEqual(doc.packages, [
@@ -77,7 +130,9 @@ test("已有其他 find_package 与用户链接不被误删", () => {
     ["Boost"],
   )
   assert.ok(doc.targets[0].links.some((x) => x.value === "Boost::system"))
-  assert.ok(!doc.targets.some((t) => t.links.some((x) => x.value === "fmt::fmt")))
+  assert.ok(
+    !doc.targets.some((t) => t.links.some((x) => x.value === "fmt::fmt")),
+  )
 })
 
 test("自定义映射移除时使用实际映射，不留下悬空链接或误删包声明", () => {
@@ -85,7 +140,9 @@ test("自定义映射移除时使用实际映射，不留下悬空链接或误�
   let doc = addVcpkgDependency(model(), custom, "")
   doc.targets[0].links.push({ scope: "PRIVATE", value: "m" })
   doc = removeVcpkgDependency(doc, custom)
-  assert.ok(!doc.targets.some((t) => t.links.some((x) => x.value.startsWith("my::"))))
+  assert.ok(
+    !doc.targets.some((t) => t.links.some((x) => x.value.startsWith("my::"))),
+  )
   assert.ok(doc.targets[0].links.some((x) => x.value === "m"))
   assert.ok(!doc.packages.some((x) => x.name === "MyPkg"))
   // 映射不匹配任何链接时，不贸然删除 find_package，避免留下悬空链接。

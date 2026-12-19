@@ -1,3 +1,6 @@
+import { aptPorts, portForModule, systemMatch } from "./providers"
+import { proxies } from "./mirror"
+import { linkSnippet } from "./deps"
 import React, { useEffect, useState } from "react"
 import type { Inventory, Status } from "./installer"
 import { createRoot } from "react-dom/client"
@@ -6,6 +9,7 @@ import {
   tools,
   Options,
   Package,
+  LinkChoice,
   Project,
   defaults,
   mappings,
@@ -16,9 +20,10 @@ import {
 } from "./model"
 import type { CmakeModel, CmakeScopedValue, CmakeTarget } from "./cmake"
 import {
-  addPkgConfigDependency,
-  addVcpkgDependency,
-  removePkgConfigDependency,
+  linkedTargets,
+  mapping,
+  setModuleTargets,
+  setPackageTargets,
   removeVcpkgDependency,
 } from "./deps"
 import "@vscode/codicons/dist/codicon.css"
@@ -403,6 +408,155 @@ function CmakeStructure({
     </section>
   )
 }
+type Manager = "pkg-config" | "vcpkg"
+function LinkEditor({
+  name,
+  provider,
+  manual,
+  model,
+  initial,
+  onSave,
+  onCancel,
+}: {
+  name: string
+  provider: Manager
+  manual: boolean
+  model: CmakeModel
+  initial: string
+  onSave: (text: string, choices: LinkChoice[]) => void
+  onCancel: () => void
+}) {
+  const [first, ...rest] = initial.trim().split(/\s+/)
+  const [pkg, setPkg] = useState(first || name)
+  const [libs, setLibs] = useState(rest.join(" "))
+  const invalid =
+    provider === "vcpkg" &&
+    (!/^[\w.+-]+$/.test(pkg.trim()) ||
+      !libs
+        .trim()
+        .split(/\s+/)
+        .every((x) => /^[\w.:+-]+$/.test(x)))
+  const [choices, choose] = useState<LinkChoice[]>(() => {
+    const selected = linkedTargets(model, rest).filter(
+      (v, i, a) => a.findIndex((x) => x.target === v.target) === i,
+    )
+    return !selected.length && model.targets.length === 1
+      ? [{ target: model.targets[0].name, scope: "PRIVATE" }]
+      : selected
+  })
+  let snippet = ""
+  if (manual && choices.length && !invalid) {
+    try {
+      snippet = linkSnippet(
+        model,
+        provider === "pkg-config" ? name : "",
+        pkg.trim() + " " + libs.trim(),
+        choices,
+      )
+    } catch (e) {
+      snippet = "# " + (e as Error).message
+    }
+  }
+  return (
+    <div className="link-editor">
+      <h3>管理链接 · {name}</h3>
+      {provider === "vcpkg" && (
+        <details open={!initial}>
+          <summary>高级 · CMake 映射</summary>
+          <div className="grid">
+            <label className="field">
+              <span>CMake 包名</span>
+              <input
+                value={pkg}
+                onChange={(e) => setPkg(e.target.value)}
+                placeholder="fmt"
+              />
+            </label>
+            <label className="field">
+              <span>导入目标（空格分隔）</span>
+              <input
+                value={libs}
+                onChange={(e) => setLibs(e.target.value)}
+                placeholder="fmt::fmt"
+              />
+            </label>
+          </div>
+        </details>
+      )}
+      <p>
+        {manual
+          ? "未托管工程 · 请在定义目标的 CMakeLists.txt 中手动合并片段，沿用原有链接语法。不会写入清单或安装软件。"
+          : "勾选要链接的工程目标，取消勾选即可解除链接。保存后点击「应用配置」写入工程。"}
+      </p>
+      {model.targets.map((t) => {
+        const selected = choices.find((x) => x.target === t.name)
+        return (
+          <div className="row link-choice" key={t.name}>
+            <label>
+              <input
+                type="checkbox"
+                checked={!!selected}
+                onChange={(e) =>
+                  choose(
+                    e.target.checked
+                      ? [...choices, { target: t.name, scope: "PRIVATE" }]
+                      : choices.filter((x) => x.target !== t.name),
+                  )
+                }
+              />
+              {t.name}
+            </label>
+            <span className="spacer" />
+            <select
+              aria-label={t.name + " 链接作用域"}
+              disabled={!selected}
+              value={selected?.scope ?? "PRIVATE"}
+              onChange={(e) =>
+                choose(
+                  choices.map((x) =>
+                    x.target === t.name
+                      ? { ...x, scope: e.target.value as LinkChoice["scope"] }
+                      : x,
+                  ),
+                )
+              }
+            >
+              {["PRIVATE", "PUBLIC", "INTERFACE"].map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          </div>
+        )
+      })}
+      {manual && choices.length > 0 && !invalid && (
+        <pre className="snippet">{snippet || "所选目标已有这些链接"}</pre>
+      )}
+      <div className="row wrap end">
+        {invalid && choices.length > 0 && (
+          <small className="warn">请填写有效的包名和导入目标</small>
+        )}
+        <button onClick={onCancel}>{manual ? "关闭" : "取消"}</button>
+        {!manual && (
+          <button
+            className="primary"
+            disabled={
+              choices.length ? invalid : !linkedTargets(model, rest).length
+            }
+            onClick={() =>
+              onSave(
+                provider === "vcpkg" ? pkg.trim() + " " + libs.trim() : initial,
+                choices,
+              )
+            }
+          >
+            {choices.length ? "保存链接" : "解除全部链接"}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function App() {
   const [items, inventory] = useState<Inventory>({})
   const [p, set] = useState<Project>(),
@@ -411,8 +565,11 @@ function App() {
     [busy, wait] = useState(true),
     [error, fail] = useState(""),
     [files, show] = useState<any[] | null>(null)
+  const [editing, edit] = useState("")
   const [doc, setDoc] = useState<CmakeModel | null>(null)
-  const [backend, source] = useState("vcpkg"),
+  const [mirrorOpen, showMirror] = useState(false)
+  const [custom, setCustom] = useState(false) // HTTPS 资产缓存
+  const [backend, source] = useState("自动"),
     [query, querySet] = useState(""),
     [installed, filter] = useState(false),
     [results, found] = useState<Package[]>([])
@@ -447,6 +604,21 @@ function App() {
   }, [files])
   const update = (part: Partial<Options>) => {
     const next = { ...o, ...part }
+    if (
+      !p?.existing &&
+      part.name !== undefined &&
+      doc?.targets.length === 1 &&
+      doc.targets[0].name === o.name
+    ) {
+      next.linkChoices = Object.fromEntries(
+        Object.entries(o.linkChoices ?? {}).map(([k, v]) => [
+          k,
+          v.map((c) =>
+            c.target === o.name ? { ...c, target: part.name! } : c,
+          ),
+        ]),
+      )
+    }
     if (!p?.existing && o.linkTarget) {
       if (
         part.name !== undefined &&
@@ -468,12 +640,33 @@ function App() {
   useEffect(() => {
     let current: Project | undefined
     function receive({ data: { type, data } }: MessageEvent) {
-      if (type === "project") current = data
+      if (type === "project") {
+        if (current?.root !== data.root) {
+          found([])
+          showMirror(false)
+        }
+        current = data
+        setCustom(
+          !!data.options.assetMirror &&
+            !proxies.includes(data.options.assetMirror),
+        )
+      }
       if (type === "inventory") inventory(data)
       if (type === "extensions") go("extensions")
       if (type === "dashboard")
         go((tab) => (tab === "extensions" ? "project" : tab))
+      if (type === "vcpkgCheck" && data.workspace === current?.root)
+        set((prev) =>
+          prev
+            ? {
+                ...prev,
+                vcpkgCheck: data.check,
+                versions: { ...prev.versions, vcpkg: data.check.version ?? "" },
+              }
+            : prev,
+        )
       if (type === "project") {
+        edit("")
         set(data)
         opts(data.options)
         setDoc(data.cmake ?? null)
@@ -516,6 +709,7 @@ function App() {
     return () => window.removeEventListener("message", receive)
   }, [])
   const search = (be = backend, q = query, only = installed) => {
+    edit("")
     source(be)
     filter(only)
     querySet(q)
@@ -650,79 +844,6 @@ function App() {
     if (!values.includes(current)) result.push([current, current])
     return result
   }
-  function modifyPackage(x: Package, remove: boolean, provider = backend) {
-    if (provider === "APT")
-      return send("apt", {
-        action: remove ? "remove" : "install",
-        name: x.name,
-      })
-    if (cm) {
-      if (p?.existing && !p.managed) {
-        fail("当前 CMakeLists 未托管，请先生成格式化 CMakeLists 再修改依赖")
-        return
-      }
-      if (!doc) {
-        fail("尚未识别到 CMake 工程结构")
-        return
-      }
-      try {
-        if (provider === "pkg-config") {
-          const next = remove
-            ? removePkgConfigDependency(doc, x.name)
-            : addPkgConfigDependency(doc, x.name, o.linkTarget)
-          update({
-            system: remove
-              ? o.system.filter((n) => n !== x.name)
-              : o.system.includes(x.name)
-                ? o.system
-                : [...o.system, x.name],
-          })
-          editDoc(next)
-        } else {
-          const mapping = remove
-            ? (o.links[x.name] ?? mappings[x.name] ?? "")
-            : (mappings[x.name] ?? o.links[x.name] ?? "")
-          const links = { ...o.links }
-          if (remove) delete links[x.name]
-          else links[x.name] = mapping
-          const next = remove
-            ? removeVcpkgDependency(doc, mapping)
-            : addVcpkgDependency(doc, mapping, o.linkTarget)
-          update({
-            useVcpkg: true,
-            ports: remove
-              ? o.ports.filter((n) => n !== x.name)
-              : o.ports.includes(x.name)
-                ? o.ports
-                : [...o.ports, x.name],
-            links,
-          })
-          editDoc(next)
-        }
-      } catch (e) {
-        fail(e instanceof Error ? e.message : String(e))
-      }
-      return
-    }
-    if (provider === "pkg-config")
-      update({
-        system: remove
-          ? o.system.filter((n) => n !== x.name)
-          : [...o.system, x.name],
-      })
-    else {
-      const links = { ...o.links }
-      if (remove) delete links[x.name]
-      else links[x.name] = mappings[x.name] ?? ""
-      update({
-        useVcpkg: true,
-        ports: remove
-          ? o.ports.filter((n) => n !== x.name)
-          : [...o.ports, x.name],
-        links,
-      })
-    }
-  }
   const environment = p.dependencies
   const triplet =
     o.targetEnv === "native" ? environment?.native : o.vcpkgTriplet.trim()
@@ -734,6 +855,281 @@ function App() {
   const missingPorts = o.ports.filter(
     (name) => !versionsHere.has(name) && !p.conditionalPorts?.includes(name),
   )
+  const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
+  const lockedLinks = !!(p.existing && !p.managed)
+  function portChange(name: string, remove: boolean) {
+    if (!doc || lockedLinks) return
+    const links = { ...o.links },
+      linkChoices = { ...o.linkChoices }
+    if (remove) {
+      const text = links[name] || mappings[name] || ""
+      try {
+        const libs = mapping(text)?.libs ?? []
+        if (linkedTargets(doc, libs).length)
+          throw Error("请先解除 " + name + " 的工程链接")
+        // Also reject removal if another library from the same namespace remains.
+        removeVcpkgDependency(doc, text)
+        if (doc.packages.some((x) => x.name === mapping(text)?.pkg))
+          throw Error("工程仍声明了该依赖，请先检查 find_package")
+      } catch (e) {
+        fail((e as Error).message)
+        return
+      }
+      delete links[name]
+    } else links[name] = ""
+    delete linkChoices[name]
+    update({
+      useVcpkg: true,
+      ports: remove
+        ? o.ports.filter((n) => n !== name)
+        : [...new Set([...o.ports, name])],
+      links,
+      linkChoices,
+    })
+    edit("")
+    fail("")
+  }
+  function packageRow(
+    name: string,
+    provider: Manager,
+    description = "",
+    catalogVersion = "",
+    searchResult = false,
+    owner = "",
+  ) {
+    if (!doc) return null
+    const system = provider === "pkg-config"
+    const key = system ? "pkg:" + name : name
+    const port = system ? portForModule(name) : name
+    const other = system
+      ? undefined
+      : systemMatch(port, p?.availableModules ?? [])
+    const inManifest = o.ports.includes(port)
+    const known = Object.hasOwn(mappings, port) ? mappings[port] : ""
+    const existingImport =
+      system &&
+      !inManifest &&
+      linkedTargets(doc, known.split(/\s+/).slice(1)).length > 0
+    const conflict = system
+      ? inManifest || existingImport
+      : !!systemMatch(port, o.system) ||
+        doc.pkgConfig.some((e) =>
+          e.modules.some((m) => !m.dynamic && portForModule(m.value) === port),
+        )
+    const hostOnly = system && o.targetEnv !== "native"
+    const editorKey = (searchResult ? "search:" + owner + ":" : "env:") + key
+    const declared = o.ports.includes(name)
+    const entry = doc.pkgConfig.find((e) =>
+      e.modules.some((m) => m.value === name),
+    )
+    const initial = system
+      ? entry
+        ? "PkgConfig PkgConfig::" + entry.prefix
+        : ""
+      : o.links[name] || (Object.hasOwn(mappings, name) ? mappings[name] : "")
+    const libs = initial.trim().split(/\s+/).slice(1)
+    const targets = linkedTargets(doc, libs)
+    const linked = targets.length > 0
+    const available = system
+      ? searchResult ||
+        !!p?.availableModules?.includes(name) ||
+        (backend === "pkg-config" && results.some((x) => x.name === name))
+      : versionsHere.has(name)
+    const status = system
+      ? available
+        ? "系统已安装"
+        : "系统未检测到"
+      : versionsHere.has(name)
+        ? "已安装 " + versionsHere.get(name)
+        : p?.conditionalPorts?.includes(name)
+          ? "条件依赖或主机工具"
+          : declared
+            ? "待安装"
+            : "未安装"
+    const save = (value: string, choices: LinkChoice[]) => {
+      try {
+        if (choices.length && (conflict || hostOnly))
+          throw Error("请先解决来源或架构冲突")
+        const next = system
+          ? setModuleTargets(doc, name, choices)
+          : setPackageTargets(doc, linked ? initial : "", value, choices)
+        const linkChoices = { ...o.linkChoices, [key]: choices }
+        if (system)
+          update({
+            system: choices.length
+              ? [...new Set([...o.system, name])]
+              : o.system.filter((x) => x !== name),
+            linkChoices,
+          })
+        else if (choices.length || declared)
+          update({
+            useVcpkg: true,
+            ports: [...new Set([...o.ports, name])],
+            links: { ...o.links, [name]: choices.length ? value : initial },
+            linkChoices,
+          })
+        editDoc(next)
+        edit("")
+      } catch (e) {
+        fail((e as Error).message)
+      }
+    }
+    return (
+      <div key={key}>
+        <div className="item wrap">
+          <div className="grow">
+            <b>{name}</b>{" "}
+            <small>
+              {catalogVersion} ·{" "}
+              {system
+                ? owner
+                  ? "APT · " + owner + " / pkg-config"
+                  : "pkg-config"
+                : "vcpkg"}
+            </small>
+            {hostOnly ? (
+              <small className="desc warn">
+                主机模块不能直接用于交叉编译，请配置目标 sysroot。
+              </small>
+            ) : existingImport ? (
+              <small className="desc warn">
+                工程已使用 {known.split(" ")[0]} 的 CMake
+                导入目标，请在工程结构中检查已有链接。
+              </small>
+            ) : conflict ? (
+              <small className="desc warn">
+                {system
+                  ? "项目清单已有 vcpkg 包 " +
+                    port +
+                    "，请先移出清单再切换来源。"
+                  : "项目已链接系统模块，请先解除系统链接。"}
+              </small>
+            ) : other && !declared && !available && o.targetEnv === "native" ? (
+              <small className="desc warn">
+                系统已有 {other}，继续安装会创建独立副本。{" "}
+                <button
+                  className="link"
+                  onClick={() => search("pkg-config", other, false)}
+                >
+                  使用系统库
+                </button>
+              </small>
+            ) : null}
+            {description && <small className="desc">{description}</small>}
+            <small className="desc">
+              {linked
+                ? [
+                    ...new Set(targets.map((x) => x.target + " · " + x.scope)),
+                  ].join("，")
+                : "未链接"}
+            </small>
+          </div>
+          <span className={available ? "good" : "muted"}>{status}</span>
+          {!system && !declared && !lockedLinks && !conflict && (
+            <button
+              disabled={lockedLinks}
+              onClick={() => portChange(name, false)}
+            >
+              {versionsHere.has(name) ? "加入清单" : "仅安装"}
+            </button>
+          )}
+          <button
+            disabled={hostOnly || conflict || !doc.targets.length}
+            onClick={() => edit(editing === editorKey ? "" : editorKey)}
+          >
+            {lockedLinks
+              ? "查看链接片段"
+              : linked
+                ? "管理链接"
+                : system || versionsHere.has(name) || declared
+                  ? "添加到项目"
+                  : "安装并链接"}
+          </button>
+          {linked && !lockedLinks && (
+            <button disabled={lockedLinks} onClick={() => save(initial, [])}>
+              解除链接
+            </button>
+          )}
+          {!system && declared && !lockedLinks && (
+            <button
+              disabled={lockedLinks || linked}
+              title={
+                linked ? "请先解除链接" : "从项目清单移除，间接依赖可能保留"
+              }
+              onClick={() => portChange(name, true)}
+            >
+              {versionsHere.has(name) ? "卸载" : "移出清单"}
+            </button>
+          )}
+        </div>
+        {editing === editorKey && (
+          <LinkEditor
+            name={name}
+            provider={provider}
+            manual={lockedLinks}
+            model={doc}
+            initial={initial}
+            onSave={save}
+            onCancel={() => edit("")}
+          />
+        )}
+      </div>
+    )
+  }
+  function aptRow(x: Package) {
+    const modules = x.modules ?? []
+    const locked =
+      modules.some(
+        (m) => o.system.includes(m) || p?.options.system.includes(m),
+      ) ||
+      aptPorts(x).some(
+        (port) =>
+          !o.ports.includes(port) &&
+          doc &&
+          linkedTargets(doc, (mappings[port] ?? "").split(" ").slice(1)).length,
+      )
+    const duplicate = aptPorts(x).find(
+      (port) => o.ports.includes(port) || versionsHere.has(port),
+    )
+    return (
+      <div key={x.name}>
+        <div className="item wrap">
+          <div className="grow">
+            <b>{x.name}</b> <small>{x.version}</small>
+            <small className="desc">{x.description}</small>
+            {locked && (
+              <small className="desc warn">
+                项目正在使用此包，请先解除链接并应用。
+              </small>
+            )}
+            {!x.installed && duplicate && (
+              <small className="desc warn">
+                项目已有 vcpkg 依赖 {duplicate}，建议复用。
+              </small>
+            )}
+            {cm && x.installed && !modules.length && (
+              <small className="desc">
+                没有可识别的 .pc 模块，请检查开发包或使用库提供的 CMake 配置。
+              </small>
+            )}
+          </div>
+          <button
+            disabled={locked || (!x.installed && !!duplicate)}
+            onClick={() =>
+              send("apt", {
+                name: x.name,
+                action: x.installed ? "remove" : "install",
+              })
+            }
+          >
+            {x.installed ? "移除" : "安装"}
+          </button>
+        </div>
+        {cm &&
+          modules.map((m) => packageRow(m, "pkg-config", "", "", true, x.name))}
+      </div>
+    )
+  }
   const summary = [
     ...(bins[1] ? [bins[1]] : []),
     o.clangd ? "clangd" : "gdb",
@@ -1138,6 +1534,12 @@ function App() {
                   <h2>{icon("archive")} 项目依赖环境</h2>
                   <code>.venv_cxx</code>
                   <span className="spacer" />
+                  <button
+                    aria-expanded={mirrorOpen}
+                    onClick={() => showMirror(!mirrorOpen)}
+                  >
+                    {icon("globe")} 选择镜像源
+                  </button>
                   {environment.exists && !environment.warning && (
                     <button onClick={() => send("openEnvironment")}>
                       {icon("folder-opened")} 打开目录
@@ -1165,14 +1567,64 @@ function App() {
                   {localPackages.length} 个包（含间接依赖） · 清单{" "}
                   {o.ports.length} 项 · 缺少 {missingPorts.length} 项
                 </p>
+                <p>
+                  vcpkg 下载 · {o.assetMirror || "默认源"}
+                  {o.systemBinaries ? " · 使用系统工具" : ""}
+                </p>
+                {mirrorOpen && (
+                  <div className="link-editor">
+                    <label className="field">
+                      <span>下载源 · 当前工程</span>
+                      <select
+                        value={custom ? "custom" : o.assetMirror || ""}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          setCustom(v === "custom")
+                          update({ assetMirror: v === "custom" ? "" : v })
+                        }}
+                      >
+                        <option value="">默认源 · 沿用环境</option>
+                        {proxies.map((url) => (
+                          <option key={url} value={url}>
+                            GitHub 加速 · {new URL(url).hostname}
+                          </option>
+                        ))}
+                        <option value="custom">自定义 SHA512 资产缓存</option>
+                      </select>
+                    </label>
+                    {custom &&
+                      field(
+                        "assetMirror",
+                        "HTTPS 缓存根地址",
+                        undefined,
+                        "https://mirror.example.org/vcpkg/",
+                      )}
+                    <p>
+                      应用后写入项目的 CMake 配置。GitHub
+                      加速会把匹配的源码、补丁和发布文件地址发送给所选第三方，请仅用于公开依赖。下载由
+                      vcpkg 校验，镜像未命中时回退原地址。
+                    </p>
+                    {!o.preset && p.hasPresets && (
+                      <p className="warn">
+                        自定义 Preset 可能覆盖 CMake Tools
+                        环境设置，请核对实际下载日志。
+                      </p>
+                    )}
+                    {toggle(
+                      "systemBinaries",
+                      "vcpkg 使用系统工具",
+                      "跳过自动下载 CMake 等工具。需有适用版本的 CMake、Ninja、Git、curl、zip、unzip，部分库还需要 patchelf。",
+                    )}
+                  </div>
+                )}
                 {environment.platforms.length > 0 && (
                   <p>本地环境 · {environment.platforms.join(" · ")}</p>
                 )}
-                {!p.versions.vcpkg && (
+                {check?.state !== "ready" && (
                   <p className="warn">
-                    尚未检测到 vcpkg。
+                    vcpkg · {check?.message ?? "路径已更改，待检测"}
                     <button className="link" onClick={() => go("tools")}>
-                      设置路径或完成安装
+                      查看工具链
                     </button>
                   </p>
                 )}
@@ -1183,47 +1635,21 @@ function App() {
                   应用时根据 vcpkg.json
                   安装当前平台的依赖，同时保存面板更改。提交清单即可在其他机器恢复环境。
                 </p>
-                {o.ports.map((name) => (
-                  <div className="item" key={name}>
-                    <b>{name}</b>
-                    <span className={versionsHere.has(name) ? "good" : "warn"}>
-                      {versionsHere.has(name)
-                        ? "已安装 " + versionsHere.get(name)
-                        : p.conditionalPorts?.includes(name)
-                          ? "条件依赖或主机工具"
-                          : "待同步"}
-                    </span>
-                    <button
-                      disabled={p.existing && !p.managed}
-                      onClick={() =>
-                        modifyPackage(
-                          {
-                            name,
-                            version: "",
-                            description: "",
-                            installed: true,
-                          },
-                          true,
-                          "vcpkg",
-                        )
-                      }
-                    >
-                      移除
-                    </button>
-                  </div>
-                ))}
+                {o.ports.map((name) => packageRow(name, "vcpkg"))}
                 {localPackages.some((pkg) => !o.ports.includes(pkg.name)) && (
                   <details>
                     <summary>其他已安装的包</summary>
+                    <p>添加到项目时会同时加入直接依赖清单。</p>
                     {localPackages
                       .filter((pkg) => !o.ports.includes(pkg.name))
-                      .map((pkg) => (
-                        <div className="item" key={pkg.name}>
-                          {pkg.name}
-                          <small>{pkg.version}</small>
-                        </div>
-                      ))}
+                      .map((pkg) => packageRow(pkg.name, "vcpkg"))}
                   </details>
+                )}
+                {!!o.system.length && (
+                  <>
+                    <h3>系统链接 · pkg-config</h3>
+                    {o.system.map((name) => packageRow(name, "pkg-config"))}
+                  </>
                 )}
               </section>
             )}
@@ -1240,7 +1666,7 @@ function App() {
                   value={backend}
                   onChange={(e) => search(e.target.value, "", false)}
                 >
-                  {["vcpkg", "APT", "pkg-config"].map((b) => (
+                  {["自动", "vcpkg", "APT", "pkg-config"].map((b) => (
                     <option key={b}>{b}</option>
                   ))}
                 </select>
@@ -1254,153 +1680,119 @@ function App() {
                   }}
                 />
                 <button onClick={() => search()}>{icon("search")} 搜索</button>
-                <button
-                  className={installed ? "primary" : ""}
-                  onClick={() => search(backend, query, !installed)}
-                >
-                  {backend === "vcpkg" ? "项目依赖" : "已安装"}
-                </button>
+                {backend !== "自动" && backend !== "pkg-config" && (
+                  <button
+                    className={installed ? "primary" : ""}
+                    onClick={() => search(backend, query, !installed)}
+                  >
+                    {backend === "vcpkg" ? "项目依赖" : "已安装"}
+                  </button>
+                )}
               </div>
+              {backend === "自动" && (
+                <p>
+                  优先沿用当前架构的项目依赖，其次复用系统模块，再查找
+                  vcpkg。需要安装系统开发包时请选择 APT。
+                </p>
+              )}
               {backend === "vcpkg" && (
                 <p>
-                  添加后会写入项目清单和受管 CMakeLists；应用时由 CMake Tools
-                  配置并自动安装。
-                  {!cm && !p.versions.vcpkg && (
-                    <button className="link" onClick={() => go("tools")}>
-                      设置 vcpkg 路径或安装工具
-                    </button>
-                  )}
+                  「仅安装」只加入清单。链接可单独设置目标和作用域，解除链接后保留依赖。更改在应用时生效。
                 </p>
               )}
               {backend === "APT" && (
-                <p>系统级操作将在终端中确认，配置回滚不会卸载软件。</p>
+                <p>
+                  安装开发包后再次点击「搜索」，即可通过包内的 pkg-config
+                  模块链接。系统操作需确认，配置回滚不会卸载软件。
+                </p>
               )}
               {backend === "pkg-config" && (
                 <p>选择已安装的系统模块，添加至 CMake 链接目标。</p>
               )}
-              {cm && p.existing && !p.managed && backend !== "APT" && (
+              {cm && lockedLinks && (
                 <p className="warn">
-                  {icon("warning")} 当前 CMakeLists
-                  未托管，依赖修改已锁定；请先在“CMake 工程结构”中生成格式化
-                  CMakeLists。
+                  未托管工程可查看链接片段。自动写入需先在「CMake
+                  工程结构」确认托管。
                 </p>
               )}
               {!busy && !results.length && (
                 <p>没有匹配项，请检查关键词或工具链。</p>
               )}
               <div className="results">
-                {results.map((x) => {
-                  const added =
-                    backend === "vcpkg"
-                      ? o.ports.includes(x.name)
-                      : backend === "APT"
-                        ? x.installed
-                        : o.system.includes(x.name)
-                  return (
+                {results.map((x) =>
+                  backend === "APT" ? (
+                    aptRow(x)
+                  ) : !cm ? (
                     <div className="item" key={x.name}>
-                      <div>
-                        <b>{x.name}</b> <small>{x.version}</small>
-                        <small className="desc">{x.description}</small>
-                      </div>
-                      <button
-                        disabled={
-                          (!cm && backend !== "APT") ||
-                          (cm && p.existing && !p.managed && backend !== "APT")
-                        }
-                        onClick={() => modifyPackage(x, added)}
-                      >
-                        {added ? "移除" : backend === "APT" ? "安装" : "添加"}
-                      </button>
+                      <b>{x.name}</b>{" "}
+                      <small>
+                        {x.version} {x.description}
+                      </small>
                     </div>
-                  )
-                })}
+                  ) : (
+                    packageRow(
+                      x.name,
+                      x.provider ??
+                        (backend === "vcpkg" ? "vcpkg" : "pkg-config"),
+                      x.description,
+                      x.version,
+                      true,
+                      x.owner,
+                    )
+                  ),
+                )}
               </div>
             </section>
             {!cm && <p>切换到 CMake 模式即可自动链接依赖。</p>}
-            {cm && (
-              <section>
-                <h2>项目链接</h2>
-                {field(
-                  "linkTarget",
-                  "链接到目标",
-                  [
-                    ["", "全部目标"],
-                    ...(doc?.targets.map((t) => [t.name, t.name]) ?? []),
-                  ],
-                  "",
-                  false,
-                )}
-                {!p.existing &&
-                  o.ports.map((name) => (
-                    <div className="item" key={name}>
-                      <b>{name}</b>
-                      <input
-                        value={o.links[name] ?? ""}
-                        onChange={(e) =>
-                          update({
-                            links: { ...o.links, [name]: e.target.value },
-                          })
-                        }
-                        placeholder="仅安装，或填写 包名 目标名"
-                      />
-                      <button
-                        onClick={() =>
-                          update({ ports: o.ports.filter((x) => x !== name) })
-                        }
-                      >
-                        移除
-                      </button>
-                    </div>
-                  ))}
-                {!p.existing &&
-                  o.system.map((x) => (
-                    <div key={x} className="item">
-                      {x}
-                      <button
-                        onClick={() =>
-                          update({ system: o.system.filter((s) => s !== x) })
-                        }
-                      >
-                        移除
-                      </button>
-                    </div>
-                  ))}
-                {!p.existing ? (
-                  <p>
-                    例如 fmt
-                    fmt::fmt。留空时由工程自行管理链接；受管工程生成后可直接在
-                    CMake 工程结构中增删链接目标。
-                  </p>
-                ) : (
-                  <p>
-                    依赖与链接目标请在“工程配置 → CMake
-                    工程结构”或上方包管理器中修改。
-                  </p>
-                )}
-              </section>
-            )}
           </>
         )}
         {tab === "tools" && (
           <section>
             <h2>Linux 工具链</h2>
             {field("vcpkg", "vcpkg 根目录")}
+            <div className="item wrap">
+              <span className={check?.state === "ready" ? "good" : "warn"}>
+                {check?.message ?? "路径已更改，待检测"}
+              </span>
+              <div className="row wrap">
+                <button onClick={() => send("checkVcpkg")}>
+                  {check?.state === "timeout" ? "重试检测" : "检测 vcpkg"}
+                </button>
+                {check &&
+                  ["missing", "bootstrap", "permission"].includes(
+                    check.state,
+                  ) && (
+                    <button
+                      className="primary"
+                      onClick={() => send("tool", { name: "vcpkg" })}
+                    >
+                      {check.state === "bootstrap"
+                        ? "继续安装"
+                        : check.state === "permission"
+                          ? "修复执行权限"
+                          : "安装 vcpkg"}
+                    </button>
+                  )}
+              </div>
+            </div>
             {toggle(
               "systemBinaries",
               "vcpkg 使用系统工具",
               "下载 CMake 等工具失败时可开启。请先安装 zip、unzip、curl 和 Git。",
             )}
-            {Object.keys(tools).map((k) => (
-              <div className="item" key={k}>
-                <b>{k}</b>
-                {badge(p.versions[k])}
-                {!p.versions[k] && (
-                  <button onClick={() => send("tool", { name: k })}>
-                    安装
-                  </button>
-                )}
-              </div>
-            ))}
+            {Object.keys(tools)
+              .filter((k) => k !== "vcpkg")
+              .map((k) => (
+                <div className="item" key={k}>
+                  <b>{k}</b>
+                  {badge(p.versions[k])}
+                  {!p.versions[k] && (
+                    <button onClick={() => send("tool", { name: k })}>
+                      安装
+                    </button>
+                  )}
+                </div>
+              ))}
           </section>
         )}
         {files && (

@@ -1,3 +1,4 @@
+import { combinedResults, portForModule } from "./providers"
 import { join } from "node:path"
 import { readdir, stat } from "node:fs/promises"
 import { Options, Package, envFolder, DependencyEnvironment } from "./model"
@@ -98,14 +99,68 @@ export async function aptPreview(root: string, action: string, name: string) {
   }
   return changes.join("\n\n") || "模拟结果没有软件包变更"
 }
+export function moduleOwners(files: string, visible: string[], arch: string) {
+  const owners = new Map<string, string>()
+  const available = new Set(visible)
+  for (const line of files.split("\n")) {
+    const m = line.match(
+      /^([\w.+-]+)(?::([\w-]+))?: \/.*\/pkgconfig\/([\w.+-]+)\.pc$/,
+    )
+    if (m && (!m[2] || m[2] === arch) && available.has(m[3]))
+      owners.set(m[3], m[1])
+  }
+  return owners
+}
+
+async function systemPackages(root: string) {
+  const [list, files, arch] = await Promise.all([
+    run(root, "pkg-config", ["--list-all"]),
+    run(root, "dpkg-query", ["-S", "*/pkgconfig/*.pc"], 8000).catch(() => ""),
+    run(root, "dpkg", ["--print-architecture"]).catch(() => ""),
+  ])
+  const rows = list
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([n]) => /^[\w.+-]+$/.test(n))
+  const owners = moduleOwners(
+    files,
+    rows.map(([name]) => name),
+    arch.trim(),
+  )
+  return rows.map(([name, ...desc]) => ({
+    name,
+    description: desc.join(" "),
+    installed: true,
+    version: "",
+    owner: owners.get(name),
+  }))
+}
+
 export async function search(
   root: string,
   o: Options,
   backend: string,
   q: string,
   installed = false,
-) {
+  local: string[] = [],
+): Promise<Package[]> {
   const result: Package[] = []
+  if (backend === "自动") {
+    const [ports, system] = await Promise.all([
+      search(root, o, "vcpkg", q).catch(() => []),
+      o.targetEnv === "native"
+        ? (q ? search(root, o, "pkg-config", q) : systemPackages(root)).catch(
+            () => [],
+          )
+        : [],
+    ])
+    return combinedResults(
+      ports,
+      system,
+      [...o.ports, ...local],
+      q.toLowerCase(),
+    )
+  }
   if (backend === "APT") {
     const terms =
       q.trim() ||
@@ -151,19 +206,24 @@ export async function search(
           })
       }
     }
-  } else if (backend === "pkg-config") {
-    for (const row of (await run(root, "pkg-config", ["--list-all"])).split(
-      "\n",
-    )) {
-      const [name, ...desc] = row.split(/\s+/)
-      if (name && row.toLowerCase().includes(q.toLowerCase()))
-        result.push({
-          name,
-          version: "",
-          description: desc.join(" "),
-          installed: o.system.includes(name),
-        })
+    const page = result.slice(0, 100)
+    if (page.some((x) => x.installed)) {
+      const modules = await systemPackages(root).catch(() => [])
+      for (const pkg of page)
+        if (pkg.installed)
+          pkg.modules = modules
+            .filter((m) => m.owner === pkg.name)
+            .map((m) => m.name)
     }
+  } else if (backend === "pkg-config") {
+    const term = q.toLowerCase()
+    const rows = (await systemPackages(root)).filter((x) =>
+      [x.name, x.description, x.owner ?? "", portForModule(x.name)].some((s) =>
+        s.toLowerCase().includes(term),
+      ),
+    )
+    rows.sort((a, b) => Number(b.name === term) - Number(a.name === term))
+    return rows.slice(0, 100)
   } else {
     const ports = join(o.vcpkg, "ports")
     const names = installed
