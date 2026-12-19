@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises"
 import { isAbsolute, join, resolve, relative as rel } from "node:path"
-import { run, read, exists, commit, safe, json, patch } from "./io"
+import { run as execute, read, exists, commit, safe, json, patch } from "./io"
 import { Project, Options } from "./model"
 import { targets, ignored, isC } from "./inspect"
 import {
@@ -14,7 +14,30 @@ import {
   PlanIntent,
 } from "./generate"
 import type { CmakeModel } from "./cmake"
-export type Log = (line: string) => void
+export type Log = ((line: string) => void) & { write?: (chunk: string) => void }
+
+function runner(log: Log) {
+  return async (
+    cwd: string,
+    file: string,
+    args: string[],
+    timeout?: number,
+    env?: Record<string, string>,
+  ) => {
+    if (log.write)
+      log(
+        "$ " +
+          [file, ...args]
+            .map((a) => (/^[\w./+=:-]+$/.test(a) ? a : JSON.stringify(a)))
+            .join(" "),
+      )
+    try {
+      return await execute(cwd, file, args, timeout, env, log.write)
+    } finally {
+      log.write?.("\n")
+    }
+  }
+}
 export type EngineHooks = {
   onCommitted?: () => PromiseLike<void>
   configure?: (p: Project, o: Options, log: Log) => Promise<string | void>
@@ -58,11 +81,15 @@ export async function preflight(p: Project, o: Options) {
   await safe(root, o.directory)
   if (o.mode === "CMake") {
     const custom = !o.preset && p.hasPresets
-    const dir = custom && p.actualBuild ? p.actualBuild : join(root, o.directory)
+    const dir =
+      custom && p.actualBuild ? p.actualBuild : join(root, o.directory)
     const cache = await read(join(dir, "CMakeCache.txt"))
     const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
     const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.*)$/m)?.[1]
-    if ((home && home !== root) || (!custom && generator && generator !== o.generator))
+    if (
+      (home && home !== root) ||
+      (!custom && generator && generator !== o.generator)
+    )
       throw Error("已有缓存属于其他工程或生成器，请换一个构建目录")
     if (
       (o.useVcpkg || o.ports.length) &&
@@ -105,7 +132,10 @@ export async function syncBuildDirectory(
     updates["cmake.buildDirectory"] = "${workspaceFolder}/" + relativeBuild
   const after = patch(before, updates)
   if (after !== before) {
-    log("同步 CMake Tools 实际构建目录 · " + (inside ? relativeBuild : actualBuild))
+    log(
+      "同步 CMake Tools 实际构建目录 · " +
+        (inside ? relativeBuild : actualBuild),
+    )
     await commit(root, [{ file, before, after }], snapshot, changes)
   }
 }
@@ -132,6 +162,7 @@ export async function applyConfig(
   intent: ApplyIntent = {},
   hooks: EngineHooks = {},
 ) {
+  const run = runner(log)
   const initialDir = o.directory
   await selectDirectory(p, o)
   if (o.directory !== initialDir) log("为 vcpkg 切换构建目录 · " + o.directory)
@@ -155,17 +186,10 @@ export async function applyConfig(
       const q = await safe(root, o.directory + "/.cmake/api/v1/query")
       await fs.mkdir(q, { recursive: true })
       await fs.writeFile(
-        await safe(
-          root,
-          o.directory + "/.cmake/api/v1/query/codemodel-v2",
-        ),
+        await safe(root, o.directory + "/.cmake/api/v1/query/codemodel-v2"),
         "",
       )
-      log(
-        (
-          await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))
-        ).slice(-1200),
-      )
+      await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))
     }
     if (actualBuild) {
       const firstWrite = !changes.length
@@ -260,8 +284,10 @@ export async function verify(
   log: Log,
   hooks: EngineHooks = {},
 ) {
+  const run = runner(log)
   const root = p.root,
-    dbdir = o.mode === "CMake" ? (p.actualBuild ?? join(root, o.directory)) : root
+    dbdir =
+      o.mode === "CMake" ? (p.actualBuild ?? join(root, o.directory)) : root
   const settings = json(await read(join(root, ".vscode/settings.json")))
   if (
     settings["clangd.enable"] !== o.clangd ||

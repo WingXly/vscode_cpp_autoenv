@@ -27,10 +27,43 @@ const title = "C/C++ Extension Pack++"
 export function activate(ctx: v.ExtensionContext) {
   const register = (name: string, run: () => any) =>
     ctx.subscriptions.push(v.commands.registerCommand("cppPlus." + name, run))
-  const output = v.window.createOutputChannel(title)
+  let output: v.Terminal | undefined
+  let shown = false
+  const writer = new v.EventEmitter<string>()
+  let pending: string[] | undefined
+  const write = (chunk: string) => {
+    if (!output) {
+      pending = []
+      const terminal = v.window.createTerminal({
+        name: title + " · 输出",
+        pty: {
+          onDidWrite: writer.event,
+          open() {
+            if (output !== terminal) return
+            const buffered = pending
+            pending = undefined
+            if (buffered?.length) writer.fire(buffered.join(""))
+          },
+          close() {
+            if (output === terminal) output = undefined
+          },
+        },
+      })
+      output = terminal
+      shown = false
+    }
+    if (!shown) {
+      output.show(true)
+      shown = true
+    }
+    const text = chunk.replace(/\r?\n/g, "\r\n")
+    if (pending) pending.push(text)
+    else writer.fire(text)
+  }
   const docs = new Map<string, string>()
   ctx.subscriptions.push(
-    output,
+    writer,
+    { dispose: () => output?.dispose() },
     v.workspace.registerTextDocumentContentProvider("cppplus", {
       provideTextDocumentContent: (uri) => docs.get(uri.toString()) ?? "",
     }),
@@ -57,10 +90,7 @@ export function activate(ctx: v.ExtensionContext) {
     (items) => void send("inventory", items),
   )
   ctx.subscriptions.push(v.extensions.onDidChange(() => installer.refresh()))
-  const log = (line: string) => {
-    output.appendLine(line)
-    void send("log", line)
-  }
+  const log = Object.assign((line: string) => write(line + "\n"), { write })
   const hooks: EngineHooks = {
     configure: (p, o, write) => configureWithCMakeTools(p.root, o, write),
     build: (p, o, write) => buildWithCMakeTools(p.root, o, write),
@@ -106,7 +136,9 @@ export function activate(ctx: v.ExtensionContext) {
   ) {
     checkEditors(p.root)
     if (o.mode === "CMake" && !roots().includes(p.root))
-      throw Error("请先将子工程作为独立的工作区文件夹打开，以免 CMake Tools 配置父工程")
+      throw Error(
+        "请先将子工程作为独立的工作区文件夹打开，以免 CMake Tools 配置父工程",
+      )
     const k = key(p.root)
     const previous = ctx.workspaceState.get<Options>(k)
     await applyConfig(p, o, snapshot(p.root), log, intent, {
@@ -146,7 +178,6 @@ export function activate(ctx: v.ExtensionContext) {
     let detail = display
     if (parts[1] === "apt-get") {
       const summary = await aptPreview(root, parts[2], parts[3])
-      log(summary)
       detail +=
         "\n\n" + summary + "\n\n请在终端核对最终清单，配置回滚不包含系统软件。"
     }
@@ -163,15 +194,11 @@ export function activate(ctx: v.ExtensionContext) {
       ],
     })
     t.show()
-    log("已交给终端，完成后请重新检测 · " + display)
   }
   async function backupName(root: string) {
     let name = "CMakeLists.txt.bak"
     if (await exists(join(root, name))) {
-      const stamp = new Date()
-        .toISOString()
-        .replace(/[-:T]/g, "")
-        .slice(0, 14)
+      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)
       name = "CMakeLists.txt.bak-" + stamp
       let n = 1
       while (await exists(join(root, name)))
@@ -214,9 +241,8 @@ export function activate(ctx: v.ExtensionContext) {
     switch (m.type) {
       case "preview": {
         await selectDirectory(p, o)
-        preview = (
-          await planFor(p, o, m.cmake ? { cmake: m.cmake } : {})
-        ).changes
+        preview = (await planFor(p, o, m.cmake ? { cmake: m.cmake } : {}))
+          .changes
         void send(
           "preview",
           preview.map((c) => ({
@@ -260,9 +286,7 @@ export function activate(ctx: v.ExtensionContext) {
               [
                 ...new Set(
                   unsupported.map(
-                    (x) =>
-                      x.command +
-                      (x.reason ? "（" + x.reason + "）" : ""),
+                    (x) => x.command + (x.reason ? "（" + x.reason + "）" : ""),
                   ),
                 ),
               ]
@@ -295,12 +319,7 @@ export function activate(ctx: v.ExtensionContext) {
           checkEditors(root)
           const k = key(root)
           const previous = ctx.workspaceState.get<Options>(k)
-          const changes = await formatCmake(
-            p,
-            snapshot(root),
-            log,
-            backup,
-          )
+          const changes = await formatCmake(p, snapshot(root), log, backup)
           if (changes.length) {
             await ctx.workspaceState.update(k + ".before", previous ?? null)
             await ctx.workspaceState.update(k, p.options)
@@ -450,6 +469,7 @@ export function activate(ctx: v.ExtensionContext) {
     }
   }
   async function dispatch(m: any) {
+    if (m.type === "dashboard") return void open()
     if (m.type === "install") return installer.request(m.id)
     if (m.type === "inventory") return installer.refresh()
     if (m.type === "details" && Object.hasOwn(pack, m.id))
@@ -471,23 +491,21 @@ export function activate(ctx: v.ExtensionContext) {
             model: previewCmakeModel(project, m.options ?? project.options),
           })
         } catch (e) {
-          void send(
-            "error",
-            e instanceof Error ? e.message : String(e),
-          )
+          void send("error", e instanceof Error ? e.message : String(e))
         }
       }
       return
     }
     if (busy) return
     busy = true
+    shown = false
     void send("busy", true)
     try {
       await action(m)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       log("✗ " + msg)
-      void send("error", msg)
+      void send("error", msg.split(/\r?\n/)[0].slice(0, 160) + " · 详情见终端")
       if (!panel) void v.window.showErrorMessage(msg)
     } finally {
       busy = false
@@ -499,7 +517,8 @@ export function activate(ctx: v.ExtensionContext) {
       panel.reveal()
       installer.refresh()
       if (initial === "extensions") return send("extensions")
-      if (initial !== "scan") return dispatch({ type: initial })
+      void send("dashboard")
+      if (initial !== "scan" || !project) return dispatch({ type: initial })
       return
     }
     panel = v.window.createWebviewPanel(
@@ -524,20 +543,18 @@ export function activate(ctx: v.ExtensionContext) {
     web.onDidReceiveMessage((m) => {
       if (m.type !== "ready") return dispatch(m)
       installer.refresh()
-      if (
-        initial === "extensions" ||
-        !roots().length ||
-        process.platform !== "linux"
-      )
+      if (initial === "extensions") {
         void send("extensions")
+        return send("busy", false)
+      }
       if (!roots().length || process.platform !== "linux") {
         void send(
           "error",
-          "工程配置需要打开 Linux 工作区。可先在此安装扩展，再通过 Remote SSH 打开工程。",
+          "工程配置需要打开 Linux 工作区，请通过 Remote SSH 打开工程。",
         )
         return send("busy", false)
       }
-      return dispatch({ type: initial === "extensions" ? "scan" : initial })
+      return dispatch({ type: initial })
     })
     web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; font-src ${web.cspSource}; script-src 'nonce-${nonce}'"><link rel="stylesheet" href="${uri("web.css")}"></head><body><div id="root"></div><script nonce="${nonce}" src="${uri("web.js")}"></script></body></html>`
   }

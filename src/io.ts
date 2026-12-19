@@ -9,6 +9,7 @@ export function run(
   args: string[],
   timeout = 120000,
   environment: Record<string, string> = {},
+  write?: (chunk: string) => void,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -32,12 +33,18 @@ export function run(
             new Error(
               [file, ...args].join(" ") +
                 "\n" +
-                (stderr + out || err.message).slice(-3500),
+                (write && (stderr || out)
+                  ? "exit " + (err.signal ?? err.code)
+                  : (stderr + out || err.message).slice(-3500)),
             ),
           )
         else resolve(out + stderr)
       },
     )
+    if (write) {
+      child.stdout?.setEncoding("utf8").on("data", write)
+      child.stderr?.setEncoding("utf8").on("data", write)
+    }
     child.stdin?.end()
   })
 }

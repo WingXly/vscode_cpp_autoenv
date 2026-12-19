@@ -3,7 +3,7 @@
   "displayName": "C/C++ Extension Pack++",
   "publisher": "cpp-workbench",
   "description": "Linux C/C++ 工程配置、clangd 与 IntelliSense 切换、调试和软件包管理",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "engines": {
     "vscode": "^1.96.0"
   },
@@ -51,6 +51,14 @@
         "category": "C/C++ Extension Pack++"
       }
     ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "cppPlus.extensions",
+          "when": "false"
+        }
+      ]
+    },
     "viewsContainers": {
       "activitybar": [
         {

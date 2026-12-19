@@ -12,11 +12,7 @@ import {
   cVersions,
   cppVersions,
 } from "./model"
-import type {
-  CmakeModel,
-  CmakeScopedValue,
-  CmakeTarget,
-} from "./cmake"
+import type { CmakeModel, CmakeScopedValue, CmakeTarget } from "./cmake"
 import {
   addPkgConfigDependency,
   addVcpkgDependency,
@@ -28,12 +24,12 @@ import "./web.css"
 declare function acquireVsCodeApi(): { postMessage(m: any): void }
 const host = acquireVsCodeApi()
 const tabs = [
-  ["settings-gear", "工程配置"],
-  ["package", "包管理器"],
-  ["tools", "工具链"],
-  ["extensions", "扩展"],
-  ["pulse", "诊断与日志"],
-]
+  ["project", "settings-gear", "工程配置"],
+  ["cmake", "type-hierarchy", "CMake 工程结构"],
+  ["packages", "package", "包管理器"],
+  ["tools", "tools", "工具链"],
+] as const
+type Tab = (typeof tabs)[number][0] | "extensions"
 const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
@@ -170,7 +166,9 @@ function ScopedList({
             <span
               className={"chip" + (item.dynamic ? " dynamic" : "")}
               key={item.value + ":" + index}
-              title={item.dynamic ? "变量或生成表达式，转换时不会写入" : item.scope}
+              title={
+                item.dynamic ? "变量或生成表达式，转换时不会写入" : item.scope
+              }
             >
               {item.scope !== "PRIVATE" && (
                 <small>{item.scope.toLowerCase()}</small>
@@ -181,9 +179,7 @@ function ScopedList({
                   type="button"
                   className="chip-x"
                   aria-label={"移除 " + item.value}
-                  onClick={() =>
-                    onChange(items.filter((_, i) => i !== index))
-                  }
+                  onClick={() => onChange(items.filter((_, i) => i !== index))}
                 >
                   ×
                 </button>
@@ -240,15 +236,11 @@ function CmakeStructure({
           target.compileOptions,
           target.linkOptions,
           target.links,
-        ].reduce(
-          (n, list) => n + list.filter((x) => x.dynamic).length,
-          0,
-        ),
+        ].reduce((n, list) => n + list.filter((x) => x.dynamic).length, 0),
       0,
     ) +
     doc.pkgConfig.reduce(
-      (sum, entry) =>
-        sum + entry.modules.filter((x) => x.dynamic).length,
+      (sum, entry) => sum + entry.modules.filter((x) => x.dynamic).length,
       0,
     )
   const bad = doc.unsupported ?? []
@@ -293,7 +285,9 @@ function CmakeStructure({
         <p className="warn cmake-warning">
           {icon("warning")}{" "}
           {bad.length > 0 &&
-            "未识别 " + bad.length + " 条命令或写法，转换时不会写入新文件：" +
+            "未识别 " +
+              bad.length +
+              " 条命令或写法，转换时不会写入新文件：" +
               [...new Set(bad.map((x) => x.command))].slice(0, 8).join("、") +
               (new Set(bad.map((x) => x.command)).size > 8 ? "…" : "")}
           {bad.length > 0 && dynamicCount > 0 && "；"}
@@ -304,7 +298,9 @@ function CmakeStructure({
         </p>
       )}
       {!doc.targets.length && (
-        <p>未识别到 add_executable / add_library 目标；可生成格式化文件后补充。</p>
+        <p>
+          未识别到 add_executable / add_library 目标；可生成格式化文件后补充。
+        </p>
       )}
       {doc.targets.map((target, index) => (
         <div className="target" key={target.name + ":" + index}>
@@ -381,9 +377,7 @@ function CmakeStructure({
             {doc.packages.map((x) => (
               <span className="chip" key={x.name + ":" + x.args.join(" ")}>
                 {x.name}
-                {x.args.length > 0 && (
-                  <small>{x.args.join(" ")}</small>
-                )}
+                {x.args.length > 0 && <small>{x.args.join(" ")}</small>}
               </span>
             ))}
           </div>
@@ -409,27 +403,24 @@ function CmakeStructure({
 }
 function App() {
   const [items, inventory] = useState<Inventory>({})
-  const missing = Object.values(items).filter(
-    (x) => x.state === "missing" || x.state === "failed",
-  ).length
   const [p, set] = useState<Project>(),
     [o, opts] = useState(defaults),
-    [tab, go] = useState(0),
+    [tab, go] = useState<Tab>("project"),
     [busy, wait] = useState(true),
     [error, fail] = useState(""),
-    [logs, log] = useState<string[]>([]),
     [files, show] = useState<any[] | null>(null)
   const [doc, setDoc] = useState<CmakeModel | null>(null)
   const [backend, source] = useState("vcpkg"),
     [query, querySet] = useState(""),
     [installed, filter] = useState(false),
     [results, found] = useState<Package[]>([])
-  const [notice, note] = useState("")
+  useEffect(() => {
+    if (tab === "cmake" && o.mode !== "CMake") go("project")
+  }, [tab, o.mode])
   const send = (type: string, data: any = {}) => {
     if (busy) return
     wait(true)
     fail("")
-    note("")
     host.postMessage({
       type,
       options: o,
@@ -439,9 +430,7 @@ function App() {
   }
   const dirty =
     JSON.stringify(o) !== JSON.stringify(p?.options) ||
-    (!!doc &&
-      !!p?.cmake &&
-      JSON.stringify(doc) !== JSON.stringify(p.cmake))
+    (!!doc && !!p?.cmake && JSON.stringify(doc) !== JSON.stringify(p.cmake))
   useEffect(() => {
     if (!p || p.existing || o.mode !== "CMake") return
     const timer = setTimeout(
@@ -468,12 +457,10 @@ function App() {
     }
     opts(next)
     show(null)
-    note("")
   }
   const editDoc = (next: CmakeModel) => {
     setDoc(next)
     show(null)
-    note("")
     fail("")
   }
   useEffect(() => {
@@ -481,7 +468,9 @@ function App() {
     function receive({ data: { type, data } }: MessageEvent) {
       if (type === "project") current = data
       if (type === "inventory") inventory(data)
-      if (type === "extensions") go(3)
+      if (type === "extensions") go("extensions")
+      if (type === "dashboard")
+        go((tab) => (tab === "extensions" ? "project" : tab))
       if (type === "project") {
         set(data)
         opts(data.options)
@@ -507,10 +496,6 @@ function App() {
       }
       if (type === "busy") wait(data)
       if (type === "error") fail(data)
-      if (type === "log") {
-        log((l) => [...l.slice(-199), data])
-        note(data)
-      }
       if (type === "preview") show(data)
       if (type === "results") found(data)
     }
@@ -590,17 +575,50 @@ function App() {
         </div>
       </div>
       <div className="spacer" />
-      <button onClick={() => send("scan")} disabled={busy}>
-        {icon("refresh")} 重新检测
-      </button>
+      <div className="row wrap actions">
+        {tab === "extensions" ? (
+          <button onClick={() => host.postMessage({ type: "dashboard" })}>
+            {icon("arrow-left")} 返回开发面板
+          </button>
+        ) : (
+          <>
+            <button onClick={() => send("scan")} disabled={busy}>
+              {icon("refresh")} 重新检测
+            </button>
+            {p && (
+              <>
+                <button disabled={busy} onClick={() => send("preview")}>
+                  {icon("diff")} 变更预览
+                </button>
+                <button disabled={busy} onClick={() => send("apply")}>
+                  应用配置
+                </button>
+                <button
+                  disabled={busy}
+                  className="primary"
+                  onClick={() => send("validate")}
+                >
+                  {icon("play")} 应用并验证
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
     </header>
   )
+  if (tab === "extensions")
+    return (
+      <main>
+        {top}
+        <Extensions items={items} />
+      </main>
+    )
   if (!p)
     return (
       <main>
         {top}
         <p>{error || "正在检测工程与工具链…"}</p>
-        <Extensions items={items} />
       </main>
     )
   const cm = o.mode === "CMake",
@@ -727,23 +745,28 @@ function App() {
     <main aria-busy={busy}>
       {top}
       <nav>
-        {tabs.map(([ico, label], i) => (
-          <button
-            className={i === tab ? "selected" : ""}
-            key={label}
-            onClick={() => {
-              go(i)
-              if (i === 1 && !results.length) search()
-            }}
-          >
-            {icon(ico)} {label}
-            {i === 3 && missing > 0 ? " (" + missing + ")" : ""}
-          </button>
-        ))}
+        {tabs
+          .filter(([id]) => id !== "cmake" || cm)
+          .map(([id, ico, label]) => (
+            <button
+              className={id === tab ? "selected" : ""}
+              key={label}
+              onClick={() => {
+                go(id)
+                if (id === "packages" && !results.length) search()
+              }}
+            >
+              {icon(ico)} {label}
+            </button>
+          ))}
       </nav>
       {busy && <div className="progress" />}
-      {tab === 3 && <Extensions items={items} />}
-      <fieldset disabled={busy} hidden={tab === 3}>
+      {error && (
+        <div className="error" role="alert">
+          {error}
+        </div>
+      )}
+      <fieldset disabled={busy}>
         <div className="row project">
           {icon("folder-opened")}
           {rootSelect}
@@ -751,15 +774,31 @@ function App() {
             {p.root}
           </span>
           <span className="spacer" />
+          <span className="muted">
+            {busy ? "执行中…" : dirty ? "● 有未应用的更改" : ""}
+          </span>
           <small>
             {p.source.length} 个源文件 · {p.entries.length} 个入口
           </small>
         </div>
-        {tab === 0 && (
+        {tab === "cmake" &&
+          cm &&
+          (doc ? (
+            <CmakeStructure
+              project={p}
+              doc={doc}
+              editable={!!p.managed}
+              onEdit={editDoc}
+              onFormat={() => send("format")}
+            />
+          ) : (
+            <p>正在生成 CMake 工程结构…</p>
+          ))}
+        {tab === "project" && (
           <>
             <div className="summary">
               {[...new Set(summary)].map((key) => (
-                <button key={key} onClick={() => go(2)}>
+                <button key={key} onClick={() => go("tools")}>
                   <span>{key}</span>
                   {badge(p.versions[key])}
                 </button>
@@ -876,15 +915,6 @@ function App() {
                 </p>
               </section>
             </div>
-            {cm && doc && (
-              <CmakeStructure
-                project={p}
-                doc={doc}
-                editable={!!p.managed}
-                onEdit={editDoc}
-                onFormat={() => send("format")}
-              />
-            )}
             <details>
               <summary>高级编译与调试选项</summary>
               <div className="grid">
@@ -929,7 +959,8 @@ function App() {
               </div>
               <p>列表项请用英文逗号分隔。更换工具链时建议指定新的构建目录。</p>
             </details>
-            <div className="row end">
+            <div className="row wrap end">
+              <button onClick={() => send("verify")}>验证已应用配置</button>
               <button onClick={() => send("batch")}>
                 {icon("files")} 批量配置子项目
               </button>
@@ -939,7 +970,7 @@ function App() {
             </div>
           </>
         )}
-        {tab === 1 && (
+        {tab === "packages" && (
           <>
             <section>
               <h2>
@@ -980,7 +1011,7 @@ function App() {
                   添加后会写入项目清单和受管 CMakeLists；应用时由 CMake Tools
                   配置并自动安装。
                   {!p.versions.vcpkg && (
-                    <button className="link" onClick={() => go(2)}>
+                    <button className="link" onClick={() => go("tools")}>
                       设置 vcpkg 路径或安装工具
                     </button>
                   )}
@@ -994,8 +1025,8 @@ function App() {
               )}
               {cm && p.existing && !p.managed && backend !== "APT" && (
                 <p className="warn">
-                  {icon("warning")}{" "}
-                  当前 CMakeLists 未托管，依赖修改已锁定；请先在“工程配置”中生成格式化
+                  {icon("warning")} 当前 CMakeLists
+                  未托管，依赖修改已锁定；请先在“CMake 工程结构”中生成格式化
                   CMakeLists。
                 </p>
               )}
@@ -1019,10 +1050,7 @@ function App() {
                       <button
                         disabled={
                           (!cm && backend !== "APT") ||
-                          (cm &&
-                            p.existing &&
-                            !p.managed &&
-                            backend !== "APT")
+                          (cm && p.existing && !p.managed && backend !== "APT")
                         }
                         onClick={() => modifyPackage(x, added)}
                       >
@@ -1049,54 +1077,56 @@ function App() {
                 )}
                 {!p.existing &&
                   o.ports.map((name) => (
-                  <div className="item" key={name}>
-                    <b>{name}</b>
-                    <input
-                      value={o.links[name] ?? ""}
-                      onChange={(e) =>
-                        update({
-                          links: { ...o.links, [name]: e.target.value },
-                        })
-                      }
-                      placeholder="仅安装，或填写 包名 目标名"
-                    />
-                    <button
-                      onClick={() =>
-                        update({ ports: o.ports.filter((x) => x !== name) })
-                      }
-                    >
-                      移除
-                    </button>
-                  </div>
-                ))}
+                    <div className="item" key={name}>
+                      <b>{name}</b>
+                      <input
+                        value={o.links[name] ?? ""}
+                        onChange={(e) =>
+                          update({
+                            links: { ...o.links, [name]: e.target.value },
+                          })
+                        }
+                        placeholder="仅安装，或填写 包名 目标名"
+                      />
+                      <button
+                        onClick={() =>
+                          update({ ports: o.ports.filter((x) => x !== name) })
+                        }
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ))}
                 {!p.existing &&
                   o.system.map((x) => (
-                  <div key={x} className="item">
-                    {x}
-                    <button
-                      onClick={() =>
-                        update({ system: o.system.filter((s) => s !== x) })
-                      }
-                    >
-                      移除
-                    </button>
-                  </div>
-                ))}
+                    <div key={x} className="item">
+                      {x}
+                      <button
+                        onClick={() =>
+                          update({ system: o.system.filter((s) => s !== x) })
+                        }
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ))}
                 {!p.existing ? (
                   <p>
-                    例如 fmt fmt::fmt。留空时由工程自行管理链接；受管工程生成后可直接在
+                    例如 fmt
+                    fmt::fmt。留空时由工程自行管理链接；受管工程生成后可直接在
                     CMake 工程结构中增删链接目标。
                   </p>
                 ) : (
                   <p>
-                    依赖与链接目标请在“工程配置 → CMake 工程结构”或上方包管理器中修改。
+                    依赖与链接目标请在“工程配置 → CMake
+                    工程结构”或上方包管理器中修改。
                   </p>
                 )}
               </section>
             )}
           </>
         )}
-        {tab === 2 && (
+        {tab === "tools" && (
           <section>
             <h2>Linux 工具链</h2>
             {field("vcpkg", "vcpkg 根目录")}
@@ -1116,20 +1146,6 @@ function App() {
                 )}
               </div>
             ))}
-          </section>
-        )}
-        {tab === 4 && (
-          <section>
-            <div className="row">
-              <h2>执行记录</h2>
-              <div className="spacer" />
-              <button onClick={() => send("verify")}>验证已应用配置</button>
-              <button onClick={() => log([])}>清空</button>
-            </div>
-            <pre>
-              {logs.slice().reverse().join("\n\n") ||
-                "暂无记录。验证将编译工程并检查编译数据库、语言服务和调试符号。"}
-            </pre>
           </section>
         )}
         {files && (
@@ -1154,34 +1170,6 @@ function App() {
           </section>
         )}
       </fieldset>
-      {tab !== 3 && (
-        <footer>
-          {error ? (
-            <pre className="error">{error}</pre>
-          ) : (
-            notice && <div className="notice">{notice.slice(-240)}</div>
-          )}
-          <div className="row wrap">
-            <span className="muted">
-              {busy ? "执行中…" : dirty ? "● 有未应用的更改" : "项目级配置"}
-            </span>
-            <div className="spacer" />
-            <button disabled={busy} onClick={() => send("preview")}>
-              {icon("diff")} 预览变更
-            </button>
-            <button disabled={busy} onClick={() => send("apply")}>
-              应用配置
-            </button>
-            <button
-              disabled={busy}
-              className="primary"
-              onClick={() => send("validate")}
-            >
-              {icon("play")} 应用并验证
-            </button>
-          </div>
-        </footer>
-      )}
     </main>
   )
 }

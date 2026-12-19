@@ -4,7 +4,16 @@ import { selectPreset, firstConfigurePreset } from "./presets"
 import type { Options } from "./model"
 
 type Log = (line: string) => void
+type CommandResult = { exitCode: number; stdout?: string; stderr?: string }
+function report(result: CommandResult, operation: string, log: Log) {
+  if (result.stdout) log(result.stdout.trimEnd())
+  if (result.stderr) log(result.stderr.trimEnd())
+  if (result.exitCode !== 0)
+    throw Error(operation + " failed with code " + result.exitCode)
+}
 type CMakeProjectApi = {
+  configureWithResult?(): Promise<CommandResult>
+  buildWithResult?(): Promise<CommandResult>
   configure(): Promise<void>
   build(targets?: string[]): Promise<void>
   getBuildDirectory(): Promise<string | undefined>
@@ -12,9 +21,7 @@ type CMakeProjectApi = {
   readonly configurePreset?: { name: string }
 }
 
-async function projectApi(
-  root: string,
-): Promise<{
+async function projectApi(root: string): Promise<{
   project: CMakeProjectApi
   folder: v.WorkspaceFolder
   isActive: () => boolean
@@ -55,8 +62,11 @@ async function projectApi(
       const project = await api.getProject(v.Uri.file(root))
       if (project) {
         const isActive = () => {
-          const path = api.getActiveFolderPath?.() ??
-            (v.workspace.workspaceFolders?.length === 1 ? folder.uri.fsPath : undefined)
+          const path =
+            api.getActiveFolderPath?.() ??
+            (v.workspace.workspaceFolders?.length === 1
+              ? folder.uri.fsPath
+              : undefined)
           return !!path && resolve(path) === resolve(root)
         }
         return { project, folder, isActive }
@@ -64,7 +74,9 @@ async function projectApi(
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
-  throw Error("CMake Tools 尚未加载此工程，请确认工作区已打开且 CMake Tools 已启用")
+  throw Error(
+    "CMake Tools 尚未加载此工程，请确认工作区已打开且 CMake Tools 已启用",
+  )
 }
 
 export async function configureWithCMakeTools(
@@ -89,7 +101,9 @@ export async function configureWithCMakeTools(
   )
   for (let attempt = 0; ; attempt++) {
     try {
-      await project.configure()
+      if (project.configureWithResult)
+        report(await project.configureWithResult(), "configure", log)
+      else await project.configure()
       break
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
@@ -115,7 +129,8 @@ export async function configuredBuildDirectory(
 ): Promise<string | undefined> {
   try {
     const folder = v.workspace.getWorkspaceFolder(v.Uri.file(root))
-    if (!folder || resolve(folder.uri.fsPath) !== resolve(root)) return undefined
+    if (!folder || resolve(folder.uri.fsPath) !== resolve(root))
+      return undefined
     const extension = v.extensions.getExtension("ms-vscode.cmake-tools")
     if (!extension) return undefined
     await extension.activate()
@@ -143,7 +158,9 @@ export async function buildWithCMakeTools(
 ): Promise<void> {
   const { project } = await projectApi(root)
   log("正在通过 CMake Tools 构建…")
-  await project.build()
+  if (project.buildWithResult)
+    report(await project.buildWithResult(), "build", log)
+  else await project.build()
   const targets = await project.listBuildTargets()
   log("CMake Tools 目标 · " + (targets.join(", ") || "未识别"))
 }
