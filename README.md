@@ -4,6 +4,12 @@
 
 面向 Linux 或 Remote SSH Linux 工作区的 C/C++ 开发环境配置插件：集中管理工程结构、依赖、语言服务与配套扩展，把 CMake 的配置、构建、调试和测试交给 CMake Tools。
 
+## 效果预览
+
+![开发面板主页](media/home.png)
+
+![CMake 配置页](media/cmake-config.png)
+
 ## 功能
 
 - **CMake 工程结构**：识别并展示 target、源文件、头文件目录、`find_package`、`target_link_libraries`、pkg-config 等声明。

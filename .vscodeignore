@@ -5,5 +5,7 @@
 !dist/codicon.ttf
 !dist/ThirdPartyNotices.txt
 !media/mark.svg
+!media/home.png
+!media/cmake-config.png
 !README.md
 !package.json
