@@ -1,4 +1,11 @@
-import { join, basename, extname } from "node:path"
+import {
+  join,
+  basename,
+  extname,
+  relative as rel,
+  isAbsolute,
+  resolve,
+} from "node:path"
 import { Options, Project, pack } from "./model"
 import { Change, Plan, patch, json, relative, read } from "./io"
 import { isC, compilers, std } from "./inspect"
@@ -9,6 +16,7 @@ import {
   CmakePkgConfig,
   CmakeScopedValue,
   CmakeTarget,
+  cmakeSemanticIssues,
   emptyCmakeModel,
   renderCmake,
 } from "./cmake"
@@ -167,20 +175,26 @@ export function buildCmakeModel(
 }
 
 /** 扫描后 CMakeLists.txt 发生变化时拒绝继续，避免用旧模型覆盖手工修改。 */
-export async function assertCmakeUnchanged(p: Project) {
-  if (p.cmakeSource === undefined) return
-  const current = await read(join(p.root, "CMakeLists.txt"))
-  if (current !== p.cmakeSource)
+function checkSource(p: Project, current: string | null) {
+  if (p.cmakeSource !== undefined && current !== p.cmakeSource)
     throw Error("CMakeLists.txt 在扫描后已被修改，请重新检测后再操作")
+}
+export async function assertCmakeUnchanged(p: Project) {
+  for (const [file, expected] of Object.entries(p.cmakeChildren ?? {})) {
+    if ((await read(join(p.root, file))) !== expected)
+      throw Error(file + " 在扫描后已被修改，请重新检测后再操作")
+  }
+  const current = await read(join(p.root, "CMakeLists.txt"))
+  checkSource(p, current)
+  return current
 }
 
 /** 格式化接管只生成 CMakeLists.txt（及可选备份），不触发全量配置应用。 */
 export async function formatPlan(p: Project, backup?: string | null) {
-  await assertCmakeUnchanged(p)
+  const before = await assertCmakeUnchanged(p)
   if (!p.existing || p.managed)
     throw Error("当前没有需要转换的未托管 CMakeLists.txt")
   if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
-  const before = await read(join(p.root, "CMakeLists.txt"))
   if (before === null) throw Error("CMakeLists.txt 不存在")
   const after = renderCmake(p.cmake)
   const changes: Change[] = []
@@ -359,12 +373,37 @@ export function buildEnv(o: Options): Record<string, string> {
   return o.systemBinaries ? { VCPKG_FORCE_SYSTEM_BINARIES: "1" } : {}
 }
 
+export function analysisSettings(
+  root: string,
+  build: string,
+  o: Options,
+  old: Record<string, any>,
+) {
+  const path = resolve(root, build)
+  const sub = slash(rel(root, path))
+  const local = sub && !/^\.\.(\/|$)/.test(sub) && !isAbsolute(sub)
+  const args = (old["clangd.arguments"] ?? []).filter(
+    (a: string) =>
+      !/^--(compile-commands-dir|clang-tidy|background-index)(=|$)/.test(a),
+  )
+  return {
+    "C_Cpp.default.compileCommands": local
+      ? ws + sub + "/compile_commands.json"
+      : join(path, "compile_commands.json"),
+    "clangd.arguments": [
+      ...args,
+      "--background-index",
+      ...(o.tidy ? ["--clang-tidy"] : []),
+      "--compile-commands-dir=" + path,
+    ],
+  }
+}
+
 function cmakeSettings(p: Project, o: Options) {
   const settings: Record<string, any> = {
     "clangd.enable": o.clangd,
     "C_Cpp.intelliSenseEngine": o.clangd ? "disabled" : "default",
-    "C_Cpp.default.compileCommands":
-      ws + slash(o.directory) + "/compile_commands.json",
+
   }
   if (o.preset) {
     // 受管 Preset 是唯一配置来源，避免 CMake Tools 在 kit 模式与 preset 模式之间
@@ -379,9 +418,11 @@ function cmakeSettings(p: Project, o: Options) {
       }
   } else {
     const vars = cmakeVars(p, o)
-    settings["cmake.buildDirectory"] = ws + slash(o.directory)
+    if (!p.hasPresets) {
+      settings["cmake.buildDirectory"] = ws + slash(o.directory)
+      settings["cmake.generator"] = o.generator
+    }
     settings["cmake.configureSettings"] = vars
-    settings["cmake.generator"] = o.generator
     if (o.systemBinaries)
       settings["cmake.environment"] = buildEnv(o)
   }
@@ -405,9 +446,17 @@ async function planCmake(
   } else {
     model = p.cmake!
   }
+  if (p.managed && intent.cmake) {
+    const issues = cmakeSemanticIssues(model)
+    if (issues.length) throw Error(issues.join("\n"))
+  }
   if (!p.existing || p.managed || intent.format)
-    await plan.put("CMakeLists.txt", () => renderCmake(model))
-  await manifest(plan, o)
+    await plan.put("CMakeLists.txt", (current) => {
+      checkSource(p, current)
+      return renderCmake(model)
+    })
+  if (!p.existing || p.managed || intent.format)
+    await manifest(plan, o, p.manifestSource)
 
   if (o.preset)
     await plan.put("CMakePresets.json", (s) => {
@@ -438,16 +487,9 @@ async function planCmake(
   const settings = cmakeSettings(p, o)
   await plan.put(".vscode/settings.json", (s) => {
     const old = json(s)
-    const args = (old["clangd.arguments"] ?? []).filter(
-      (a: string) =>
-        !/^--(compile-commands-dir|clang-tidy|background-index)(=|$)/.test(a),
-    )
-    settings["clangd.arguments"] = [
-      ...args,
-      "--background-index",
-      ...(o.tidy ? ["--clang-tidy"] : []),
-      "--compile-commands-dir=" + join(p.root, o.directory),
-    ]
+    const build =
+      !o.preset && p.hasPresets && p.actualBuild ? p.actualBuild : o.directory
+    Object.assign(settings, analysisSettings(p.root, build, o, old))
     for (const key of ["[c]", "[cpp]"]) {
       settings[key] = {
         ...old[key],

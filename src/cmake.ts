@@ -57,35 +57,6 @@ const DEFAULT_LANGUAGES = ["C", "CXX"]
 const SCOPES: readonly CmakeScope[] = ["PRIVATE", "PUBLIC", "INTERFACE"]
 
 /**
- * CMake variables whose assignment changes build semantics outside the
- * target declarations represented by this model. Canonicalization drops
- * set()/list() commands, so assigning any of these must never be silent.
- */
-const SPECIAL_SEMANTIC_VARIABLES = new Set([
-  "BUILD_SHARED_LIBS",
-  "CMAKE_BUILD_TYPE",
-  "CMAKE_C_COMPILER",
-  "CMAKE_C_COMPILER_LAUNCHER",
-  "CMAKE_C_EXTENSIONS",
-  "CMAKE_C_FLAGS",
-  "CMAKE_C_STANDARD",
-  "CMAKE_C_STANDARD_REQUIRED",
-  "CMAKE_CXX_COMPILER",
-  "CMAKE_CXX_COMPILER_LAUNCHER",
-  "CMAKE_CXX_EXTENSIONS",
-  "CMAKE_CXX_FLAGS",
-  "CMAKE_CXX_STANDARD",
-  "CMAKE_CXX_STANDARD_REQUIRED",
-  "CMAKE_EXE_LINKER_FLAGS",
-  "CMAKE_EXPORT_COMPILE_COMMANDS",
-  "CMAKE_INSTALL_PREFIX",
-  "CMAKE_POSITION_INDEPENDENT_CODE",
-  "CMAKE_SHARED_LINKER_FLAGS",
-  "CMAKE_SYSROOT",
-  "CMAKE_TOOLCHAIN_FILE",
-])
-
-/**
  * Stand-ins used by parseCmakeText(), which has no real project directory:
  * built-in path variables expand to a virtual absolute root. The token looks
  * like a variable reference so unresolved / escaping uses stay dynamic, while
@@ -534,6 +505,8 @@ type ParseState = {
   variableDefs: Map<string, { file: string; line: number; command: string }>
   /** Variables referenced by any expanded argument. */
   usedVariables: Set<string>
+  // Keep exactly the child files parsed, including missing includes.
+  children?: Record<string, string | null>
 }
 
 type FileEnv = {
@@ -744,7 +717,8 @@ function handleUnset(state: ParseState, cmd: ScannedCommand, env: FileEnv): void
 
 function finalizeVariableWarnings(state: ParseState): void {
   for (const [name, def] of state.variableDefs) {
-    if (SPECIAL_SEMANTIC_VARIABLES.has(name)) {
+    if (name === "BUILD_SHARED_LIBS" ||
+        (name.startsWith("CMAKE_") && name !== "CMAKE_PROJECT_NAME")) {
       warn(
         state,
         def.file,
@@ -963,7 +937,13 @@ function handleTargetCommand(
   }
   const name = args[0]
   if (isDynamic(name)) {
-    warn(state, env.file, cmd.line, cmd.name, `dynamic target name is not supported: ${name}`)
+    warn(
+      state,
+      env.file,
+      cmd.line,
+      cmd.name,
+      `dynamic target name is not supported: ${name}`,
+    )
     return
   }
   const target = state.targets.get(name)
@@ -989,7 +969,12 @@ function handleTargetCommand(
     )
     return
   }
-  let scope: CmakeScope = "PRIVATE"
+  // Plain target_link_libraries(x a b) propagates the link interface.
+  let scope: CmakeScope =
+    command === "target_link_libraries" &&
+    !rest.some((a) => SCOPES.includes(a as CmakeScope))
+      ? "PUBLIC"
+      : "PRIVATE"
   for (const raw of rest) {
     if (raw === "PRIVATE" || raw === "PUBLIC" || raw === "INTERFACE") {
       scope = raw
@@ -1177,10 +1162,41 @@ function executeSimple(
         warn(state, env.file, cmd.line, cmd.name, `dynamic project name is not supported: ${name}`)
         return
       }
-      const langIdx = args.indexOf("LANGUAGES", 1)
-      const extraEnd = langIdx === -1 ? args.length : langIdx
-      const extras = args.slice(1, extraEnd)
-      if (extras.some((a) => isDynamic(a))) {
+      const extras: string[] = []
+      const langs: string[] = []
+      let explicitLanguages = false
+      for (let i = 1; i < args.length; i++) {
+        const token = args[i]
+        if (token === "LANGUAGES") explicitLanguages = true
+        else if (
+          [
+            "VERSION",
+            "DESCRIPTION",
+            "HOMEPAGE_URL",
+            "COMPAT_VERSION",
+            "SPDX_LICENSE",
+          ].includes(token)
+        ) {
+          if (i + 1 === args.length || !args[i + 1])
+            warn(
+              state,
+              env.file,
+              cmd.line,
+              cmd.name,
+              "missing project option value: " + token,
+            )
+          else extras.push(token, args[++i])
+        } else langs.push(token)
+      }
+      if (!env.headerEditable) {
+        warn(
+          state,
+          env.file,
+          cmd.line,
+          cmd.name,
+          "子工程的 project() 作用域不能合并到根工程",
+        )
+      } else if (extras.some((a) => isDynamic(a))) {
         warn(
           state,
           env.file,
@@ -1192,11 +1208,11 @@ function executeSimple(
         state.model.projectArgs = extras.slice()
       }
       let languages: string[]
-      if (langIdx === -1) {
+      if (!explicitLanguages && !langs.length) {
         languages =
           env.headerEditable && state.managed ? [] : DEFAULT_LANGUAGES.slice()
       } else {
-        const rawLangs = args.slice(langIdx + 1)
+        const rawLangs = langs
         const seen: string[] = []
         for (const l of rawLangs) {
           if (l === "" || seen.includes(l)) continue
@@ -1251,6 +1267,14 @@ function prepareSubdirRequest(
     return null
   }
   const original = args[0]
+  if (args.length > 1)
+    warn(
+      state,
+      env.file,
+      cmd.line,
+      cmd.name,
+      "无法保留子目录选项或独立构建目录：" + args.slice(1).join(" "),
+    )
   let work = original
   let virtualUsed = false
   if (state.rootPosix === null && work.includes(VIRTUAL_ROOT_TOKEN)) {
@@ -1441,9 +1465,12 @@ async function loadSubdirectory(
   const dirAbs =
     request.relDir === "" ? rootAbs : join(rootAbs, ...request.relDir.split("/"))
   const fileAbs = join(dirAbs, "CMakeLists.txt")
+  const relFile =
+    request.relDir === "" ? "CMakeLists.txt" : request.relDir + "/CMakeLists.txt"
   const key = visitedKey(fileAbs)
   if (visited.has(key)) return
   visited.add(key)
+  if (state.children) state.children[relFile] = null
   let text: string
   try {
     text = await readFile(fileAbs, "utf8")
@@ -1460,8 +1487,7 @@ async function loadSubdirectory(
     }
     throw err
   }
-  const relFile =
-    request.relDir === "" ? "CMakeLists.txt" : request.relDir + "/CMakeLists.txt"
+  if (state.children) state.children[relFile] = text
   state.model.files.push(relFile)
   const childEnv: FileEnv = {
     file: relFile,
@@ -1499,7 +1525,12 @@ async function runFile(
 export async function parseCmakeProject(
   root: string,
   entry: string = "CMakeLists.txt",
-): Promise<{ model: CmakeModel; text: string; managed: boolean }> {
+): Promise<{
+  model: CmakeModel
+  text: string
+  managed: boolean
+  children: Record<string, string | null>
+}> {
   const rootAbs = resolve(root)
   const entryAbs = resolve(rootAbs, entry)
   let text: string
@@ -1511,10 +1542,13 @@ export async function parseCmakeProject(
     }
     throw err
   }
-  const relEntry = relative(rootAbs, entryAbs).split(/[\\/]/).join("/") || "CMakeLists.txt"
+  const relEntry =
+    relative(rootAbs, entryAbs).split(/[\\/]/).join("/") || "CMakeLists.txt"
   const model = blankModel()
   const managed = isManagedCmake(text)
+  const children: Record<string, string | null> = {}
   const state: ParseState = {
+    children,
     model,
     targets: new Map(),
     poisoned: new Set(),
@@ -1534,7 +1568,7 @@ export async function parseCmakeProject(
   }
   await runFile(state, scanCommands(text), env, rootAbs, visited)
   finalizeVariableWarnings(state)
-  return { model, text, managed }
+  return { model, text, managed, children }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1570,40 +1604,9 @@ function renderProperty(
   targetName: string,
   scoped: CmakeScopedValue[] | undefined,
 ): string | null {
-  const values = Array.isArray(scoped) ? scoped : []
-  const blocks: string[] = []
-  for (const scope of SCOPES) {
-    const seen = new Set<string>()
-    const items: string[] = []
-    for (const item of values) {
-      if (!item || item.scope !== scope) continue
-      if (item.dynamic || typeof item.value !== "string") continue
-      if (isDynamic(item.value)) continue
-      let value = cleanText(item.value)
-      if (key === "defines" && value.startsWith("-D")) value = value.slice(2)
-      if (value === "" || seen.has(value)) continue
-      seen.add(value)
-      items.push(value)
-    }
-    if (items.length === 0) continue
-    blocks.push(
-      `${command}(${quoteArg(targetName)} ${scope}\n` +
-        items.map((v) => `    ${quoteArg(v)}`).join("\n") +
-        "\n)",
-    )
-  }
-  return blocks.length > 0 ? blocks.join("\n\n") : null
-}
-
-/**
- * Link libraries are order-sensitive (especially for static libraries and
- * circular dependencies), and duplicate entries can be intentional. Emit one
- * command per contiguous scope run in the original order, without deduplication.
- */
-function renderLinkProperty(
-  targetName: string,
-  scoped: CmakeScopedValue[] | undefined,
-): string | null {
+  // Keep scope runs in declaration order. Include search paths and link
+  // dependencies can change meaning if PRIVATE entries are moved first.
+  const seen = new Set<string>()
   const values = Array.isArray(scoped) ? scoped : []
   const blocks: string[] = []
   let scope: CmakeScope | null = null
@@ -1611,7 +1614,7 @@ function renderLinkProperty(
   const flush = () => {
     if (scope === null || items.length === 0) return
     blocks.push(
-      `target_link_libraries(${quoteArg(targetName)} ${scope}\n` +
+      `${command}(${quoteArg(targetName)} ${scope}\n` +
         items.map((v) => `    ${quoteArg(v)}`).join("\n") +
         "\n)",
     )
@@ -1619,8 +1622,14 @@ function renderLinkProperty(
   for (const item of values) {
     if (!item || item.dynamic || typeof item.value !== "string") continue
     if (isDynamic(item.value)) continue
-    const value = cleanText(item.value)
-    if (value === "") continue
+    let value = cleanText(item.value)
+    if (key === "defines" && value.startsWith("-D")) value = value.slice(2)
+    if (!value || !SCOPES.includes(item.scope)) continue
+    if (key !== "links") {
+      const id = item.scope + ":" + value
+      if (seen.has(id)) continue
+      seen.add(id)
+    }
     if (scope !== item.scope) {
       flush()
       scope = item.scope
@@ -1636,8 +1645,8 @@ function renderLinkProperty(
  * Render a canonical, marker-prefixed CMakeLists.txt.
  *
  * Dynamic values (flagged or still containing variable/generator expressions)
- * are never emitted, empty values and duplicates are skipped, and target,
- * property and scope ordering is fixed so the output is idempotent under
+ * are never emitted. Preserve repeated links and the original order within
+ * each property so the output is idempotent under
  * parseCmakeText(renderCmake(model)).
  */
 export function renderCmake(model: CmakeModel): string {
@@ -1736,10 +1745,7 @@ export function renderCmake(model: CmakeModel): string {
 
     const properties: string[] = []
     for (const prop of RENDER_PROPERTIES) {
-      const rendered =
-        prop.key === "links"
-          ? renderLinkProperty(name, target.links)
-          : renderProperty(prop.command, prop.key, name, target[prop.key])
+      const rendered = renderProperty(prop.command, prop.key, name, target[prop.key])
       if (rendered !== null) properties.push(rendered)
     }
     // The declaration is followed directly by its first property command;

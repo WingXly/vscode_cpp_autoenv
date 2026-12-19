@@ -9,10 +9,19 @@ import {
   planFor,
   previewCmakeModel,
 } from "../src/generate"
-import { syncBuildDirectory } from "../src/engine"
+import { applyConfig, syncBuildDirectory } from "../src/engine"
 import { Options, Project, defaults, pack } from "../src/model"
 import { commit, restore, json } from "../src/io"
-import { isManagedCmake, parseCmakeText } from "../src/cmake"
+import {
+  isManagedCmake,
+  parseCmakeText,
+  parseCmakeProject,
+  renderCmake,
+} from "../src/cmake"
+import { firstConfigurePreset, selectPreset } from "../src/presets"
+import { discover } from "../src/inspect"
+import { manifest } from "../src/packages"
+import { Plan } from "../src/io"
 async function sample(options: Partial<Options> = {}) {
   const root = await mkdtemp(join(tmpdir(), "pack-plus-"))
   const p: Project = {
@@ -37,6 +46,105 @@ test("独立安装，保留全部 15 个可选扩展", async () => {
   assert.equal(data.extensionDependencies,undefined)
   assert.equal(Object.keys(pack).length,15)
   assert.equal(data.displayName, "C/C++ Extension Pack++")
+})
+test("子工程的版本不覆盖根工程，子文件变化后不能用旧结构接管", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  await mkdir(join(p.root, "lib"))
+  const child = join(p.root, "lib/CMakeLists.txt")
+  await writeFile(
+    join(p.root, "CMakeLists.txt"),
+    "project(root VERSION 1.0 LANGUAGES CXX)\nadd_subdirectory(lib EXCLUDE_FROM_ALL)\n",
+  )
+  await writeFile(
+    child,
+    "project(child VERSION 2.0 LANGUAGES C)\nadd_library(lib STATIC a.c)\n",
+  )
+  const { model, text, children } = await parseCmakeProject(p.root)
+  assert.match(renderCmake(model), /project\(root VERSION 1.0 LANGUAGES CXX\)/)
+  assert.ok(model.unsupported.some((x) => x.command === "add_subdirectory"))
+  assert.ok(model.unsupported.some((x) => x.command === "project"))
+  await writeFile(child, "add_library(lib STATIC b.c)\n")
+  await assert.rejects(
+    formatPlan({
+      ...p,
+      existing: true,
+      cmake: model,
+      cmakeSource: text,
+      cmakeChildren: children,
+    }),
+    /lib\/CMakeLists.txt/,
+  )
+})
+test("预设切换等待期间活动工程改变时停止重试", async () => {
+  let calls = 0
+  const select = async () => {
+    calls++
+  }
+  await assert.rejects(
+    selectPreset(
+      "dev",
+      "a",
+      {},
+      () => {},
+      () => calls === 0,
+      select,
+    ),
+    /活动工程/,
+  )
+  await selectPreset(
+    "dev",
+    "a",
+    { configurePreset: { name: "dev" } },
+    () => {},
+    () => false,
+    select,
+  )
+  assert.equal(calls, 1)
+})
+test("跳过显式禁用的预设并解析名称占位符", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  await writeFile(
+    join(p.root, "CMakePresets.json"),
+    JSON.stringify({
+      configurePresets: [
+        { name: "disabled", condition: false },
+        { name: "dev", binaryDir: "${sourceDir}/out/${presetName}" },
+      ],
+    }),
+  )
+  assert.deepEqual(await firstConfigurePreset(p.root), {
+    name: "dev",
+    binaryDir: join(p.root, "out/dev"),
+  })
+})
+test("vcpkg 多平台条目保留，自定义链接跨工作区可恢复，拒绝覆盖扫描后变更", async (t) => {
+  const p = await sample({
+    useVcpkg: true,
+    ports: ["fmt"],
+    links: { fmt: "fmt fmt::fmt-header-only" },
+  })
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const deps = [
+    { name: "fmt", platform: "linux", features: ["x"] },
+    { name: "fmt", platform: "windows" },
+  ]
+  const raw = JSON.stringify({ dependencies: deps })
+  const file = join(p.root, "vcpkg.json")
+  await writeFile(file, raw)
+  const plan = new Plan(p.root)
+  await manifest(plan, p.options, raw)
+  await commit(p.root, plan.changes)
+  assert.deepEqual(json(await readFile(file, "utf8")).dependencies, deps)
+  const latest = await discover(p.root)
+  assert.deepEqual(latest.options.ports, ["fmt"])
+  assert.deepEqual(latest.options.links, p.options.links)
+  await writeFile(file, raw)
+  await assert.rejects(
+    manifest(new Plan(p.root), p.options, latest.manifestSource),
+    /vcpkg.json/,
+  )
 })
 test("默认语言服务、反向切换与变更预览", async (t) => {
   const p = await sample()
@@ -201,6 +309,56 @@ test("新建工程结构预览会跟随需求变化", async (t) => {
   )
 })
 
+test("配置失败时写入的快照仍对应本次应用", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const snapshot = join(p.root, "snapshot")
+  const events: string[] = []
+  await assert.rejects(
+    applyConfig(
+      p,
+      p.options,
+      snapshot,
+      () => {},
+      {},
+      {
+        onCommitted: async () => {
+          events.push("snapshot")
+        },
+        configure: async () => {
+          events.push("configure")
+          throw Error("configure failed")
+        },
+      },
+    ),
+    /configure failed/,
+  )
+  assert.deepEqual(events, ["snapshot", "configure"])
+  await restore(p.root, snapshot)
+  await assert.rejects(readFile(join(p.root, "CMakeLists.txt")))
+})
+test("受管工程拒绝静默丢弃动态条目，手工注释不会被自动覆盖", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const file = join(p.root, "CMakeLists.txt")
+  const model = previewCmakeModel(p, p.options)
+  const raw = renderCmake(model)
+  await writeFile(file, raw)
+  const managed = { ...p, existing: true, managed: true, cmakeSource: raw }
+  model.targets[0].includes.push({ scope: "PRIVATE", value: "${CUSTOM}" })
+  await assert.rejects(
+    planFor(managed, p.options, { cmake: model }),
+    /往返校验/,
+  )
+  await writeFile(file, raw + "# keep me\n")
+  const latest = await discover(p.root)
+  assert.equal(latest.managed, false)
+  assert.ok(
+    !(await planFor(latest, latest.options)).changes.some(
+      (c) => c.file === "CMakeLists.txt",
+    ),
+  )
+})
 test("实际构建目录与设置同步", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))

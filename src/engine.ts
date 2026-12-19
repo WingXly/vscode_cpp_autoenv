@@ -1,9 +1,10 @@
 import * as fs from "node:fs/promises"
-import { isAbsolute, join, relative as rel } from "node:path"
+import { isAbsolute, join, resolve, relative as rel } from "node:path"
 import { run, read, exists, commit, safe, json, patch } from "./io"
 import { Project, Options } from "./model"
 import { targets, ignored, isC } from "./inspect"
 import {
+  analysisSettings,
   direct,
   cmakeArgs,
   formatPlan,
@@ -15,6 +16,7 @@ import {
 import type { CmakeModel } from "./cmake"
 export type Log = (line: string) => void
 export type EngineHooks = {
+  onCommitted?: () => PromiseLike<void>
   configure?: (p: Project, o: Options, log: Log) => Promise<string | void>
   build?: (p: Project, o: Options, log: Log) => Promise<void>
 }
@@ -55,10 +57,12 @@ export async function preflight(p: Project, o: Options) {
   const root = p.root
   await safe(root, o.directory)
   if (o.mode === "CMake") {
-    const cache = await read(join(root, o.directory, "CMakeCache.txt"))
+    const custom = !o.preset && p.hasPresets
+    const dir = custom && p.actualBuild ? p.actualBuild : join(root, o.directory)
+    const cache = await read(join(dir, "CMakeCache.txt"))
     const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
     const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.*)$/m)?.[1]
-    if ((home && home !== root) || (generator && generator !== o.generator))
+    if ((home && home !== root) || (!custom && generator && generator !== o.generator))
       throw Error("已有缓存属于其他工程或生成器，请换一个构建目录")
     if (
       (o.useVcpkg || o.ports.length) &&
@@ -77,45 +81,33 @@ export async function syncBuildDirectory(
   log: Log,
   changes: { file: string; before: string | null; after: string | null }[],
   actualBuild: string,
+  customPresets = false,
 ) {
+  actualBuild = resolve(root, actualBuild)
   const relativeBuild = rel(root, actualBuild).replace(/\\/g, "/")
-  if (
-    !relativeBuild ||
-    relativeBuild === "." ||
-    relativeBuild.startsWith("..") ||
-    isAbsolute(relativeBuild)
-  ) {
-    log("⚠ CMake Tools 构建目录不在工程内，无法同步 · " + actualBuild)
-    return
-  }
-  if (relativeBuild === o.directory) return
-  log("同步 CMake Tools 实际构建目录 · " + relativeBuild)
-  o.directory = relativeBuild
+  const inside =
+    !!relativeBuild &&
+    !/^\.\.(\/|$)/.test(relativeBuild) &&
+    !isAbsolute(relativeBuild)
+  if (inside && relativeBuild === o.directory && !customPresets) return
+  // 选项中的相对路径会用于写文件，外部目录仅用于读取和语言服务。
+  if (inside) o.directory = relativeBuild
   const file = ".vscode/settings.json"
   const before = await read(join(root, file))
   if (before === null) return
-  const data = json(before)
-  const args = (data["clangd.arguments"] ?? []).filter(
-    (a: string) =>
-      !/^--(compile-commands-dir|clang-tidy|background-index)(=|$)/.test(a),
+  const updates: Record<string, unknown> = analysisSettings(
+    root,
+    actualBuild,
+    o,
+    json(before),
   )
-  const updates: Record<string, unknown> = {
-    "C_Cpp.default.compileCommands":
-      "${workspaceFolder}/" +
-      relativeBuild +
-      "/compile_commands.json",
-    "clangd.arguments": [
-      ...args,
-      "--background-index",
-      ...(o.tidy ? ["--clang-tidy"] : []),
-      "--compile-commands-dir=" + join(root, relativeBuild),
-    ],
-  }
-  if (!o.preset)
+  if (inside && !o.preset && !customPresets)
     updates["cmake.buildDirectory"] = "${workspaceFolder}/" + relativeBuild
   const after = patch(before, updates)
-  if (after !== before)
+  if (after !== before) {
+    log("同步 CMake Tools 实际构建目录 · " + (inside ? relativeBuild : actualBuild))
     await commit(root, [{ file, before, after }], snapshot, changes)
+  }
 }
 
 /** 仅写入格式化后的 CMakeLists.txt 和可选备份，不触发全量配置应用。 */
@@ -149,6 +141,7 @@ export async function applyConfig(
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
   await commit(root, changes, snapshot)
+  if (changes.length) await hooks.onCommitted?.()
   log("已写入 " + changes.length + " 个文件")
   if (previous["clangd.enable"] !== o.clangd)
     log("语言服务设置已更新，建议重新加载窗口")
@@ -174,13 +167,26 @@ export async function applyConfig(
         ).slice(-1200),
       )
     }
-    if (actualBuild)
-      await syncBuildDirectory(root, o, snapshot, log, changes, actualBuild)
+    if (actualBuild) {
+      const firstWrite = !changes.length
+      await syncBuildDirectory(
+        root,
+        o,
+        snapshot,
+        log,
+        changes,
+        actualBuild,
+        !o.preset && p.hasPresets,
+      )
+      if (firstWrite && changes.length) await hooks.onCommitted?.()
+    }
+    const buildDir = resolve(root, actualBuild || o.directory)
+    p.actualBuild = buildDir
     if (o.ports.length) {
-      const cache = await read(join(root, o.directory, "CMakeCache.txt"))
+      const cache = await read(join(buildDir, "CMakeCache.txt"))
       const location =
         cache?.match(/^VCPKG_INSTALLED_DIR:PATH=(.+)$/m)?.[1] ??
-        join(root, o.directory, "vcpkg_installed")
+        join(buildDir, "vcpkg_installed")
       const status = await read(join(location, "vcpkg/status"))
       const installed = new Set(
         status
@@ -195,8 +201,8 @@ export async function applyConfig(
         )
       log("✓ 已验证 vcpkg 依赖 · " + o.ports.join(", "))
     }
-    p.targets = await targets(root, o.directory)
-    db = join(root, o.directory, "compile_commands.json")
+    p.targets = await targets(root, buildDir)
+    db = join(buildDir, "compile_commands.json")
     if (!(await exists(db)))
       throw Error("未生成 compile_commands.json，请确认 CMake Tools 已成功配置")
     if (o.target && !p.targets.some((t) => t.name === o.target))
@@ -255,7 +261,7 @@ export async function verify(
   hooks: EngineHooks = {},
 ) {
   const root = p.root,
-    dbdir = o.mode === "CMake" ? join(root, o.directory) : root
+    dbdir = o.mode === "CMake" ? (p.actualBuild ?? join(root, o.directory)) : root
   const settings = json(await read(join(root, ".vscode/settings.json")))
   if (
     settings["clangd.enable"] !== o.clangd ||
@@ -278,11 +284,11 @@ export async function verify(
       await run(
         root,
         "cmake",
-        ["--build", o.directory, "--parallel", "4"],
+        ["--build", dbdir, "--parallel", "4"],
         600000,
         buildEnv(o),
       )
-    const all = await targets(root, o.directory)
+    const all = await targets(root, dbdir)
     for (const t of all)
       if (t.type === "EXECUTABLE" && (!o.target || t.name === o.target))
         bins.push(t.program)
@@ -301,6 +307,7 @@ export async function verify(
   log("✓ 构建成功")
   for (const file of bins) {
     if (!(await exists(join(root, file)))) {
+      if (o.mode !== "CMake") throw Error("未找到调试程序 " + file)
       log("⚠ 未找到调试程序（可能未包含在默认构建中），跳过符号检查 · " + file)
       continue
     }
@@ -337,9 +344,24 @@ export async function verify(
     else log("✓ GDB 已读取符号 · " + file)
   }
   if (o.clangd) {
-    for (const file of [sources.find(isC), sources.find((s) => !isC(s))].filter(
-      Boolean,
-    ) as string[]) {
+    const optional = new Set<string>()
+    const required = new Set<string>()
+    if (o.mode === "CMake") {
+      for (const target of p.cmake?.targets ?? []) {
+        const set = target.flags?.includes("EXCLUDE_FROM_ALL")
+          ? optional
+          : required
+        for (const source of target.sources)
+          set.add(rel(root, resolve(root, source.value)))
+      }
+    }
+    const candidates = sources.filter(
+      (s) => !optional.has(s) || required.has(s),
+    )
+    for (const file of [
+      candidates.find(isC),
+      candidates.find((s) => !isC(s)),
+    ].filter(Boolean) as string[]) {
       const result = await run(root, "clangd", [
         "--check=" + join(root, file),
         "--compile-commands-dir=" + dbdir,

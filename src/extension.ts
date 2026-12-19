@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises"
 import { join, basename, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, exists, restore, read } from "./io"
-import { discover, ignored } from "./inspect"
+import { discover, ignored, targets } from "./inspect"
 import {
   assertCmakeUnchanged,
   planFor,
@@ -19,8 +19,8 @@ import {
   buildWithCMakeTools,
   configuredBuildDirectory,
   configureWithCMakeTools,
-  firstConfigurePreset,
 } from "./cmaketools"
+import { firstConfigurePreset } from "./presets"
 import { aptCommand, aptPreview, search } from "./packages"
 import { Project, Options, pack, tools } from "./model"
 const title = "C/C++ Extension Pack++"
@@ -78,6 +78,8 @@ export function activate(ctx: v.ExtensionContext) {
         (await configuredBuildDirectory(root)) ??
         (await firstConfigurePreset(root))?.binaryDir
       if (build) {
+        p.actualBuild = build
+        p.targets = await targets(root, build)
         const rel = pathRelative(root, build).replace(/\\/g, "/")
         if (rel && rel !== "." && !rel.startsWith("..") && !rel.startsWith("/"))
           p.options.directory = rel
@@ -103,18 +105,15 @@ export function activate(ctx: v.ExtensionContext) {
     intent: ApplyIntent = {},
   ) {
     checkEditors(p.root)
+    if (o.mode === "CMake" && !roots().includes(p.root))
+      throw Error("请先将子工程作为独立的工作区文件夹打开，以免 CMake Tools 配置父工程")
     const k = key(p.root)
     const previous = ctx.workspaceState.get<Options>(k)
-    const changes = await applyConfig(
-      p,
-      o,
-      snapshot(p.root),
-      log,
-      intent,
-      hooks,
-    )
-    if (changes.length)
-      await ctx.workspaceState.update(k + ".before", previous ?? null)
+    await applyConfig(p, o, snapshot(p.root), log, intent, {
+      ...hooks,
+      onCommitted: () =>
+        ctx.workspaceState.update(k + ".before", previous ?? null),
+    })
     await ctx.workspaceState.update(k, o)
     if (p.options.clangd !== o.clangd)
       void v.window
@@ -229,6 +228,7 @@ export function activate(ctx: v.ExtensionContext) {
         break
       }
       case "format": {
+        checkEditors(root)
         if (!p.existing || p.managed)
           throw Error("当前没有需要转换的未托管 CMakeLists.txt")
         if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
@@ -292,6 +292,7 @@ export function activate(ctx: v.ExtensionContext) {
           choice === "保留备份并生成" ? await backupName(root) : null
         preview = []
         try {
+          checkEditors(root)
           const k = key(root)
           const previous = ctx.workspaceState.get<Options>(k)
           const changes = await formatCmake(
@@ -358,9 +359,11 @@ export function activate(ctx: v.ExtensionContext) {
         void send("project", project)
         break
       }
-      case "verify":
-        await verify(p, p.options, log, hooks)
+      case "verify": {
+        const latest = p.options.mode === "CMake" ? await scan(root) : p
+        await verify(latest, latest.options, log, hooks)
         break
+      }
       case "undo": {
         preview = []
         if (
@@ -459,13 +462,14 @@ export function activate(ctx: v.ExtensionContext) {
       if (
         project &&
         !project.existing &&
-        project.options.mode === "CMake"
+        (m.options ?? project.options).mode === "CMake" &&
+        m.root === project.root
       ) {
         try {
-          void send(
-            "model",
-            previewCmakeModel(project, m.options ?? project.options),
-          )
+          void send("model", {
+            root: project.root,
+            model: previewCmakeModel(project, m.options ?? project.options),
+          })
         } catch (e) {
           void send(
             "error",

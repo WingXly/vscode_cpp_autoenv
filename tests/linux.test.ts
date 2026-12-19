@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { discover } from "../src/inspect"
 import { planFor } from "../src/generate"
 import { restore, read, json, exists, run } from "../src/io"
-import { applyConfig, formatCmake, verify } from "../src/engine"
+import { applyConfig, formatCmake, preflight, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
 import { Options, pack } from "../src/model"
 import { addPkgConfigDependency } from "../src/deps"
@@ -196,8 +196,8 @@ test("未构建的 EXCLUDE_FROM_ALL 目标不导致验证失败", { skip: !linux
     "CMakeLists.txt": [
       "cmake_minimum_required(VERSION 3.20)",
       "project(demo LANGUAGES CXX)",
-      "add_executable(app main.cpp)",
       "add_executable(optional EXCLUDE_FROM_ALL broken.cpp)",
+      "add_executable(app main.cpp)",
       "",
     ].join("\n"),
     "main.cpp": starter,
@@ -207,6 +207,62 @@ test("未构建的 EXCLUDE_FROM_ALL 目标不导致验证失败", { skip: !linux
   assert.ok(p.targets.some((t) => t.name === "optional"))
   assert.equal(await exists(join(root, "build/optional")), false)
 })
+test(
+  "自定义预设使用源码树外的实际数据库并能回滚设置",
+  { skip: !linux },
+  async () => {
+    const root = await fixture({
+      "CMakeLists.txt":
+        "cmake_minimum_required(VERSION 3.20)\nproject(app CXX)\nadd_executable(app main.cpp)\n",
+      "main.cpp": starter,
+      "CMakePresets.json": JSON.stringify({
+        version: 3,
+        configurePresets: [{ name: "dev", generator: "Unix Makefiles" }],
+      }),
+    })
+    const out = await fixture({ ".cmake/api/v1/query/codemodel-v2": "" })
+    const p = await discover(root)
+    const o = { ...p.options, generator: "Ninja" }
+    assert.equal(o.preset, false)
+    const hooks = {
+      configure: async () => {
+        await run(root, "cmake", [
+          "--preset",
+          "dev",
+          "-B",
+          out,
+          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        ])
+        return out
+      },
+      build: async () => {
+        await run(root, "cmake", ["--build", out])
+      },
+    }
+    await applyConfig(p, o, snapshot(root), log, {}, hooks)
+    assert.ok(p.targets.some((t) => t.name === "app"))
+    const settings = join(root, ".vscode/settings.json")
+    const data = json(await read(settings))
+    assert.equal(
+      data["C_Cpp.default.compileCommands"],
+      join(out, "compile_commands.json"),
+    )
+    assert.ok(
+      data["clangd.arguments"].includes("--compile-commands-dir=" + out),
+    )
+    assert.equal(data["cmake.generator"], undefined)
+    assert.equal(data["cmake.buildDirectory"], undefined)
+    await preflight(p, o)
+    assert.ok(
+      !(await planFor(p, o)).changes.some(
+        (c) => c.file === ".vscode/settings.json",
+      ),
+    )
+    await verify(p, o, log, hooks)
+    await restore(root, snapshot(root))
+    assert.equal(await read(settings), null)
+  },
+)
 test("手工修改受管文件引入不可无损表达的语义时降级为未托管", { skip: !linux }, async () => {
   const root = await fixture({
     "CMakeLists.txt": [

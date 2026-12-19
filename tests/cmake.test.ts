@@ -592,13 +592,13 @@ test("renderCmake 规范格式、转义、-D 归一化与幂等（复杂模型�
     "pkg_check_modules(CPPPLUS_0 REQUIRED IMPORTED_TARGET zlib openssl)",
     "",
     "add_executable(app)",
+    "target_sources(app PUBLIC",
+    "    src/public.cpp",
+    ")",
+    "",
     "target_sources(app PRIVATE",
     "    src/main.cpp",
     "    src/util.cpp",
-    ")",
-    "",
-    "target_sources(app PUBLIC",
-    "    src/public.cpp",
     ")",
     "",
     "target_include_directories(app PRIVATE",
@@ -681,8 +681,8 @@ test("renderCmake 规范格式、转义、-D 归一化与幂等（复杂模型�
   ])
   assert.deepEqual(backApp.defines, sv("PRIVATE", "APP=1", "RAW"))
   assert.deepEqual(backApp.sources, [
-    ...sv("PRIVATE", "src/main.cpp", "src/util.cpp"),
     ...sv("PUBLIC", "src/public.cpp"),
+    ...sv("PRIVATE", "src/main.cpp", "src/util.cpp"),
   ])
   assert.deepEqual(backApp.links, [...sv("PRIVATE", "fmt::fmt"), ...sv("PUBLIC", "zlib")])
 
@@ -1327,6 +1327,27 @@ test("parseCmakeText 不递归子目录但校验 add_subdirectory 字面量/动�
   assert.match(model.unsupported[3].reason ?? "", /outside the project root/)
 })
 
+test("保留不同作用域交错的头文件查找顺序", () => {
+  const model = parseCmakeText(
+    "project(app CXX)\nadd_library(lib STATIC a.cpp)\ntarget_include_directories(lib PUBLIC first PRIVATE second PUBLIC third)\n",
+  )
+  const rendered = renderCmake(model)
+  assert.deepEqual(cmakeSemanticIssues(model), [])
+  assert.deepEqual(
+    parseCmakeText(rendered).targets[0].includes.map((x) => x.value),
+    ["first", "second", "third"],
+  )
+  assert.equal(renderCmake(parseCmakeText(rendered)), rendered)
+})
+test("project 简写和无作用域的传递链接可往返", () => {
+  const model = parseCmakeText(
+    "project(demo CXX)\nadd_library(lib STATIC a.cpp)\ntarget_link_libraries(lib a b a)\n",
+  )
+  assert.deepEqual(model.languages, ["CXX"])
+  assert.deepEqual(model.targets[0].links, sv("PUBLIC", "a", "b", "a"))
+  assert.match(renderCmake(model), /project\(demo LANGUAGES CXX\)/)
+  assert.deepEqual(cmakeSemanticIssues(model), [])
+})
 test("保留 project 元数据、EXCLUDE_FROM_ALL 与链接顺序和重复项", () => {
   const text = [
     "cmake_minimum_required(VERSION 3.22)",

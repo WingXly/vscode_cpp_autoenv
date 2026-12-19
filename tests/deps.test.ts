@@ -95,6 +95,16 @@ test("自定义映射移除时使用实际映射，不留下悬空链接或误�
   assert.ok(untouched.packages.some((x) => x.name === "MyPkg"))
 })
 
+test("移除依赖前检查仍在使用的同包目标", () => {
+  const doc = addVcpkgDependency(model(), "fmt fmt::fmt", "")
+  doc.targets[0].links.push({ scope: "PRIVATE", value: "fmt::fmt-header-only" })
+  assert.throws(
+    () => removeVcpkgDependency(doc, "fmt fmt::fmt"),
+    /fmt::fmt-header-only/,
+  )
+  assert.ok(doc.targets[0].links.some((x) => x.value === "fmt::fmt"))
+})
+
 test("pkg-config 依赖按模块增删并生成独立前缀", () => {
   let doc = addPkgConfigDependency(model(), "zlib", "")
   assert.deepEqual(doc.pkgConfig, [

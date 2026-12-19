@@ -141,17 +141,31 @@ export async function search(
   }
   return result.slice(0, 100)
 }
-export async function manifest(plan: Plan, o: Options) {
+export async function manifest(
+  plan: Plan,
+  o: Options,
+  scanned?: string | null,
+) {
   if (!o.useVcpkg && !o.ports.length) return
   if (o.mode !== "CMake") throw Error("vcpkg 自动集成需要 CMake")
   await plan.put("vcpkg.json", (s) => {
+    if (scanned !== undefined && s !== scanned)
+      throw Error("vcpkg.json 在扫描后已被修改，请重新检测")
     const old = json(s).dependencies ?? []
-    const deps = o.ports.map(
-      (name) =>
-        old.find((x: any) => (x.name ?? x) === checkPort(name)) ??
-        checkPort(name),
+    const names = new Set(o.ports.map(checkPort))
+    const deps = old.filter((d: any) => names.has(d.name ?? d))
+    for (const d of deps) names.delete(d.name ?? d)
+    deps.push(...names)
+    // vcpkg permits $-prefixed comment fields in the manifest root.
+    const links = Object.fromEntries(
+      o.ports
+        .filter((name) => typeof o.links[name] === "string")
+        .map((name) => [name, o.links[name]]),
     )
-    return patch(s, { dependencies: deps })
+    return patch(s, {
+      dependencies: deps,
+      "$cpp-plus-links": Object.keys(links).length ? links : undefined,
+    })
   })
 }
 export function libraries(o: Options, target: string) {

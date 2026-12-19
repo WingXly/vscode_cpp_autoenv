@@ -73,12 +73,24 @@ export function removeVcpkgDependency(
     target.links.some((x) => parsed.libs.includes(x.value)),
   )
   removeLinks(next, parsed.libs)
-  const stillUsed = next.targets.some((target) =>
-    target.links.some((x) => parsed.libs.includes(x.value)),
+  const namespaces = new Set(
+    [parsed.pkg, ...parsed.libs].map((lib) => lib.split("::")[0] + "::"),
   )
+  const remaining = next.targets
+    .flatMap((t) => t.links)
+    .find((link) =>
+      [...namespaces].some((prefix) => link.value.startsWith(prefix)),
+    )
+  if (remaining)
+    throw Error(
+      "仍在使用 " +
+        remaining.value +
+        "，请先调整链接目标后再移除 " +
+        parsed.pkg,
+    )
   // 只有在确实匹配并移除了该映射的链接时才删除 find_package；
   // 映射被改写或链接名不同的时候宁可留下包声明，也不能留下悬空链接。
-  if (hadLinks && !stillUsed)
+  if (hadLinks)
     next.packages = next.packages.filter((x) => x.name !== parsed.pkg)
   return next
 }

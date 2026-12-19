@@ -91,6 +91,10 @@ export type Project = {
   cmake?: CmakeModel
   /** CMakeLists.txt content captured at scan time; undefined in synthetic tests. */
   cmakeSource?: string | null
+  cmakeChildren?: Record<string, string | null>
+  hasPresets?: boolean
+  actualBuild?: string
+  manifestSource?: string | null
   managed?: boolean
 }
 export type Package = {

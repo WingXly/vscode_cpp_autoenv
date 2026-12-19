@@ -135,11 +135,13 @@ const targetTypes: Record<string, string> = {
 }
 function ScopedList({
   items,
+  allowDuplicates = false,
   editable,
   placeholder,
   onChange,
 }: {
   items: CmakeScopedValue[]
+  allowDuplicates?: boolean
   editable: boolean
   placeholder: string
   onChange: (items: CmakeScopedValue[]) => void
@@ -152,9 +154,11 @@ function ScopedList({
       .filter(Boolean)
     if (!values.length) return
     const known = new Set(items.map((x) => x.value))
-    const added = [...new Set(values)]
-      .filter((x) => !known.has(x))
-      .map((value) => ({ scope: "PRIVATE" as const, value }))
+    const added = (
+      allowDuplicates
+        ? values
+        : [...new Set(values)].filter((x) => !known.has(x))
+    ).map((value) => ({ scope: "PRIVATE" as const, value }))
     if (added.length) onChange([...items, ...added])
     setText("")
   }
@@ -332,6 +336,7 @@ function CmakeStructure({
             <span className="prop-name">链接目标</span>
             <ScopedList
               items={target.links}
+              allowDuplicates
               editable={editable}
               placeholder="fmt::fmt，可逗号分隔"
               onChange={(links) => editTarget(index, { links })}
@@ -440,7 +445,7 @@ function App() {
   useEffect(() => {
     if (!p || p.existing || o.mode !== "CMake") return
     const timer = setTimeout(
-      () => host.postMessage({ type: "model", options: o }),
+      () => host.postMessage({ type: "model", root: p.root, options: o }),
       120,
     )
     return () => clearTimeout(timer)
@@ -450,7 +455,18 @@ function App() {
       document.querySelector(".preview")?.scrollIntoView({ block: "center" })
   }, [files])
   const update = (part: Partial<Options>) => {
-    opts({ ...o, ...part })
+    const next = { ...o, ...part }
+    if (!p?.existing && o.linkTarget) {
+      if (
+        part.name !== undefined &&
+        o.linkTarget === o.name &&
+        doc?.targets.length === 1
+      )
+        next.linkTarget = part.name
+      if (part.type !== undefined && (p?.entries.length ?? 0) > 1)
+        next.linkTarget = ""
+    }
+    opts(next)
     show(null)
     note("")
   }
@@ -461,7 +477,9 @@ function App() {
     fail("")
   }
   useEffect(() => {
+    let current: Project | undefined
     function receive({ data: { type, data } }: MessageEvent) {
+      if (type === "project") current = data
       if (type === "inventory") inventory(data)
       if (type === "extensions") go(3)
       if (type === "project") {
@@ -470,10 +488,21 @@ function App() {
         setDoc(data.cmake ?? null)
         show(null)
       }
-      if (type === "model") setDoc(data ?? null)
+      if (type === "model" && data.root === current?.root) setDoc(data.model)
       if (type === "failed") {
+        // Keep unsaved edits on preflight failure. After a write or conflict
+        // reload the manifest and the CMake model together.
+        if (
+          current?.root !== data.root ||
+          current?.cmakeSource !== data.cmakeSource ||
+          current?.manifestSource !== data.manifestSource ||
+          current?.managed !== data.managed
+        ) {
+          opts(data.options)
+          setDoc(data.cmake ?? null)
+        }
+        current = data
         set(data)
-        setDoc(data.cmake ?? null)
         show(null)
       }
       if (type === "busy") wait(data)

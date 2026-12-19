@@ -1,7 +1,6 @@
 import * as v from "vscode"
-import * as fs from "node:fs/promises"
-import { isAbsolute, join, resolve } from "node:path"
-import { parse } from "jsonc-parser"
+import { resolve } from "node:path"
+import { selectPreset, firstConfigurePreset } from "./presets"
 import type { Options } from "./model"
 
 type Log = (line: string) => void
@@ -18,10 +17,10 @@ async function projectApi(
 ): Promise<{
   project: CMakeProjectApi
   folder: v.WorkspaceFolder
-  active: boolean
+  isActive: () => boolean
 }> {
   const folder = v.workspace.getWorkspaceFolder(v.Uri.file(root))
-  if (!folder)
+  if (!folder || resolve(folder.uri.fsPath) !== resolve(root))
     throw Error("CMake Tools 只能配置当前工作区内的工程，请将子项目加入工作区")
   const extension = v.extensions.getExtension("ms-vscode.cmake-tools")
   if (!extension) throw Error("未安装 CMake Tools，无法配置或构建 CMake 工程")
@@ -55,14 +54,12 @@ async function projectApi(
     try {
       const project = await api.getProject(v.Uri.file(root))
       if (project) {
-        const activeFolderPath =
-          api.getActiveFolderPath?.() ??
-          (v.workspace.workspaceFolders?.length === 1
-            ? folder.uri.fsPath
-            : undefined)
-        const active =
-          !!activeFolderPath && resolve(activeFolderPath) === resolve(root)
-        return { project, folder, active }
+        const isActive = () => {
+          const path = api.getActiveFolderPath?.() ??
+            (v.workspace.workspaceFolders?.length === 1 ? folder.uri.fsPath : undefined)
+          return !!path && resolve(path) === resolve(root)
+        }
+        return { project, folder, isActive }
       }
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 500))
@@ -70,135 +67,21 @@ async function projectApi(
   throw Error("CMake Tools 尚未加载此工程，请确认工作区已打开且 CMake Tools 已启用")
 }
 
-async function selectPreset(
-  presetName: string,
-  root: string,
-  folder: v.WorkspaceFolder,
-  project: CMakeProjectApi,
-  log: Log,
-  isActive: boolean,
-) {
-  if (!isActive) {
-    if (project.configurePreset?.name === presetName) {
-      log(
-        "工程已使用 CMake 预设 " +
-          presetName +
-          "（非当前活动工程，跳过切换）",
-      )
-      return
-    }
-    throw Error(
-      "无法安全切换 CMake 预设：请先在 CMake Tools 中将 " +
-        root +
-        " 设为活动工程后再试",
-    )
-  }
-  let lastError = ""
-  let activePreset = ""
-  // 刚写入的 CMakePresets.json 需要等 CMake Tools 的文件监听器重新加载；
-  // 在它识别到 cpp-plus 之前，设置预设的命令可能被静默忽略。
-  for (let attempt = 0; attempt < 40; attempt++) {
-    // CMake Tools 1.25.10 的 setConfigurePreset(presetName, folder) 传入 folder
-    // 时内部仍操作“当前活动工程”。这里已确认目标工程就是活动工程，因此安全；
-    // 绝不使用省略 folder 的形式，那会遍历并修改所有工程。
-    try {
-      await v.commands.executeCommand(
-        "cmake.setConfigurePreset",
-        presetName,
-        folder,
-      )
-    } catch (e) {
-      lastError = e instanceof Error ? e.message : String(e)
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500))
-    try {
-      activePreset =
-        (await v.commands.executeCommand<string>(
-          "cmake.activeConfigurePresetName",
-        )) ?? ""
-    } catch {
-      activePreset = ""
-    }
-    if (
-      activePreset === presetName ||
-      project.configurePreset?.name === presetName
-    ) {
-      log("已选择 CMake 预设 " + presetName)
-      return
-    }
-  }
-  throw Error(
-    "无法让 CMake Tools 使用预设 " +
-      presetName +
-      "（当前：" +
-      (activePreset || project.configurePreset?.name || "未选择") +
-      "）" +
-      (lastError ? "：" + lastError : ""),
-  )
-}
-
-/** 读取已有 CMakePresets.json / CMakeUserPresets.json 中第一个可用的配置预设。 */
-export async function firstConfigurePreset(root: string): Promise<
-  { name: string; binaryDir?: string } | undefined
-> {
-  for (const file of ["CMakePresets.json", "CMakeUserPresets.json"]) {
-    try {
-      const raw = await fs.readFile(join(root, file), "utf8")
-      const data = parse(raw, [], {
-        allowTrailingComma: true,
-        disallowComments: false,
-      }) as {
-        configurePresets?: {
-          name?: unknown
-          hidden?: unknown
-          binaryDir?: unknown
-        }[]
-      }
-      const preset = (data?.configurePresets ?? []).find(
-        (x) => typeof x?.name === "string" && x.hidden !== true,
-      )
-      if (!preset || typeof preset.name !== "string") continue
-      let binaryDir: string | undefined
-      if (typeof preset.binaryDir === "string") {
-        const expanded = preset.binaryDir.replace(/\$\{sourceDir\}/g, root)
-        binaryDir = isAbsolute(expanded)
-          ? resolve(expanded)
-          : resolve(root, expanded)
-      }
-      return { name: preset.name, binaryDir }
-    } catch {}
-  }
-  return undefined
-}
-
 export async function configureWithCMakeTools(
   root: string,
   o: Options,
   log: Log,
 ): Promise<string | undefined> {
-  const { project, folder, active } = await projectApi(root)
-  if (o.preset) {
-    if (active) {
-      // 显式切到 preset 模式，让刚写入的 cpp-plus 被 CMake Tools 重新加载；
-      // 仅依赖文件的出现时机时，已有工程可能仍停留在 kit 模式等待选 kit。
-      const config = v.workspace.getConfiguration("cmake", folder.uri)
-      if (config.get("useCMakePresets") !== "always")
-        await config
-          .update(
-            "useCMakePresets",
-            "always",
-            v.ConfigurationTarget.Workspace,
-          )
-          .then(undefined, () => {})
-    }
-    await selectPreset("cpp-plus", root, folder, project, log, active)
-  } else {
-    if (!project.configurePreset) {
-      const existing = await firstConfigurePreset(root)
-      if (existing)
-        await selectPreset(existing.name, root, folder, project, log, active)
-    }
-  }
+  const { project, folder, isActive } = await projectApi(root)
+  const name = o.preset
+    ? "cpp-plus"
+    : !project.configurePreset
+      ? (await firstConfigurePreset(root))?.name
+      : undefined
+  if (name)
+    await selectPreset(name, root, project, log, isActive, () =>
+      v.commands.executeCommand("cmake.setConfigurePreset", name, folder),
+    )
   log(
     o.preset
       ? "正在通过 CMake Tools 配置并生成编译数据库…"
@@ -231,6 +114,8 @@ export async function configuredBuildDirectory(
   root: string,
 ): Promise<string | undefined> {
   try {
+    const folder = v.workspace.getWorkspaceFolder(v.Uri.file(root))
+    if (!folder || resolve(folder.uri.fsPath) !== resolve(root)) return undefined
     const extension = v.extensions.getExtension("ms-vscode.cmake-tools")
     if (!extension) return undefined
     await extension.activate()

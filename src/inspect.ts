@@ -1,8 +1,15 @@
 import * as fs from "node:fs/promises"
-import { join, basename, dirname } from "node:path"
+import {
+  join,
+  basename,
+  dirname,
+  isAbsolute,
+  relative as fromRoot,
+  resolve,
+} from "node:path"
 import { homedir } from "node:os"
 import { run, read, exists, json, relative } from "./io"
-import { cmakeSemanticIssues, parseCmakeProject } from "./cmake"
+import { cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
   tools,
@@ -40,7 +47,8 @@ export const compilers = (o: Options) =>
       : ["gcc", "g++"]
 export const std = (o: Options, c: boolean) => (c ? "c" + o.c : "c++" + o.cpp)
 export async function targets(root: string, dir: string) {
-  const folder = join(root, relative(dir), ".cmake/api/v1/reply")
+  const build = isAbsolute(dir) ? dir : join(root, relative(dir))
+  const folder = join(build, ".cmake/api/v1/reply")
   const names = await fs.readdir(folder).catch(() => [] as string[])
   const idx = names
     .filter((n) => n.startsWith("index-"))
@@ -61,7 +69,7 @@ export async function targets(root: string, dir: string) {
     if (!data.artifacts?.length) continue
     result.push({
       name: t.name,
-      program: join(dir, data.artifacts[0].path),
+      program: fromRoot(root, resolve(build, data.artifacts[0].path)),
       type: data.type,
     })
   }
@@ -93,8 +101,10 @@ export async function discover(
     }
   }
   await walk("")
-  const cmake = await read(join(root, "CMakeLists.txt"))
-  const parsed = cmake !== null ? await parseCmakeProject(root) : null
+  const parsed = (await exists(join(root, "CMakeLists.txt")))
+    ? await parseCmakeProject(root)
+    : null
+  const cmake = parsed?.text ?? null
   const make = (
     await Promise.all(
       ["Makefile", "makefile", "GNUmakefile"].map((x) => exists(join(root, x))),
@@ -103,6 +113,14 @@ export async function discover(
   const existing = cmake !== null
   if (parsed) {
     const issues = cmakeSemanticIssues(parsed.model)
+    if (
+      parsed.managed &&
+      parsed.text
+        .replace(/^\uFEFF/, "")
+        .replace(/\r\n?/g, "\n")
+        .trimEnd() !== renderCmake(parsed.model).trimEnd()
+    )
+      issues.push("受管文件与规范输出不一致，手工内容可能丢失，请先核对差异")
     for (const reason of issues)
       parsed.model.unsupported.push({
         file: "CMakeLists.txt",
@@ -147,9 +165,18 @@ export async function discover(
   }
   const manifest = await read(join(root, "vcpkg.json"))
   if (manifest !== null) {
-    o.ports = (json(manifest).dependencies ?? []).map((d: any) =>
-      typeof d === "string" ? d : d.name,
-    )
+    const data = json(manifest)
+    o.ports = [
+      ...new Set<string>(
+        (data.dependencies ?? []).map((d: any) =>
+          typeof d === "string" ? d : d.name,
+        ),
+      ),
+    ]
+    const stored = data["$cpp-plus-links"]
+    o.links = { ...o.links }
+    for (const name of o.ports)
+      if (typeof stored?.[name] === "string") o.links[name] = stored[name]
     o.useVcpkg = true
   }
   if (parsed)
@@ -218,6 +245,9 @@ export async function discover(
     standards,
     cmake: parsed?.model,
     cmakeSource: cmake,
+    cmakeChildren: parsed?.children,
+    manifestSource: manifest,
+    hasPresets,
     // 标记只表示“曾经是受管文件”。若它被手工改出了插件无法表达的
     // 命令或表达式，就不应再从面板重写，而是按未托管处理并提示重新生成。
     managed: (parsed?.managed ?? false) && !!parsed && cmakeEditable(parsed.model),
