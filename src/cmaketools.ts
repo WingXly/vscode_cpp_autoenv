@@ -15,7 +15,11 @@ type CMakeProjectApi = {
 
 async function projectApi(
   root: string,
-): Promise<{ project: CMakeProjectApi; folder: v.WorkspaceFolder }> {
+): Promise<{
+  project: CMakeProjectApi
+  folder: v.WorkspaceFolder
+  active: boolean
+}> {
   const folder = v.workspace.getWorkspaceFolder(v.Uri.file(root))
   if (!folder)
     throw Error("CMake Tools 只能配置当前工作区内的工程，请将子项目加入工作区")
@@ -23,10 +27,18 @@ async function projectApi(
   if (!extension) throw Error("未安装 CMake Tools，无法配置或构建 CMake 工程")
   await extension.activate()
   const exports = extension.exports as {
-    getApi?: (version: number) => { getProject?: (uri: v.Uri) => Promise<CMakeProjectApi | undefined> }
+    getApi?: (version: number) => {
+      getProject?: (uri: v.Uri) => Promise<CMakeProjectApi | undefined>
+      getActiveFolderPath?: () => string
+    }
   }
   if (!exports?.getApi) throw Error("当前 CMake Tools 版本不提供扩展 API")
-  let api: { getProject?: (uri: v.Uri) => Promise<CMakeProjectApi | undefined> } | undefined
+  let api:
+    | {
+        getProject?: (uri: v.Uri) => Promise<CMakeProjectApi | undefined>
+        getActiveFolderPath?: () => string
+      }
+    | undefined
   for (const version of [5, 4, 3, 2, 1]) {
     try {
       const candidate = exports.getApi(version)
@@ -42,7 +54,16 @@ async function projectApi(
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
       const project = await api.getProject(v.Uri.file(root))
-      if (project) return { project, folder }
+      if (project) {
+        const activeFolderPath =
+          api.getActiveFolderPath?.() ??
+          (v.workspace.workspaceFolders?.length === 1
+            ? folder.uri.fsPath
+            : undefined)
+        const active =
+          !!activeFolderPath && resolve(activeFolderPath) === resolve(root)
+        return { project, folder, active }
+      }
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 500))
   }
@@ -51,38 +72,57 @@ async function projectApi(
 
 async function selectPreset(
   presetName: string,
+  root: string,
   folder: v.WorkspaceFolder,
   project: CMakeProjectApi,
   log: Log,
+  isActive: boolean,
 ) {
+  if (!isActive) {
+    if (project.configurePreset?.name === presetName) {
+      log(
+        "工程已使用 CMake 预设 " +
+          presetName +
+          "（非当前活动工程，跳过切换）",
+      )
+      return
+    }
+    throw Error(
+      "无法安全切换 CMake 预设：请先在 CMake Tools 中将 " +
+        root +
+        " 设为活动工程后再试",
+    )
+  }
   let lastError = ""
-  let active = ""
+  let activePreset = ""
   // 刚写入的 CMakePresets.json 需要等 CMake Tools 的文件监听器重新加载；
   // 在它识别到 cpp-plus 之前，设置预设的命令可能被静默忽略。
   for (let attempt = 0; attempt < 40; attempt++) {
+    // CMake Tools 1.25.10 的 setConfigurePreset(presetName, folder) 传入 folder
+    // 时内部仍操作“当前活动工程”。这里已确认目标工程就是活动工程，因此安全；
+    // 绝不使用省略 folder 的形式，那会遍历并修改所有工程。
     try {
       await v.commands.executeCommand(
         "cmake.setConfigurePreset",
         presetName,
         folder,
       )
-      // 文件监听尚未刷新时，带 folder 的命令可能因 useCMakePresets 仍为 false
-      // 而直接返回。稍后再用不带 folder 的形式（对所有工程）尝试一次。
-      if (attempt >= 4 && attempt % 5 === 4)
-        await v.commands.executeCommand("cmake.setConfigurePreset", presetName)
     } catch (e) {
       lastError = e instanceof Error ? e.message : String(e)
     }
     await new Promise((resolve) => setTimeout(resolve, 500))
     try {
-      active =
+      activePreset =
         (await v.commands.executeCommand<string>(
           "cmake.activeConfigurePresetName",
         )) ?? ""
     } catch {
-      active = ""
+      activePreset = ""
     }
-    if (active === presetName || project.configurePreset?.name === presetName) {
+    if (
+      activePreset === presetName ||
+      project.configurePreset?.name === presetName
+    ) {
       log("已选择 CMake 预设 " + presetName)
       return
     }
@@ -91,7 +131,7 @@ async function selectPreset(
     "无法让 CMake Tools 使用预设 " +
       presetName +
       "（当前：" +
-      (active || project.configurePreset?.name || "未选择") +
+      (activePreset || project.configurePreset?.name || "未选择") +
       "）" +
       (lastError ? "：" + lastError : ""),
   )
@@ -135,33 +175,28 @@ export async function configureWithCMakeTools(
   root: string,
   o: Options,
   log: Log,
-): Promise<void> {
-  const { project, folder } = await projectApi(root)
+): Promise<string | undefined> {
+  const { project, folder, active } = await projectApi(root)
   if (o.preset) {
-    // 显式切到 preset 模式，让刚写入的 cpp-plus 被 CMake Tools 重新加载；
-    // 仅依赖文件的出现时机时，已有工程可能仍停留在 kit 模式等待选 kit。
-    const config = v.workspace.getConfiguration("cmake", folder.uri)
-    if (config.get("useCMakePresets") !== "always")
-      await config
-        .update(
-          "useCMakePresets",
-          "always",
-          v.ConfigurationTarget.Workspace,
-        )
-        .then(undefined, () => {})
-    await selectPreset("cpp-plus", folder, project, log)
+    if (active) {
+      // 显式切到 preset 模式，让刚写入的 cpp-plus 被 CMake Tools 重新加载；
+      // 仅依赖文件的出现时机时，已有工程可能仍停留在 kit 模式等待选 kit。
+      const config = v.workspace.getConfiguration("cmake", folder.uri)
+      if (config.get("useCMakePresets") !== "always")
+        await config
+          .update(
+            "useCMakePresets",
+            "always",
+            v.ConfigurationTarget.Workspace,
+          )
+          .then(undefined, () => {})
+    }
+    await selectPreset("cpp-plus", root, folder, project, log, active)
   } else {
-    let active = ""
-    try {
-      active =
-        (await v.commands.executeCommand<string>(
-          "cmake.activeConfigurePresetName",
-        )) ?? ""
-    } catch {}
-    if (!active && !project.configurePreset) {
+    if (!project.configurePreset) {
       const existing = await firstConfigurePreset(root)
       if (existing)
-        await selectPreset(existing.name, folder, project, log)
+        await selectPreset(existing.name, root, folder, project, log, active)
     }
   }
   log(
@@ -188,6 +223,7 @@ export async function configureWithCMakeTools(
   }
   const build = await project.getBuildDirectory()
   if (build) log("CMake Tools 构建目录 · " + build)
+  return build
 }
 
 /** 读取 CMake Tools 当前激活配置实际使用的构建目录；未就绪时返回 undefined。 */

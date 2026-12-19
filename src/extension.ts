@@ -5,8 +5,13 @@ import { join, basename, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, exists, restore, read } from "./io"
 import { discover, ignored } from "./inspect"
-import { planFor, previewCmakeModel, selectDirectory } from "./generate"
-import { applyConfig, verify } from "./engine"
+import {
+  assertCmakeUnchanged,
+  planFor,
+  previewCmakeModel,
+  selectDirectory,
+} from "./generate"
+import { applyConfig, formatCmake, verify } from "./engine"
 import type { ApplyIntent, EngineHooks } from "./engine"
 import { renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
@@ -227,6 +232,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (!p.existing || p.managed)
           throw Error("当前没有需要转换的未托管 CMakeLists.txt")
         if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
+        await assertCmakeUnchanged(p)
         let generated: string
         try {
           generated = renderCmake(p.cmake)
@@ -286,11 +292,19 @@ export function activate(ctx: v.ExtensionContext) {
           choice === "保留备份并生成" ? await backupName(root) : null
         preview = []
         try {
-          project = await apply(p, o, false, {
-            cmake: p.cmake,
-            format: true,
+          const k = key(root)
+          const previous = ctx.workspaceState.get<Options>(k)
+          const changes = await formatCmake(
+            p,
+            snapshot(root),
+            log,
             backup,
-          })
+          )
+          if (changes.length) {
+            await ctx.workspaceState.update(k + ".before", previous ?? null)
+            await ctx.workspaceState.update(k, p.options)
+          }
+          project = await scan(root)
           log("已生成受管 CMakeLists.txt · " + root)
         } catch (e) {
           project = await scan(root)
@@ -440,6 +454,27 @@ export function activate(ctx: v.ExtensionContext) {
     if (m.type === "reload")
       return v.commands.executeCommand("workbench.action.reloadWindow")
     if (m.type === "scan") installer.refresh()
+    if (m.type === "model") {
+      // 新建工程的“CMake 工程结构”只是需求预览，不落盘。
+      if (
+        project &&
+        !project.existing &&
+        project.options.mode === "CMake"
+      ) {
+        try {
+          void send(
+            "model",
+            previewCmakeModel(project, m.options ?? project.options),
+          )
+        } catch (e) {
+          void send(
+            "error",
+            e instanceof Error ? e.message : String(e),
+          )
+        }
+      }
+      return
+    }
     if (busy) return
     busy = true
     void send("busy", true)

@@ -438,6 +438,14 @@ function App() {
       !!p?.cmake &&
       JSON.stringify(doc) !== JSON.stringify(p.cmake))
   useEffect(() => {
+    if (!p || p.existing || o.mode !== "CMake") return
+    const timer = setTimeout(
+      () => host.postMessage({ type: "model", options: o }),
+      120,
+    )
+    return () => clearTimeout(timer)
+  }, [o, p])
+  useEffect(() => {
     if (files)
       document.querySelector(".preview")?.scrollIntoView({ block: "center" })
   }, [files])
@@ -462,6 +470,7 @@ function App() {
         setDoc(data.cmake ?? null)
         show(null)
       }
+      if (type === "model") setDoc(data ?? null)
       if (type === "failed") {
         set(data)
         setDoc(data.cmake ?? null)
@@ -616,7 +625,9 @@ function App() {
           })
           editDoc(next)
         } else {
-          const mapping = mappings[x.name] ?? (remove ? o.links[x.name] ?? "" : "")
+          const mapping = remove
+            ? (o.links[x.name] ?? mappings[x.name] ?? "")
+            : (mappings[x.name] ?? o.links[x.name] ?? "")
           const links = { ...o.links }
           if (remove) delete links[x.name]
           else links[x.name] = mapping

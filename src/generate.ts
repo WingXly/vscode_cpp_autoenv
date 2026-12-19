@@ -1,6 +1,6 @@
 import { join, basename, extname } from "node:path"
 import { Options, Project, pack } from "./model"
-import { Plan, patch, json, relative, read } from "./io"
+import { Change, Plan, patch, json, relative, read } from "./io"
 import { isC, compilers, std } from "./inspect"
 import { manifest, list } from "./packages"
 import {
@@ -164,6 +164,31 @@ export function buildCmakeModel(
   model.packages = packages
   model.pkgConfig = pkgConfig
   return model
+}
+
+/** 扫描后 CMakeLists.txt 发生变化时拒绝继续，避免用旧模型覆盖手工修改。 */
+export async function assertCmakeUnchanged(p: Project) {
+  if (p.cmakeSource === undefined) return
+  const current = await read(join(p.root, "CMakeLists.txt"))
+  if (current !== p.cmakeSource)
+    throw Error("CMakeLists.txt 在扫描后已被修改，请重新检测后再操作")
+}
+
+/** 格式化接管只生成 CMakeLists.txt（及可选备份），不触发全量配置应用。 */
+export async function formatPlan(p: Project, backup?: string | null) {
+  await assertCmakeUnchanged(p)
+  if (!p.existing || p.managed)
+    throw Error("当前没有需要转换的未托管 CMakeLists.txt")
+  if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
+  const before = await read(join(p.root, "CMakeLists.txt"))
+  if (before === null) throw Error("CMakeLists.txt 不存在")
+  const after = renderCmake(p.cmake)
+  const changes: Change[] = []
+  if (backup)
+    changes.push({ file: backup, before: null, after: before })
+  if (before !== after)
+    changes.push({ file: "CMakeLists.txt", before, after })
+  return changes
 }
 
 /** 供首次打开面板时预览要生成的新工程结构。 */
@@ -491,6 +516,7 @@ export async function planFor(
   o: Options,
   intent: PlanIntent = {},
 ) {
+  if (o.mode === "CMake") await assertCmakeUnchanged(p)
   if (!/^[\w-]+$/.test(o.name) || !(/^\d+$/.test(o.c) && /^\d+$/.test(o.cpp)))
     throw Error("请检查工程名和语言标准")
   relative(o.directory)

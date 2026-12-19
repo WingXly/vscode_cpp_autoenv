@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import {
   CMAKE_MARKER,
+  cmakeSemanticIssues,
   emptyCmakeModel,
   isDynamic,
   isManagedCmake,
@@ -352,7 +353,7 @@ test("嵌套括号、行注释与多行命令不影响后续命令识别", () =>
   assert.match(model.unsupported[1].reason ?? "", /unsupported/)
 })
 
-test("scope 缺失默认 PRIVATE、空值/重复项去重保留首次顺序", () => {
+test("scope 缺失默认 PRIVATE、非链接去重，链接保留重复与顺序", () => {
   const text = [
     "add_executable(app)",
     'target_sources(app a.cpp a.cpp "" ./a.cpp PRIVATE b.cpp PRIVATE b.cpp PUBLIC a.cpp)',
@@ -367,7 +368,7 @@ test("scope 缺失默认 PRIVATE、空值/重复项去重保留首次顺序", ()
   assert.deepEqual(app.sources, [...sv("PRIVATE", "a.cpp", "b.cpp"), ...sv("PUBLIC", "a.cpp")])
   assert.deepEqual(app.compileOptions, sv("PRIVATE", "-O2"))
   assert.deepEqual(app.defines, sv("PRIVATE", "FOO", "FOO=1"))
-  assert.deepEqual(app.links, sv("PRIVATE", "fmt", "bar"))
+  assert.deepEqual(app.links, sv("PRIVATE", "fmt", "fmt", "bar"))
   const rendered = renderCmake(model)
   const back = parseCmakeText(rendered)
   assert.deepEqual(back.targets, model.targets)
@@ -1324,4 +1325,79 @@ test("parseCmakeText 不递归子目录但校验 add_subdirectory 字面量/动�
   assert.match(model.unsupported[1].reason ?? "", /dynamic/)
   assert.match(model.unsupported[2].reason ?? "", /outside the project root/)
   assert.match(model.unsupported[3].reason ?? "", /outside the project root/)
+})
+
+test("保留 project 元数据、EXCLUDE_FROM_ALL 与链接顺序和重复项", () => {
+  const text = [
+    "cmake_minimum_required(VERSION 3.22)",
+    "project(example VERSION 1.2 LANGUAGES CXX)",
+    "add_executable(optional EXCLUDE_FROM_ALL broken.cpp)",
+    "add_executable(app main.cpp)",
+    "target_link_libraries(app PRIVATE A B A)",
+    "target_link_libraries(app PUBLIC C)",
+    "target_link_libraries(app PRIVATE D)",
+    "",
+  ].join("\n")
+  const model = parseCmakeText(text)
+  assert.deepEqual(model.unsupported, [])
+  assert.deepEqual(model.projectArgs, ["VERSION", "1.2"])
+  assert.deepEqual(target(model, "optional").flags, ["EXCLUDE_FROM_ALL"])
+  assert.deepEqual(target(model, "app").links, [
+    ...sv("PRIVATE", "A", "B", "A"),
+    ...sv("PUBLIC", "C"),
+    ...sv("PRIVATE", "D"),
+  ])
+  assert.deepEqual(cmakeSemanticIssues(model), [])
+  const rendered = renderCmake(model)
+  assert.match(rendered, /project\(example VERSION 1\.2 LANGUAGES CXX\)/)
+  assert.match(rendered, /add_executable\(optional EXCLUDE_FROM_ALL\)/)
+  assert.match(
+    rendered,
+    /target_link_libraries\(app PRIVATE\n    A\n    B\n    A\n\)/,
+  )
+  const back = parseCmakeText(rendered)
+  assert.deepEqual(target(back, "app").links, target(model, "app").links)
+  assert.deepEqual(back.projectArgs, ["VERSION", "1.2"])
+  assert.deepEqual(renderCmake(back), rendered)
+})
+
+test("影响构建语义的变量赋值必须显式标记为不可无损保留", () => {
+  const text = [
+    "cmake_minimum_required(VERSION 3.20)",
+    "project(example LANGUAGES CXX)",
+    "set(CMAKE_CXX_STANDARD 23)",
+    "set(BUILD_SHARED_LIBS ON)",
+    "set(UNUSED_FLAG ON)",
+    "add_library(foo foo.cpp)",
+    "",
+  ].join("\n")
+  const model = parseCmakeText(text)
+  const reasons = model.unsupported.map((x) => x.reason ?? "").join("\n")
+  assert.match(reasons, /CMAKE_CXX_STANDARD/)
+  assert.match(reasons, /BUILD_SHARED_LIBS/)
+  assert.match(reasons, /UNUSED_FLAG/)
+  assert.equal(model.unsupported.length, 3)
+})
+
+test("简单变量被模型化参数使用时不算丢失，往返校验通过", () => {
+  const text = [
+    "cmake_minimum_required(VERSION 3.20)",
+    "project(example LANGUAGES CXX)",
+    "set(EXTRA main.cpp)",
+    "add_executable(app ${EXTRA})",
+    "",
+  ].join("\n")
+  const model = parseCmakeText(text)
+  assert.deepEqual(model.unsupported, [])
+  assert.deepEqual(target(model, "app").sources, sv("PRIVATE", "main.cpp"))
+  assert.deepEqual(cmakeSemanticIssues(model), [])
+})
+
+test("往返校验会报告被过滤的动态条目", () => {
+  const model = parseCmakeText(
+    "add_executable(app)\ntarget_sources(app PRIVATE ${SOURCES})\n",
+  )
+  assert.equal(model.unsupported.length, 0)
+  assert.ok(target(model, "app").sources.some((x) => x.dynamic))
+  assert.ok(cmakeSemanticIssues(model).length > 0)
 })

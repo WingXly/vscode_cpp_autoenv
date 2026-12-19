@@ -18,6 +18,8 @@ export type CmakeTargetType =
 export type CmakeTarget = {
   name: string
   type: CmakeTargetType
+  /** add_executable/add_library flags that affect build membership, e.g. EXCLUDE_FROM_ALL. */
+  flags?: string[]
   sources: CmakeScopedValue[]
   includes: CmakeScopedValue[]
   compileFeatures: CmakeScopedValue[]
@@ -39,6 +41,8 @@ export type CmakeUnsupported = {
 export type CmakeModel = {
   format: 1
   project: string
+  /** Extra literal project() arguments such as VERSION / DESCRIPTION. */
+  projectArgs?: string[]
   languages: string[]
   minimum: string
   targets: CmakeTarget[]
@@ -51,6 +55,35 @@ export type CmakeModel = {
 const DEFAULT_MINIMUM = "3.20"
 const DEFAULT_LANGUAGES = ["C", "CXX"]
 const SCOPES: readonly CmakeScope[] = ["PRIVATE", "PUBLIC", "INTERFACE"]
+
+/**
+ * CMake variables whose assignment changes build semantics outside the
+ * target declarations represented by this model. Canonicalization drops
+ * set()/list() commands, so assigning any of these must never be silent.
+ */
+const SPECIAL_SEMANTIC_VARIABLES = new Set([
+  "BUILD_SHARED_LIBS",
+  "CMAKE_BUILD_TYPE",
+  "CMAKE_C_COMPILER",
+  "CMAKE_C_COMPILER_LAUNCHER",
+  "CMAKE_C_EXTENSIONS",
+  "CMAKE_C_FLAGS",
+  "CMAKE_C_STANDARD",
+  "CMAKE_C_STANDARD_REQUIRED",
+  "CMAKE_CXX_COMPILER",
+  "CMAKE_CXX_COMPILER_LAUNCHER",
+  "CMAKE_CXX_EXTENSIONS",
+  "CMAKE_CXX_FLAGS",
+  "CMAKE_CXX_STANDARD",
+  "CMAKE_CXX_STANDARD_REQUIRED",
+  "CMAKE_EXE_LINKER_FLAGS",
+  "CMAKE_EXPORT_COMPILE_COMMANDS",
+  "CMAKE_INSTALL_PREFIX",
+  "CMAKE_POSITION_INDEPENDENT_CODE",
+  "CMAKE_SHARED_LINKER_FLAGS",
+  "CMAKE_SYSROOT",
+  "CMAKE_TOOLCHAIN_FILE",
+])
 
 /**
  * Stand-ins used by parseCmakeText(), which has no real project directory:
@@ -497,6 +530,10 @@ type ParseState = {
   rootPosix: string | null
   /** Whether the root text starts with CMAKE_MARKER. */
   managed: boolean
+  /** Simple set()/list(APPEND) definitions that are dropped by canonicalization. */
+  variableDefs: Map<string, { file: string; line: number; command: string }>
+  /** Variables referenced by any expanded argument. */
+  usedVariables: Set<string>
 }
 
 type FileEnv = {
@@ -555,7 +592,10 @@ function substituteVariables(
 /** Expand one scanned argument into zero or more argument values. */
 function expandArg(arg: ScannedArg, state: ParseState, env: FileEnv): string[] {
   if (arg.kind === "bracket" || arg.kind === "paren") return [arg.value]
-  const text = substituteVariables(arg.value, (name) => resolveVariable(state, env, name))
+  const text = substituteVariables(arg.value, (name) => {
+    state.usedVariables.add(name)
+    return resolveVariable(state, env, name)
+  })
   if (arg.kind === "quoted") return [text]
   return text.split(";").filter((part) => part !== "")
 }
@@ -623,6 +663,12 @@ function handleSet(state: ParseState, cmd: ScannedCommand, env: FileEnv): void {
     )
     return
   }
+  if (!state.variableDefs.has(name))
+    state.variableDefs.set(name, {
+      file: env.file,
+      line: cmd.line,
+      command: cmd.name,
+    })
 
   const values: string[] = []
   for (const arg of rest) for (const item of expandArg(arg, state, env)) values.push(item)
@@ -667,6 +713,12 @@ function handleList(state: ParseState, cmd: ScannedCommand, env: FileEnv): void 
     )
     return
   }
+  if (!state.variableDefs.has(name))
+    state.variableDefs.set(name, {
+      file: env.file,
+      line: cmd.line,
+      command: cmd.name,
+    })
   const values: string[] = []
   for (const arg of raw.slice(2)) for (const item of expandArg(arg, state, env)) values.push(item)
   if (values.length === 0) return
@@ -687,6 +739,28 @@ function handleUnset(state: ParseState, cmd: ScannedCommand, env: FileEnv): void
   if (raw.length > 0 && isPlainVariableName(raw[0].value)) {
     state.poisoned.add(raw[0].value)
     env.vars.delete(raw[0].value)
+  }
+}
+
+function finalizeVariableWarnings(state: ParseState): void {
+  for (const [name, def] of state.variableDefs) {
+    if (SPECIAL_SEMANTIC_VARIABLES.has(name)) {
+      warn(
+        state,
+        def.file,
+        def.line,
+        def.command,
+        `variable ${name} changes CMake build semantics and is not preserved by the managed format`,
+      )
+    } else if (!state.usedVariables.has(name)) {
+      warn(
+        state,
+        def.file,
+        def.line,
+        def.command,
+        `variable ${name} is not referenced by managed declarations; its effect is not preserved`,
+      )
+    }
   }
 }
 
@@ -768,9 +842,14 @@ function addScopedValue(
   list: CmakeScopedValue[],
   value: CmakeValue | null,
   scope: CmakeScope,
+  allowDuplicates = false,
 ): void {
   if (!value) return
-  if (list.some((v) => v.scope === scope && v.value === value.value)) return
+  if (
+    !allowDuplicates &&
+    list.some((v) => v.scope === scope && v.value === value.value)
+  )
+    return
   const entry: CmakeScopedValue = { value: value.value, scope }
   if (value.dynamic) entry.dynamic = true
   list.push(entry)
@@ -808,11 +887,15 @@ function handleAddTarget(
   }
   let type: CmakeTargetType = executable ? "EXECUTABLE" : "DEFAULT"
   let special: string | null = null
+  const flags: string[] = []
   let idx = 1
   for (; idx < args.length; idx++) {
     const a = args[idx]
     if (executable) {
-      if (a === "WIN32" || a === "MACOSX_BUNDLE" || a === "EXCLUDE_FROM_ALL") continue
+      if (a === "WIN32" || a === "MACOSX_BUNDLE" || a === "EXCLUDE_FROM_ALL") {
+        flags.push(a)
+        continue
+      }
       if (a === "ALIAS" || a === "IMPORTED") special = a
       break
     }
@@ -820,7 +903,11 @@ function handleAddTarget(
       if (type === "DEFAULT") type = a
       continue
     }
-    if (a === "EXCLUDE_FROM_ALL" || a === "UNKNOWN" || a === "GLOBAL") continue
+    if (a === "EXCLUDE_FROM_ALL") {
+      flags.push(a)
+      continue
+    }
+    if (a === "UNKNOWN" || a === "GLOBAL") continue
     if (a === "ALIAS" || a === "IMPORTED" || a === "INTERFACE") special = a
     break
   }
@@ -839,6 +926,7 @@ function handleAddTarget(
     return
   }
   const target = createTarget(name, type)
+  if (flags.length > 0) target.flags = flags
   state.targets.set(name, target)
   state.model.targets.push(target)
   for (const raw of args.slice(idx)) {
@@ -912,7 +1000,12 @@ function handleTargetCommand(
     if (spec.path) value = pathValue(state, env.baseDir, raw)
     else if (spec.definition) value = definitionValue(raw)
     else value = plainValue(raw)
-    addScopedValue(target[spec.key], value, scope)
+    addScopedValue(
+      target[spec.key],
+      value,
+      scope,
+      command === "target_link_libraries",
+    )
   }
 }
 
@@ -1085,6 +1178,19 @@ function executeSimple(
         return
       }
       const langIdx = args.indexOf("LANGUAGES", 1)
+      const extraEnd = langIdx === -1 ? args.length : langIdx
+      const extras = args.slice(1, extraEnd)
+      if (extras.some((a) => isDynamic(a))) {
+        warn(
+          state,
+          env.file,
+          cmd.line,
+          cmd.name,
+          "dynamic project() options are not supported and would be dropped",
+        )
+      } else if (extras.length > 0) {
+        state.model.projectArgs = extras.slice()
+      }
       let languages: string[]
       if (langIdx === -1) {
         languages =
@@ -1294,6 +1400,8 @@ export function parseCmakeText(
     poisoned: new Set(),
     rootPosix: null,
     managed: isManagedCmake(text),
+    variableDefs: new Map(),
+    usedVariables: new Set(),
   }
   const bd = normalizeRelativePath("", baseDir.replace(/\\/g, "/"))
   const env: FileEnv = {
@@ -1306,6 +1414,7 @@ export function parseCmakeText(
   for (const request of processCommands(state, scanCommands(text), env)) {
     void request
   }
+  finalizeVariableWarnings(state)
   return model
 }
 
@@ -1411,6 +1520,8 @@ export async function parseCmakeProject(
     poisoned: new Set(),
     rootPosix: toPosixAbsolute(rootAbs),
     managed,
+    variableDefs: new Map(),
+    usedVariables: new Set(),
   }
   const visited = new Set<string>()
   visited.add(visitedKey(entryAbs))
@@ -1422,6 +1533,7 @@ export async function parseCmakeProject(
     vars: new Map<string, string>(),
   }
   await runFile(state, scanCommands(text), env, rootAbs, visited)
+  finalizeVariableWarnings(state)
   return { model, text, managed }
 }
 
@@ -1484,6 +1596,43 @@ function renderProperty(
 }
 
 /**
+ * Link libraries are order-sensitive (especially for static libraries and
+ * circular dependencies), and duplicate entries can be intentional. Emit one
+ * command per contiguous scope run in the original order, without deduplication.
+ */
+function renderLinkProperty(
+  targetName: string,
+  scoped: CmakeScopedValue[] | undefined,
+): string | null {
+  const values = Array.isArray(scoped) ? scoped : []
+  const blocks: string[] = []
+  let scope: CmakeScope | null = null
+  let items: string[] = []
+  const flush = () => {
+    if (scope === null || items.length === 0) return
+    blocks.push(
+      `target_link_libraries(${quoteArg(targetName)} ${scope}\n` +
+        items.map((v) => `    ${quoteArg(v)}`).join("\n") +
+        "\n)",
+    )
+  }
+  for (const item of values) {
+    if (!item || item.dynamic || typeof item.value !== "string") continue
+    if (isDynamic(item.value)) continue
+    const value = cleanText(item.value)
+    if (value === "") continue
+    if (scope !== item.scope) {
+      flush()
+      scope = item.scope
+      items = []
+    }
+    items.push(value)
+  }
+  flush()
+  return blocks.length > 0 ? blocks.join("\n\n") : null
+}
+
+/**
  * Render a canonical, marker-prefixed CMakeLists.txt.
  *
  * Dynamic values (flagged or still containing variable/generator expressions)
@@ -1505,13 +1654,22 @@ export function renderCmake(model: CmakeModel): string {
     if (value === "" || isDynamic(value) || languages.includes(value)) continue
     languages.push(value)
   }
+  const projectArgs: string[] = []
+  for (const arg of Array.isArray(model.projectArgs) ? model.projectArgs : []) {
+    if (typeof arg !== "string") continue
+    const value = cleanText(arg)
+    if (value === "" || isDynamic(value)) continue
+    projectArgs.push(value)
+  }
+  const projectArgsText = projectArgs.map(quoteArg).join(" ")
+  const projectHead = projectArgsText ? " " + projectArgsText : ""
 
   const header: string[] = [
     CMAKE_MARKER,
     `cmake_minimum_required(VERSION ${quoteArg(minimum)})`,
     languages.length > 0
-      ? `project(${quoteArg(projectName)} LANGUAGES ${languages.map(quoteArg).join(" ")})`
-      : `project(${quoteArg(projectName)})`,
+      ? `project(${quoteArg(projectName)}${projectHead} LANGUAGES ${languages.map(quoteArg).join(" ")})`
+      : `project(${quoteArg(projectName)}${projectHead})`,
   ]
 
   for (const pkg of Array.isArray(model.packages) ? model.packages : []) {
@@ -1552,20 +1710,36 @@ export function renderCmake(model: CmakeModel): string {
     if (name === "" || renderedTargets.has(name)) continue
     renderedTargets.add(name)
 
+    const flags: string[] = []
+    for (const flag of Array.isArray(target.flags) ? target.flags : []) {
+      if (flag === "WIN32" || flag === "MACOSX_BUNDLE" || flag === "EXCLUDE_FROM_ALL") {
+        if (!flags.includes(flag)) flags.push(flag)
+      }
+    }
+    if (target.type !== "EXECUTABLE")
+      for (let i = flags.length - 1; i >= 0; i--)
+        if (flags[i] !== "EXCLUDE_FROM_ALL") flags.splice(i, 1)
+    const flagText = flags.map(quoteArg).join(" ")
+
     let declaration: string
-    if (target.type === "EXECUTABLE") declaration = `add_executable(${quoteArg(name)})`
+    if (target.type === "EXECUTABLE")
+      declaration = `add_executable(${[quoteArg(name), flagText].filter(Boolean).join(" ")})`
     else if (
       target.type === "STATIC" ||
       target.type === "SHARED" ||
       target.type === "MODULE" ||
       target.type === "OBJECT"
     ) {
-      declaration = `add_library(${quoteArg(name)} ${target.type})`
-    } else declaration = `add_library(${quoteArg(name)})`
+      declaration = `add_library(${[quoteArg(name), target.type, flagText].filter(Boolean).join(" ")})`
+    } else
+      declaration = `add_library(${[quoteArg(name), flagText].filter(Boolean).join(" ")})`
 
     const properties: string[] = []
     for (const prop of RENDER_PROPERTIES) {
-      const rendered = renderProperty(prop.command, prop.key, name, target[prop.key])
+      const rendered =
+        prop.key === "links"
+          ? renderLinkProperty(name, target.links)
+          : renderProperty(prop.command, prop.key, name, target[prop.key])
       if (rendered !== null) properties.push(rendered)
     }
     // The declaration is followed directly by its first property command;
@@ -1576,4 +1750,90 @@ export function renderCmake(model: CmakeModel): string {
   }
 
   return sections.join("\n\n") + "\n"
+}
+
+function semanticView(model: CmakeModel) {
+  const values = (list: CmakeScopedValue[] | undefined) =>
+    (Array.isArray(list) ? list : []).map((x) => ({
+      scope: x.scope,
+      value: x.value,
+      dynamic: !!x.dynamic,
+    }))
+  return {
+    project: model.project,
+    projectArgs: Array.isArray(model.projectArgs) ? model.projectArgs : [],
+    languages: Array.isArray(model.languages) ? model.languages : [],
+    // The canonical writer always emits a minimum version; treat an omitted
+    // minimum as the documented default rather than a semantic loss.
+    minimum: model.minimum === "" ? DEFAULT_MINIMUM : model.minimum,
+    targets: (Array.isArray(model.targets) ? model.targets : []).map((t) => ({
+      name: t.name,
+      type: t.type,
+      flags: Array.isArray(t.flags) ? t.flags : [],
+      sources: values(t.sources),
+      includes: values(t.includes),
+      compileFeatures: values(t.compileFeatures),
+      defines: values(t.defines),
+      compileOptions: values(t.compileOptions),
+      linkOptions: values(t.linkOptions),
+      links: values(t.links),
+    })),
+    packages: (Array.isArray(model.packages) ? model.packages : []).map((x) => ({
+      name: x.name,
+      args: x.args,
+      required: x.required,
+    })),
+    pkgConfig: (Array.isArray(model.pkgConfig) ? model.pkgConfig : []).map((x) => ({
+      prefix: x.prefix,
+      modules: (Array.isArray(x.modules) ? x.modules : []).map((m) => ({
+        value: m.value,
+        dynamic: !!m.dynamic,
+      })),
+    })),
+  }
+}
+
+/**
+ * Verify that the canonical text produced from a model parses back to the
+ * same semantic model. Anything that renders differently (dynamic entries,
+ * dropped values, ordering changes, ...) is reported as an issue so callers
+ * can warn the user and refuse to treat the file as safely managed.
+ */
+export function cmakeSemanticIssues(model: CmakeModel): string[] {
+  try {
+    const rendered = renderCmake(model)
+    const again = parseCmakeText(rendered)
+    const issues: string[] = []
+    if (again.unsupported.length > 0)
+      issues.push(
+        "规范化后的文本仍包含未识别内容：" +
+          [
+            ...new Set(again.unsupported.map((x) => x.command)),
+          ].join("、"),
+      )
+    const before = semanticView(model)
+    const after = semanticView(again)
+    const fields = [
+      "project",
+      "projectArgs",
+      "languages",
+      "minimum",
+      "targets",
+      "packages",
+      "pkgConfig",
+    ] as const
+    const changed = fields.filter(
+      (key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]),
+    )
+    if (changed.length > 0)
+      issues.push(
+        "规范化往返校验失败，以下语义可能无法保留：" + changed.join("、"),
+      )
+    return issues
+  } catch (e) {
+    return [
+      "规范化往返校验失败：" +
+        (e instanceof Error ? e.message : String(e)),
+    ]
+  }
 }

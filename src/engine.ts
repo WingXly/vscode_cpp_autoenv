@@ -1,11 +1,12 @@
 import * as fs from "node:fs/promises"
-import { join, relative as rel } from "node:path"
-import { run, read, exists, commit, safe, json } from "./io"
+import { isAbsolute, join, relative as rel } from "node:path"
+import { run, read, exists, commit, safe, json, patch } from "./io"
 import { Project, Options } from "./model"
 import { targets, ignored, isC } from "./inspect"
 import {
   direct,
   cmakeArgs,
+  formatPlan,
   planFor,
   selectDirectory,
   buildEnv,
@@ -14,14 +15,10 @@ import {
 import type { CmakeModel } from "./cmake"
 export type Log = (line: string) => void
 export type EngineHooks = {
-  configure?: (p: Project, o: Options, log: Log) => Promise<void>
+  configure?: (p: Project, o: Options, log: Log) => Promise<string | void>
   build?: (p: Project, o: Options, log: Log) => Promise<void>
 }
-export type ApplyIntent = PlanIntent & {
-  format?: boolean
-  cmake?: CmakeModel
-  backup?: string | null
-}
+export type ApplyIntent = PlanIntent
 
 async function executables(
   root: string,
@@ -72,6 +69,69 @@ export async function preflight(p: Project, o: Options) {
   if (o.mode === "Make" && !p.make) throw Error("找不到 Makefile")
 }
 
+/** 配置完成后把 CMake Tools 实际使用的构建目录同步到选项与分析工具配置。 */
+export async function syncBuildDirectory(
+  root: string,
+  o: Options,
+  snapshot: string,
+  log: Log,
+  changes: { file: string; before: string | null; after: string | null }[],
+  actualBuild: string,
+) {
+  const relativeBuild = rel(root, actualBuild).replace(/\\/g, "/")
+  if (
+    !relativeBuild ||
+    relativeBuild === "." ||
+    relativeBuild.startsWith("..") ||
+    isAbsolute(relativeBuild)
+  ) {
+    log("⚠ CMake Tools 构建目录不在工程内，无法同步 · " + actualBuild)
+    return
+  }
+  if (relativeBuild === o.directory) return
+  log("同步 CMake Tools 实际构建目录 · " + relativeBuild)
+  o.directory = relativeBuild
+  const file = ".vscode/settings.json"
+  const before = await read(join(root, file))
+  if (before === null) return
+  const data = json(before)
+  const args = (data["clangd.arguments"] ?? []).filter(
+    (a: string) =>
+      !/^--(compile-commands-dir|clang-tidy|background-index)(=|$)/.test(a),
+  )
+  const updates: Record<string, unknown> = {
+    "C_Cpp.default.compileCommands":
+      "${workspaceFolder}/" +
+      relativeBuild +
+      "/compile_commands.json",
+    "clangd.arguments": [
+      ...args,
+      "--background-index",
+      ...(o.tidy ? ["--clang-tidy"] : []),
+      "--compile-commands-dir=" + join(root, relativeBuild),
+    ],
+  }
+  if (!o.preset)
+    updates["cmake.buildDirectory"] = "${workspaceFolder}/" + relativeBuild
+  const after = patch(before, updates)
+  if (after !== before)
+    await commit(root, [{ file, before, after }], snapshot, changes)
+}
+
+/** 仅写入格式化后的 CMakeLists.txt 和可选备份，不触发全量配置应用。 */
+export async function formatCmake(
+  p: Project,
+  snapshot: string,
+  log: Log,
+  backup?: string | null,
+) {
+  const changes = await formatPlan(p, backup)
+  if (!changes.length) return changes
+  await commit(p.root, changes, snapshot)
+  log("已写入格式化 CMakeLists.txt" + (backup ? "，并保留备份 " + backup : ""))
+  return changes
+}
+
 export async function applyConfig(
   p: Project,
   o: Options,
@@ -88,23 +148,15 @@ export async function applyConfig(
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
-  if (intent.backup) {
-    const original = changes.find((c) => c.file === "CMakeLists.txt")?.before
-    if (original != null)
-      changes.unshift({
-        file: intent.backup,
-        before: null,
-        after: original,
-      })
-  }
   await commit(root, changes, snapshot)
   log("已写入 " + changes.length + " 个文件")
   if (previous["clangd.enable"] !== o.clangd)
     log("语言服务设置已更新，建议重新加载窗口")
   let db = join(root, "compile_commands.json")
   if (o.mode === "CMake") {
+    let actualBuild: string | undefined
     if (hooks.configure) {
-      await hooks.configure(p, o, log)
+      actualBuild = (await hooks.configure(p, o, log)) || undefined
     } else {
       log("正在配置 CMake 并导出编译数据库…")
       const q = await safe(root, o.directory + "/.cmake/api/v1/query")
@@ -122,6 +174,8 @@ export async function applyConfig(
         ).slice(-1200),
       )
     }
+    if (actualBuild)
+      await syncBuildDirectory(root, o, snapshot, log, changes, actualBuild)
     if (o.ports.length) {
       const cache = await read(join(root, o.directory, "CMakeCache.txt"))
       const location =
@@ -246,7 +300,10 @@ export async function verify(
   }
   log("✓ 构建成功")
   for (const file of bins) {
-    if (!(await exists(join(root, file)))) throw Error("未找到调试程序 " + file)
+    if (!(await exists(join(root, file)))) {
+      log("⚠ 未找到调试程序（可能未包含在默认构建中），跳过符号检查 · " + file)
+      continue
+    }
     let out = ""
     try {
       out = await run(root, "gdb", [

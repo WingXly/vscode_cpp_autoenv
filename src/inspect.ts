@@ -2,7 +2,8 @@ import * as fs from "node:fs/promises"
 import { join, basename, dirname } from "node:path"
 import { homedir } from "node:os"
 import { run, read, exists, json, relative } from "./io"
-import { parseCmakeProject } from "./cmake"
+import { cmakeSemanticIssues, parseCmakeProject } from "./cmake"
+import type { CmakeModel } from "./cmake"
 import {
   tools,
   defaults,
@@ -15,19 +16,7 @@ import {
 export const ignored =
   /^(?:\.|build(?:[-_].*)?$|cmake-build-|bin$|obj$|out$|vendor$|dist$|third_party$|node_modules$|vcpkg(?:_installed)?$|CMakeFiles$)/
 export const isC = (file: string) => file.endsWith(".c")
-function cmakeEditable(model: {
-  unsupported: unknown[]
-  targets: {
-    sources: { dynamic?: boolean }[]
-    includes: { dynamic?: boolean }[]
-    compileFeatures: { dynamic?: boolean }[]
-    defines: { dynamic?: boolean }[]
-    compileOptions: { dynamic?: boolean }[]
-    linkOptions: { dynamic?: boolean }[]
-    links: { dynamic?: boolean }[]
-  }[]
-  pkgConfig: { modules: { dynamic?: boolean }[] }[]
-}) {
+function cmakeEditable(model: CmakeModel) {
   if (model.unsupported.length) return false
   return !model.targets.some((target) =>
     [
@@ -112,6 +101,16 @@ export async function discover(
     )
   ).some(Boolean)
   const existing = cmake !== null
+  if (parsed) {
+    const issues = cmakeSemanticIssues(parsed.model)
+    for (const reason of issues)
+      parsed.model.unsupported.push({
+        file: "CMakeLists.txt",
+        line: 0,
+        command: "roundtrip",
+        reason,
+      })
+  }
   const presetFiles = [
     await read(join(root, "CMakePresets.json")),
     await read(join(root, "CMakeUserPresets.json")),
@@ -218,6 +217,7 @@ export async function discover(
     versions,
     standards,
     cmake: parsed?.model,
+    cmakeSource: cmake,
     // 标记只表示“曾经是受管文件”。若它被手工改出了插件无法表达的
     // 命令或表达式，就不应再从面板重写，而是按未托管处理并提示重新生成。
     managed: (parsed?.managed ?? false) && !!parsed && cmakeEditable(parsed.model),

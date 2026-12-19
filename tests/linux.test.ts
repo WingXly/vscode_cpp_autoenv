@@ -6,7 +6,7 @@ import { tmpdir } from "node:os"
 import { discover } from "../src/inspect"
 import { planFor } from "../src/generate"
 import { restore, read, json, exists, run } from "../src/io"
-import { applyConfig, verify } from "../src/engine"
+import { applyConfig, formatCmake, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
 import { Options, pack } from "../src/model"
 import { addPkgConfigDependency } from "../src/deps"
@@ -151,12 +151,12 @@ test(
       ),
       false,
     )
-    const o = { ...before.options, preset: false }
-    await applyConfig(before, o, snapshot(root), log, {
-      cmake: before.cmake,
-      format: true,
-      backup: "CMakeLists.txt.bak",
-    })
+    await formatCmake(
+      before,
+      snapshot(root),
+      log,
+      "CMakeLists.txt.bak",
+    )
     assert.equal(await read(join(root, "CMakeLists.txt.bak")), original)
     assert.match(
       (await read(join(root, "CMakeLists.txt")))!,
@@ -172,7 +172,7 @@ test(
     })
     edited.targets[0].links.push({ scope: "PRIVATE", value: "m" })
     await fs.mkdir(join(root, "include"), { recursive: true })
-    await applyConfig(managed, o, snapshot(root), log, {
+    await applyConfig(managed, managed.options, snapshot(root), log, {
       cmake: edited,
     })
     const text = (await read(join(root, "CMakeLists.txt")))!
@@ -190,6 +190,76 @@ test("库工程", { skip: !linux }, async () => {
     await fixture({ "lib.cpp": "int value(){return 42;}\n" }),
   )
   assert.equal(p.targets[0].type, "STATIC_LIBRARY")
+})
+test("未构建的 EXCLUDE_FROM_ALL 目标不导致验证失败", { skip: !linux }, async () => {
+  const root = await fixture({
+    "CMakeLists.txt": [
+      "cmake_minimum_required(VERSION 3.20)",
+      "project(demo LANGUAGES CXX)",
+      "add_executable(app main.cpp)",
+      "add_executable(optional EXCLUDE_FROM_ALL broken.cpp)",
+      "",
+    ].join("\n"),
+    "main.cpp": starter,
+    "broken.cpp": "int main() { return missing; }\n",
+  })
+  const p = await setup(root)
+  assert.ok(p.targets.some((t) => t.name === "optional"))
+  assert.equal(await exists(join(root, "build/optional")), false)
+})
+test("手工修改受管文件引入不可无损表达的语义时降级为未托管", { skip: !linux }, async () => {
+  const root = await fixture({
+    "CMakeLists.txt": [
+      "# cpp-plus-format: 1",
+      "cmake_minimum_required(VERSION 3.20)",
+      "project(app LANGUAGES CXX)",
+      "set(CMAKE_CXX_STANDARD 23)",
+      "add_executable(app main.cpp)",
+      "",
+    ].join("\n"),
+    "main.cpp": starter,
+  })
+  const p = await discover(root)
+  assert.equal(p.managed, false)
+  assert.ok(
+    p.cmake?.unsupported.some((u) =>
+      /CMAKE_CXX_STANDARD/.test(u.reason ?? ""),
+    ),
+  )
+})
+test("格式化保留静态库循环依赖所需的链接顺序与重复项", { skip: !linux }, async () => {
+  const root = await fixture({
+    "CMakeLists.txt": [
+      "cmake_minimum_required(VERSION 3.20)",
+      "project(link_order LANGUAGES CXX)",
+      "add_library(A STATIC a1.cpp a2.cpp)",
+      "add_library(B STATIC b.cpp)",
+      "add_executable(app main.cpp)",
+      "target_link_libraries(app PRIVATE A B A)",
+      "",
+    ].join("\n"),
+    "a1.cpp": 'extern "C" int b2();\nextern "C" int a1() { return b2(); }\n',
+    "a2.cpp": 'extern "C" int a2() { return 2; }\n',
+    "b.cpp": 'extern "C" int a2();\nextern "C" int b2() { return a2(); }\n',
+    "main.cpp":
+      'extern "C" int a1();\nint main() { return a1() == 2 ? 0 : 1; }\n',
+  })
+  const before = await discover(root)
+  assert.deepEqual(
+    before.cmake?.targets.find((t) => t.name === "app")?.links.map((x) => x.value),
+    ["A", "B", "A"],
+  )
+  await formatCmake(before, snapshot(root), log)
+  const text = (await read(join(root, "CMakeLists.txt")))!
+  assert.match(
+    text,
+    /target_link_libraries\(app PRIVATE\n    A\n    B\n    A\n\)/,
+  )
+  const managed = await discover(root)
+  assert.equal(managed.managed, true)
+  await applyConfig(managed, managed.options, snapshot(root), log)
+  await verify(managed, managed.options, log)
+  await run(root, "./build/app", [])
 })
 test("受管工程从包管理添加 pkg-config 依赖并构建", { skip: !linux }, async () => {
   const root = await fixture({})

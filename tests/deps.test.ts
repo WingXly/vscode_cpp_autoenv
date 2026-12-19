@@ -71,16 +71,28 @@ test("已有其他 find_package 与用户链接不被误删", () => {
   doc.packages.push({ name: "Boost", args: ["REQUIRED"], required: true })
   doc.targets[0].links.push({ scope: "PRIVATE", value: "Boost::system" })
   doc = addVcpkgDependency(doc, "fmt fmt::fmt", "")
-  doc.targets[0].links = doc.targets[0].links.filter(
-    (x) => x.value !== "fmt::fmt",
-  )
-  doc.targets[1].links = []
   doc = removeVcpkgDependency(doc, "fmt fmt::fmt")
   assert.deepEqual(
     doc.packages.map((x) => x.name),
     ["Boost"],
   )
   assert.ok(doc.targets[0].links.some((x) => x.value === "Boost::system"))
+  assert.ok(!doc.targets.some((t) => t.links.some((x) => x.value === "fmt::fmt")))
+})
+
+test("自定义映射移除时使用实际映射，不留下悬空链接或误删包声明", () => {
+  const custom = "MyPkg my::target my::extra"
+  let doc = addVcpkgDependency(model(), custom, "")
+  doc.targets[0].links.push({ scope: "PRIVATE", value: "m" })
+  doc = removeVcpkgDependency(doc, custom)
+  assert.ok(!doc.targets.some((t) => t.links.some((x) => x.value.startsWith("my::"))))
+  assert.ok(doc.targets[0].links.some((x) => x.value === "m"))
+  assert.ok(!doc.packages.some((x) => x.name === "MyPkg"))
+  // 映射不匹配任何链接时，不贸然删除 find_package，避免留下悬空链接。
+  let untouched = addVcpkgDependency(model(), custom, "")
+  untouched.targets[0].links = [{ scope: "PRIVATE", value: "my::target" }]
+  untouched = removeVcpkgDependency(untouched, "Other other::lib")
+  assert.ok(untouched.packages.some((x) => x.name === "MyPkg"))
 })
 
 test("pkg-config 依赖按模块增删并生成独立前缀", () => {

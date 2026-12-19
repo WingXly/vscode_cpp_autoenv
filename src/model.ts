@@ -89,6 +89,8 @@ export type Project = {
   snap: boolean
   env: string
   cmake?: CmakeModel
+  /** CMakeLists.txt content captured at scan time; undefined in synthetic tests. */
+  cmakeSource?: string | null
   managed?: boolean
 }
 export type Package = {
