@@ -218,7 +218,7 @@ fieldset {
 }
 .layout {
   display: grid;
-  grid-template-columns: 1.45fr 1fr;
+  grid-template-columns: 1.05fr 1.15fr 0.95fr;
   gap: 16px;
 }
 section,
@@ -234,6 +234,19 @@ details {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px 16px;
+}
+.grid.one {
+  grid-template-columns: 1fr;
+}
+.compile-options {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.compile-options h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 10px;
 }
 .field {
   display: block;

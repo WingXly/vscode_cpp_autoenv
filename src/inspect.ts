@@ -17,6 +17,7 @@ import {
   Project,
   Options,
   Target,
+  compilerBins,
   cVersions,
   cppVersions,
 } from "./model"
@@ -39,12 +40,7 @@ function cmakeEditable(model: CmakeModel) {
     entry.modules.some((item) => item.dynamic),
   )
 }
-export const compilers = (o: Options) =>
-  o.compiler === "Custom"
-    ? [o.cc, o.cxx]
-    : o.compiler === "Clang"
-      ? ["clang", "clang++"]
-      : ["gcc", "g++"]
+export const compilers = compilerBins
 export const std = (o: Options, c: boolean) => (c ? "c" + o.c : "c++" + o.cpp)
 export async function targets(root: string, dir: string) {
   const build = isAbsolute(dir) ? dir : join(root, relative(dir))
@@ -205,6 +201,17 @@ export async function discover(
         out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || out.split("\n")[0].slice(0, 40)
     }),
   )
+  const [selectedCC, selectedCXX] = compilers(o)
+  const selectedBins = [selectedCC, selectedCXX].filter(Boolean)
+  await Promise.all(
+    selectedBins.map(async (bin) => {
+      if (bin in versions) return
+      const out = await run(root, bin, ["--version"], 6000).catch(() => "")
+      versions[bin] =
+        out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ||
+        out.split("\n")[0].slice(0, 40)
+    }),
+  )
   if (!saved.generator) {
     const cache = await read(join(root, o.directory, "CMakeCache.txt"))
     const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.+)$/m)?.[1]
@@ -214,17 +221,24 @@ export async function discover(
   }
   const standards: Record<string, string[]> = {}
   await Promise.all(
-    ["gcc", "g++", "clang", "clang++"].map(async (bin) => {
+    [...new Set(["gcc", "g++", "clang", "clang++", ...selectedBins])].map(async (bin) => {
       if (!versions[bin]) return
       const cpp = bin.endsWith("++")
       const valid = []
+      const targetFlags: string[] = []
+      if (o.mode === "CMake" && o.targetEnv === "cross") {
+        if (o.compiler === "Clang" && o.targetTriple)
+          targetFlags.push("--target=" + o.targetTriple)
+        if (o.sysroot)
+          targetFlags.push("--sysroot=" + resolve(root, o.sysroot))
+      }
       for (const s of cpp ? cppVersions : cVersions) {
         const lang = cpp ? "c++" : "c"
         try {
           await run(
             root,
             bin,
-            ["-std=" + lang + s, "-x", lang, "-fsyntax-only", "-"],
+            [...targetFlags, "-std=" + lang + s, "-x", lang, "-fsyntax-only", "-"],
             4000,
           )
           valid.push(s)

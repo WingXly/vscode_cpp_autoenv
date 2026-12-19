@@ -5,6 +5,10 @@ import { Project, Options } from "./model"
 import { targets, ignored, isC } from "./inspect"
 import {
   analysisSettings,
+  cmakeVars,
+  compilerDrivers,
+  compileConfigActive,
+  configuredCompilers,
   direct,
   cmakeArgs,
   formatPlan,
@@ -91,6 +95,62 @@ export async function preflight(p: Project, o: Options) {
       (!custom && generator && generator !== o.generator)
     )
       throw Error("已有缓存属于其他工程或生成器，请换一个构建目录")
+    if (cache && !custom && compileConfigActive(p, o)) {
+      const vars = cmakeVars(p, o)
+      const configured = await configuredCompilers(root, dir)
+      const cached = (key: string) =>
+        cache
+          .match(new RegExp(`^${key}:[^=]+=(.*)$`, "m"))?.[1]
+          ?.trim()
+      const actualPath = async (value: string) => {
+        let bin = value
+        if (!isAbsolute(bin)) {
+          const found = (await execute(root, "which", [bin]).catch(() => ""))
+            .trim()
+            .split(/\r?\n/)[0]
+          if (!found) return ""
+          bin = found
+        }
+        return fs.realpath(bin).catch(() => bin)
+      }
+      const changed: string[] = []
+      for (const [key, have] of [
+        ["CMAKE_C_COMPILER", configured.c],
+        ["CMAKE_CXX_COMPILER", configured.cxx],
+      ] as const) {
+        const want = vars[key]
+        if (!want || !have) continue
+        const a = await actualPath(want)
+        const b = await actualPath(have)
+        if (!a) throw Error("找不到编译器 " + want)
+        if (a !== b) changed.push(key)
+      }
+      for (const key of [
+        "CMAKE_TOOLCHAIN_FILE",
+        "CMAKE_SYSROOT",
+      ]) {
+        const want = vars[key]
+        const have = cached(key)
+        if (!want || !have) continue
+        if (resolve(root, have) !== resolve(root, want)) changed.push(key)
+      }
+      for (const key of [
+        "CMAKE_SYSTEM_NAME",
+        "CMAKE_SYSTEM_PROCESSOR",
+        "CMAKE_C_COMPILER_TARGET",
+        "CMAKE_CXX_COMPILER_TARGET",
+      ]) {
+        const want = vars[key]
+        const have = cached(key)
+        if (want && have && want !== have) changed.push(key)
+      }
+      if (changed.length)
+        throw Error(
+          "编译器或工具链已变更，当前构建目录的 CMakeCache 属于旧配置（" +
+            changed.join("、") +
+            "）。请更换构建目录后重试",
+        )
+    }
     if (
       (o.useVcpkg || o.ports.length) &&
       !(await exists(join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake")))
@@ -116,7 +176,6 @@ export async function syncBuildDirectory(
     !!relativeBuild &&
     !/^\.\.(\/|$)/.test(relativeBuild) &&
     !isAbsolute(relativeBuild)
-  if (inside && relativeBuild === o.directory && !customPresets) return
   // 选项中的相对路径会用于写文件，外部目录仅用于读取和语言服务。
   if (inside) o.directory = relativeBuild
   const file = ".vscode/settings.json"
@@ -127,6 +186,7 @@ export async function syncBuildDirectory(
     actualBuild,
     o,
     json(before),
+    await compilerDrivers(root, o, actualBuild),
   )
   if (inside && !o.preset && !customPresets)
     updates["cmake.buildDirectory"] = "${workspaceFolder}/" + relativeBuild
@@ -190,6 +250,7 @@ export async function applyConfig(
         "",
       )
       await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))
+      actualBuild = join(root, o.directory)
     }
     if (actualBuild) {
       const firstWrite = !changes.length
@@ -331,7 +392,12 @@ export async function verify(
     }
   }
   log("✓ 构建成功")
+  const crossTarget =
+    o.mode === "CMake" && (o.targetEnv ?? "native") !== "native"
+  if (crossTarget)
+    log("⚠ 交叉编译或自定义 Toolchain 目标，跳过本机 GDB 符号检查")
   for (const file of bins) {
+    if (crossTarget) continue
     if (!(await exists(join(root, file)))) {
       if (o.mode !== "CMake") throw Error("未找到调试程序 " + file)
       log("⚠ 未找到调试程序（可能未包含在默认构建中），跳过符号检查 · " + file)
@@ -370,6 +436,7 @@ export async function verify(
     else log("✓ GDB 已读取符号 · " + file)
   }
   if (o.clangd) {
+    const drivers = await compilerDrivers(root, o, dbdir)
     const optional = new Set<string>()
     const required = new Set<string>()
     if (o.mode === "CMake") {
@@ -391,6 +458,9 @@ export async function verify(
       const result = await run(root, "clangd", [
         "--check=" + join(root, file),
         "--compile-commands-dir=" + dbdir,
+        ...(drivers.length
+          ? ["--query-driver=" + drivers.join(",")]
+          : []),
       ])
       if (!result.includes("Compile command from CDB"))
         throw Error("clangd 未使用编译数据库 " + file)

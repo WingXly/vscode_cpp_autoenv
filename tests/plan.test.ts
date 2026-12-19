@@ -5,12 +5,14 @@ import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import {
   assertCmakeUnchanged,
+  analysisSettings,
+  cmakeVars,
   formatPlan,
   planFor,
   previewCmakeModel,
 } from "../src/generate"
 import { applyConfig, syncBuildDirectory } from "../src/engine"
-import { Options, Project, defaults, pack } from "../src/model"
+import { Options, Project, compilerBins, defaults, pack } from "../src/model"
 import { commit, restore, json } from "../src/io"
 import {
   isManagedCmake,
@@ -400,4 +402,61 @@ test("实际构建目录与设置同步", async (t) => {
   )
   assert.ok(settings["clangd.arguments"].includes("--log=verbose"))
   assert.ok(!settings["clangd.arguments"].some((x: string) => x === "--compile-commands-dir=/old/build"))
+})
+
+test("交叉编译、自定义 Toolchain 与 vcpkg 串联的 CMake 变量", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const cross = {
+    ...p.options,
+    targetEnv: "cross",
+    targetTriple: "aarch64-linux-gnu",
+    directory: "build-arm64",
+  }
+  assert.deepEqual(compilerBins(cross), ["aarch64-linux-gnu-gcc", "aarch64-linux-gnu-g++"])
+  const vars = cmakeVars(p, cross)
+  assert.equal(vars.CMAKE_C_COMPILER, "aarch64-linux-gnu-gcc")
+  assert.equal(vars.CMAKE_CXX_COMPILER, "aarch64-linux-gnu-g++")
+  assert.equal(vars.CMAKE_SYSTEM_NAME, "Linux")
+  assert.equal(vars.CMAKE_SYSTEM_PROCESSOR, "aarch64")
+  assert.equal(vars.CMAKE_CXX_STANDARD, cross.cpp)
+  assert.equal(cmakeVars(p, { ...cross, compiler: "Clang" }).CMAKE_C_COMPILER_TARGET, "aarch64-linux-gnu")
+  assert.throws(() => cmakeVars(p, { ...cross, targetTriple: "" }), /目标三元组/)
+
+  const toolchain = {
+    ...p.options,
+    targetEnv: "toolchain",
+    toolchainFile: "cmake/toolchain.cmake",
+    useVcpkg: true,
+    vcpkg: "/opt/vcpkg",
+    vcpkgTriplet: "arm64-linux",
+  }
+  assert.deepEqual(compilerBins(toolchain), ["", ""])
+  const vars2 = cmakeVars(p, toolchain)
+  assert.equal(vars2.CMAKE_TOOLCHAIN_FILE, "/opt/vcpkg/scripts/buildsystems/vcpkg.cmake")
+  assert.equal(vars2.VCPKG_CHAINLOAD_TOOLCHAIN_FILE, join(p.root, "cmake/toolchain.cmake").replace(/\\/g, "/"))
+  assert.equal(vars2.VCPKG_TARGET_TRIPLET, "arm64-linux")
+  assert.equal(vars2.CMAKE_C_COMPILER, undefined)
+  assert.throws(
+    () => cmakeVars(p, { ...toolchain, vcpkgTriplet: "" }),
+    /vcpkg 目标 triplet/,
+  )
+})
+
+test("clangd query-driver 仅保留当前编译器且重复应用会替换", async () => {
+  const old = {
+    "clangd.arguments": [
+      "--log=verbose",
+      "--query-driver=/old/compiler",
+      "--compile-commands-dir=/old/build",
+    ],
+  }
+  const next = analysisSettings("/work", "build", { ...defaults }, old, [
+    "/usr/bin/arm-linux-gnueabihf-gcc",
+    "/usr/bin/arm-linux-gnueabihf-g++",
+  ])
+  const args = next["clangd.arguments"]
+  assert.ok(args.includes("--log=verbose"))
+  assert.ok(!args.includes("--query-driver=/old/compiler"))
+  assert.ok(args.includes("--query-driver=/usr/bin/arm-linux-gnueabihf-gcc,/usr/bin/arm-linux-gnueabihf-g++"))
 })

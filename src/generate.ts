@@ -1,3 +1,4 @@
+import * as fs from "node:fs/promises"
 import {
   join,
   basename,
@@ -7,7 +8,7 @@ import {
   resolve,
 } from "node:path"
 import { Options, Project, pack } from "./model"
-import { Change, Plan, patch, json, relative, read } from "./io"
+import { Change, Plan, patch, json, relative, read, run } from "./io"
 import { isC, compilers, std } from "./inspect"
 import { manifest, list } from "./packages"
 import {
@@ -211,28 +212,81 @@ export function previewCmakeModel(p: Project, o: Options) {
   return buildCmakeModel(p, o, source, entries)
 }
 
+export function compileConfigActive(p: Project, o: Options) {
+  return !p.existing || o.standardOverride || (!!p.managed && o.preset)
+}
+
+const resolvedPath = (root: string, value: string) =>
+  value.trim()
+    ? slash(isAbsolute(value.trim()) ? value.trim() : resolve(root, value.trim()))
+    : ""
+
 export function cmakeVars(p: Project, o: Options) {
   const [cc, cxx] = compilers(o)
   const vars: Record<string, string> = {
     CMAKE_EXPORT_COMPILE_COMMANDS: "ON",
     CMAKE_BUILD_TYPE: o.build,
   }
-  if (!p.existing || o.standardOverride || (p.managed && o.preset)) {
-    Object.assign(vars, {
-      CMAKE_C_COMPILER: cc,
-      CMAKE_CXX_COMPILER: cxx,
+  const active = compileConfigActive(p, o)
+  const env = o.targetEnv ?? "native"
+  const cross = o.mode === "CMake" && env === "cross"
+  const toolchain = active && o.mode === "CMake" && env === "toolchain"
+  const vcpkg = o.useVcpkg || o.ports.length > 0
+  const toolchainFile = resolvedPath(p.root, o.toolchainFile ?? "")
+  if (toolchain && !toolchainFile)
+    throw Error("自定义 CMake Toolchain 模式需要填写工具链文件")
+  if (active) {
+    const standards = {
       CMAKE_C_STANDARD: o.c,
       CMAKE_CXX_STANDARD: o.cpp,
       CMAKE_C_EXTENSIONS: "OFF",
       CMAKE_CXX_EXTENSIONS: "OFF",
       CMAKE_CXX_STANDARD_REQUIRED: "ON",
       CMAKE_C_STANDARD_REQUIRED: "ON",
-    })
+    }
+    if (toolchain) Object.assign(vars, standards)
+    else {
+      if (cross && !(o.targetTriple ?? "").trim())
+        throw Error("交叉编译需要填写目标三元组，例如 aarch64-linux-gnu")
+      Object.assign(vars, standards, {
+        CMAKE_C_COMPILER: cc,
+        CMAKE_CXX_COMPILER: cxx,
+      })
+      if (cross) {
+        const triple = (o.targetTriple ?? "").trim()
+        vars.CMAKE_SYSTEM_NAME = "Linux"
+        vars.CMAKE_SYSTEM_PROCESSOR = triple.split("-")[0]
+        if (o.compiler === "Clang") {
+          vars.CMAKE_C_COMPILER_TARGET = triple
+          vars.CMAKE_CXX_COMPILER_TARGET = triple
+        }
+        const sysroot = resolvedPath(p.root, o.sysroot ?? "")
+        if (sysroot) {
+          vars.CMAKE_SYSROOT = sysroot
+          vars.CMAKE_FIND_ROOT_PATH = sysroot
+          vars.CMAKE_FIND_ROOT_PATH_MODE_PROGRAM = "NEVER"
+          vars.CMAKE_FIND_ROOT_PATH_MODE_LIBRARY = "ONLY"
+          vars.CMAKE_FIND_ROOT_PATH_MODE_INCLUDE = "ONLY"
+          vars.CMAKE_FIND_ROOT_PATH_MODE_PACKAGE = "ONLY"
+        }
+      }
+    }
   }
-  if (o.useVcpkg || o.ports.length)
+  if (vcpkg) {
     vars.CMAKE_TOOLCHAIN_FILE = slash(
       join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"),
     )
+    if (toolchain) vars.VCPKG_CHAINLOAD_TOOLCHAIN_FILE = toolchainFile
+    if (active && env !== "native") {
+      const triplet = (o.vcpkgTriplet ?? "").trim()
+      if (!triplet)
+        throw Error(
+          "交叉或自定义 Toolchain 使用 vcpkg 时需要填写 vcpkg 目标 triplet",
+        )
+      if (!/^[\w.-]+$/.test(triplet)) throw Error("无效的 vcpkg 目标 triplet")
+      vars.VCPKG_TARGET_TRIPLET = triplet
+    }
+  } else if (toolchain) vars.CMAKE_TOOLCHAIN_FILE = toolchainFile
   return vars
 }
 export function cmakeArgs(p: Project, o: Options) {
@@ -361,8 +415,15 @@ export async function selectDirectory(p: Project, o: Options) {
     /^CMAKE_TOOLCHAIN_FILE:(?:FILEPATH|STRING)=(.+)$/m,
   )?.[1]
   const desired = join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake")
-  if (current === desired) return
-  if (current) throw Error("已有项目使用其他工具链，请先在工程中配置工具链串联")
+  const currentResolved = current ? resolve(p.root, current) : ""
+  const desiredResolved = resolve(p.root, desired)
+  if (currentResolved === desiredResolved) return
+  const userToolchain =
+    o.targetEnv === "toolchain" && o.toolchainFile?.trim()
+      ? resolve(p.root, o.toolchainFile.trim())
+      : ""
+  if (currentResolved && currentResolved !== userToolchain)
+    throw Error("已有项目使用其他工具链，请先在工程中配置工具链串联")
   const next = o.directory + "-vcpkg"
   const other = await read(join(p.root, next, "CMakeCache.txt"))
   if (other && !other.includes("CMAKE_TOOLCHAIN_FILE:FILEPATH=" + desired))
@@ -373,18 +434,89 @@ export function buildEnv(o: Options): Record<string, string> {
   return o.systemBinaries ? { VCPKG_FORCE_SYSTEM_BINARIES: "1" } : {}
 }
 
+export async function configuredCompilers(
+  root: string,
+  build: string,
+): Promise<{ c?: string; cxx?: string }> {
+  const buildDir = isAbsolute(build) ? build : join(root, build)
+  const cache = await read(join(buildDir, "CMakeCache.txt"))
+  const value = (text: string | null, key: string) =>
+    text
+      ?.split(/\r?\n/)
+      .map((line) => line.match(new RegExp(`^${key}:[^=]+=(.+)$`))?.[1])
+      .find(Boolean) ?? undefined
+  const result: { c?: string; cxx?: string } = {
+    c: value(cache, "CMAKE_C_COMPILER"),
+    cxx: value(cache, "CMAKE_CXX_COMPILER"),
+  }
+  if (result.c && result.cxx) return result
+  const compilerDir = join(buildDir, "CMakeFiles")
+  const versionDirs = await fs
+    .readdir(compilerDir, { withFileTypes: true })
+    .catch(() => [])
+  for (const dir of versionDirs) {
+    if (!dir.isDirectory()) continue
+    for (const lang of ["C", "CXX"]) {
+      const text = await read(
+        join(compilerDir, dir.name, `CMake${lang}Compiler.cmake`),
+      )
+      const compiler = text?.match(
+        /set\(CMAKE_(?:C|CXX)_COMPILER "([^"]+)"\)/,
+      )?.[1]
+      if (compiler && lang === "C") result.c ??= compiler
+      if (compiler && lang === "CXX") result.cxx ??= compiler
+    }
+  }
+  return result
+}
+
+export async function compilerDrivers(
+  root: string,
+  o: Options,
+  build = o.directory,
+): Promise<string[]> {
+  if (o.mode !== "CMake") return []
+  const env = o.targetEnv ?? "native"
+  if (env === "native" && o.compiler !== "Custom") return []
+  const configured = await configuredCompilers(root, build)
+  const fromBuild = [configured.c, configured.cxx].filter(
+    (x): x is string => !!x,
+  )
+  const resolveDriver = async (bin: string) => {
+    if (isAbsolute(bin)) return bin
+    if (bin.includes("/")) return resolve(root, bin)
+    return (
+      (await run(root, "which", [bin]).catch(() => ""))
+        .trim()
+        .split(/\r?\n/)[0] || ""
+    )
+  }
+  if (fromBuild.length) {
+    const resolved = (await Promise.all(fromBuild.map(resolveDriver))).filter(
+      Boolean,
+    )
+    return [...new Set(resolved)]
+  }
+  if (env === "toolchain") return []
+  const result: string[] = (
+    await Promise.all(compilers(o).filter(Boolean).map(resolveDriver))
+  ).filter(Boolean)
+  return [...new Set(result)]
+}
+
 export function analysisSettings(
   root: string,
   build: string,
   o: Options,
   old: Record<string, any>,
+  drivers: string[] = [],
 ) {
   const path = resolve(root, build)
   const sub = slash(rel(root, path))
   const local = sub && !/^\.\.(\/|$)/.test(sub) && !isAbsolute(sub)
   const args = (old["clangd.arguments"] ?? []).filter(
     (a: string) =>
-      !/^--(compile-commands-dir|clang-tidy|background-index)(=|$)/.test(a),
+      !/^--(compile-commands-dir|clang-tidy|background-index|query-driver)(=|$)/.test(a),
   )
   return {
     "C_Cpp.default.compileCommands": local
@@ -395,6 +527,9 @@ export function analysisSettings(
       "--background-index",
       ...(o.tidy ? ["--clang-tidy"] : []),
       "--compile-commands-dir=" + path,
+      ...(drivers.length
+        ? ["--query-driver=" + drivers.join(",")]
+        : []),
     ],
   }
 }
@@ -485,11 +620,21 @@ async function planCmake(
     })
 
   const settings = cmakeSettings(p, o)
+  const settingsBuild =
+    !o.preset && p.hasPresets && p.actualBuild ? p.actualBuild : o.directory
+  const settingsDrivers = await compilerDrivers(p.root, o, settingsBuild)
   await plan.put(".vscode/settings.json", (s) => {
     const old = json(s)
-    const build =
-      !o.preset && p.hasPresets && p.actualBuild ? p.actualBuild : o.directory
-    Object.assign(settings, analysisSettings(p.root, build, o, old))
+    Object.assign(
+      settings,
+      analysisSettings(
+        p.root,
+        settingsBuild,
+        o,
+        old,
+        settingsDrivers,
+      ),
+    )
     for (const key of ["[c]", "[cpp]"]) {
       settings[key] = {
         ...old[key],

@@ -9,6 +9,7 @@ import {
   Project,
   defaults,
   mappings,
+  compilerBins,
   cVersions,
   cppVersions,
 } from "./model"
@@ -624,12 +625,7 @@ function App() {
   const cm = o.mode === "CMake",
     existing = cm && p.existing,
     locked = existing && !o.standardOverride
-  const bins =
-    o.compiler === "Clang"
-      ? ["clang", "clang++"]
-      : o.compiler === "GCC"
-        ? ["gcc", "g++"]
-        : [o.cc, o.cxx]
+  const bins = compilerBins(o)
   function versions(values: string[], i: number) {
     const result = values.map((n) => [
       n,
@@ -717,7 +713,7 @@ function App() {
     }
   }
   const summary = [
-    bins[1],
+    ...(bins[1] ? [bins[1]] : []),
     o.clangd ? "clangd" : "gdb",
     cm ? "cmake" : o.mode === "Make" ? "make" : bins[0],
     cm && o.generator === "Ninja" ? "ninja" : "gdb",
@@ -827,27 +823,101 @@ function App() {
                     ])}
                   {cm &&
                     field("generator", "生成器", ["Ninja", "Unix Makefiles"])}
-                  {o.mode !== "Make" && (
-                    <>
-                      {field(
-                        "compiler",
-                        "编译器",
-                        ["GCC", "Clang", ["Custom", "自定义"]],
-                        "",
-                        locked,
+                  {o.mode !== "Make" &&
+                    field("build", "构建类型", [
+                      "Debug",
+                      "Release",
+                      "RelWithDebInfo",
+                      "MinSizeRel",
+                    ])}
+                  {cm && field("directory", "构建目录")}
+                </div>
+                {o.mode === "Make" && (
+                  <p>
+                    编译参数由 Makefile 控制。应用时使用 Bear 执行完整构建。
+                  </p>
+                )}
+                {p.entries.length > 1 && cm && !existing && (
+                  <p>将为每个 main() 生成独立目标。</p>
+                )}
+              </section>
+              <section>
+                <h2>{icon("rocket")} 编译配置</h2>
+                {o.mode === "Make" ? (
+                  <p>编译器和编译选项由 Makefile 控制。</p>
+                ) : (
+                  <>
+                    {cm && (
+                      <div className="grid one">
+                        {field(
+                          "targetEnv",
+                          "目标环境",
+                          [
+                            ["native", "本机编译"],
+                            ["cross", "Linux / ELF 交叉编译"],
+                            ["toolchain", "自定义 CMake Toolchain 文件"],
+                          ],
+                          "",
+                          locked,
+                        )}
+                      </div>
+                    )}
+                    {cm && o.targetEnv === "cross" && (
+                      <div className="grid">
+                        {field(
+                          "targetTriple",
+                          "目标三元组",
+                          undefined,
+                          "aarch64-linux-gnu",
+                          locked,
+                        )}
+                        {field(
+                          "sysroot",
+                          "Sysroot（可选）",
+                          undefined,
+                          "/opt/sysroot",
+                          locked,
+                        )}
+                      </div>
+                    )}
+                    {cm && o.targetEnv === "toolchain" && (
+                      <div className="grid one">
+                        {field(
+                          "toolchainFile",
+                          "CMake Toolchain 文件",
+                          undefined,
+                          "cmake/toolchain.cmake",
+                          locked,
+                        )}
+                      </div>
+                    )}
+                    {!(cm && o.targetEnv === "toolchain") && (
+                      <div className="grid one">
+                        {field(
+                          "compiler",
+                          "编译器",
+                          ["GCC", "Clang", ["Custom", "自定义"]],
+                          "",
+                          locked,
+                        )}
+                        {o.compiler === "Custom" && (
+                          <>
+                            {field("cc", "C 编译器", undefined, "gcc", locked)}
+                            {field("cxx", "C++ 编译器", undefined, "g++", locked)}
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {cm &&
+                      o.targetEnv === "cross" &&
+                      o.compiler !== "Custom" && (
+                        <p className="desc">
+                          {o.targetTriple
+                            ? "将使用 " + compilerBins(o).join(" / ")
+                            : "请填写目标三元组，例如 aarch64-linux-gnu"}
+                        </p>
                       )}
-                      {field("build", "构建类型", [
-                        "Debug",
-                        "Release",
-                        "RelWithDebInfo",
-                        "MinSizeRel",
-                      ])}
-                      {o.compiler === "Custom" && (
-                        <>
-                          {field("cc", "C 编译器")}
-                          {field("cxx", "C++ 编译器")}
-                        </>
-                      )}
+                    <div className="grid">
                       {field("c", "C 标准", versions(cVersions, 0), "", locked)}
                       {field(
                         "cpp",
@@ -856,23 +926,87 @@ function App() {
                         "",
                         locked,
                       )}
-                    </>
-                  )}
-                  {cm && field("directory", "构建目录")}
-                </div>
-                {existing &&
-                  toggle(
-                    "standardOverride",
-                    "指定编译器与语言标准",
-                    "已有工程默认沿用项目设置，目标级设置优先。",
-                  )}
-                {o.mode === "Make" && (
-                  <p>
-                    编译参数由 Makefile 控制。应用时使用 Bear 执行完整构建。
-                  </p>
-                )}
-                {p.entries.length > 1 && cm && !existing && (
-                  <p>将为每个 main() 生成独立目标。</p>
+                    </div>
+                    {cm &&
+                      o.targetEnv !== "native" &&
+                      field(
+                        "vcpkgTriplet",
+                        "vcpkg 目标 triplet",
+                        undefined,
+                        "arm64-linux（使用 vcpkg 时必填）",
+                        locked,
+                      )}
+                    {cm && o.targetEnv === "cross" && (
+                      <p>
+                        交叉编译产物不能在主机直接运行；验证会跳过本机 GDB
+                        符号检查。
+                      </p>
+                    )}
+                    {cm && o.targetEnv === "toolchain" && (
+                      <p>
+                        工具链文件负责选择编译器和 sysroot；本页只写入
+                        CMakeToolchain 路径和语言标准。
+                      </p>
+                    )}
+                    {existing && (
+                      <>
+                        <p>
+                          已有工程默认沿用项目设置；开启“指定编译器与语言标准”后，以下
+                          配置才会写入受管 Preset。
+                        </p>
+                        {toggle(
+                          "standardOverride",
+                          "指定编译器与语言标准",
+                          "已有工程默认沿用项目设置，目标级设置优先。",
+                        )}
+                      </>
+                    )}
+                    <div className="compile-options">
+                      <h3>编译选项</h3>
+                      {!existing && (
+                        <>
+                          <div className="grid">
+                            {field("warnings", "编译警告", [
+                              "-Wall",
+                              "-Wall,-Wextra",
+                              "-Wall,-Wextra,-Werror",
+                              ["", "默认"],
+                            ])}
+                            {field("sanitize", "运行时检查", [
+                              ["", "无"],
+                              ["address", "ASan"],
+                              ["undefined", "UBSan"],
+                              ["thread", "TSan"],
+                            ])}
+                            {field(
+                              "defines",
+                              "宏定义",
+                              undefined,
+                              "DEBUG,VERSION=2",
+                            )}
+                            {field(
+                              "includes",
+                              "头文件目录",
+                              undefined,
+                              "inc,lib/include",
+                            )}
+                            {field(
+                              "flags",
+                              "附加编译选项",
+                              undefined,
+                              "-pthread,-fPIC",
+                            )}
+                          </div>
+                          <p>
+                            列表项请用英文逗号分隔。更换工具链时请使用新的构建目录。
+                          </p>
+                        </>
+                      )}
+                      {existing && (
+                        <p>编译选项仅用于新建工程；已有工程沿用项目设置。</p>
+                      )}
+                    </div>
+                  </>
                 )}
               </section>
               <section>
@@ -916,37 +1050,8 @@ function App() {
               </section>
             </div>
             <details>
-              <summary>高级编译与调试选项</summary>
+              <summary>高级调试选项</summary>
               <div className="grid">
-                {!existing && o.mode !== "Make" && (
-                  <>
-                    {field("warnings", "编译警告", [
-                      "-Wall",
-                      "-Wall,-Wextra",
-                      "-Wall,-Wextra,-Werror",
-                      ["", "默认"],
-                    ])}
-                    {field("sanitize", "运行时检查", [
-                      ["", "无"],
-                      ["address", "ASan"],
-                      ["undefined", "UBSan"],
-                      ["thread", "TSan"],
-                    ])}
-                    {field("defines", "宏定义", undefined, "DEBUG,VERSION=2")}
-                    {field(
-                      "includes",
-                      "头文件目录",
-                      undefined,
-                      "inc,lib/include",
-                    )}
-                    {field(
-                      "flags",
-                      "附加编译选项",
-                      undefined,
-                      "-pthread,-fPIC",
-                    )}
-                  </>
-                )}
                 {o.mode !== "Active" &&
                   o.mode !== "CMake" &&
                   field(

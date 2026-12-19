@@ -317,6 +317,77 @@ test("格式化保留静态库循环依赖所需的链接顺序与重复项", { 
   await verify(managed, managed.options, log)
   await run(root, "./build/app", [])
 })
+test(
+  "Linux/ELF 交叉编译使用目标编译器并跳过本机 GDB 检查",
+  { skip: !linux },
+  async (t) => {
+    if (!(await run(tmpdir(), "which", ["arm-linux-gnueabihf-g++"]).catch(() => ""))) {
+      t.skip("未安装 arm-linux-gnueabihf-g++")
+      return
+    }
+    const root = await fixture({ "main.cpp": starter })
+    const p = await setup(root, {
+      targetEnv: "cross",
+      targetTriple: "arm-linux-gnueabihf",
+      compiler: "GCC",
+      directory: "build-arm",
+    })
+    const db = (await read(join(root, "build-arm/compile_commands.json")))!
+    assert.match(db, /arm-linux-gnueabihf-g\+\+/)
+    const preset = (await read(join(root, "CMakePresets.json")))!
+    assert.match(preset, /"CMAKE_SYSTEM_NAME": "Linux"/)
+    assert.match(preset, /"CMAKE_SYSTEM_PROCESSOR": "arm"/)
+    const settings = json(await read(join(root, ".vscode/settings.json")))
+    assert.ok(
+      settings["clangd.arguments"].some(
+        (x: string) =>
+          x.startsWith("--query-driver=/") && x.includes("arm-linux-gnueabihf"),
+      ),
+    )
+    assert.ok(p.versions["arm-linux-gnueabihf-g++"])
+    await assert.rejects(
+      preflight(p, { ...p.options, targetEnv: "native" }),
+      /编译器或工具链已变更/,
+    )
+  },
+)
+test(
+  "自定义 CMake Toolchain 文件负责选择编译器",
+  { skip: !linux },
+  async (t) => {
+    if (!(await run(tmpdir(), "which", ["arm-linux-gnueabihf-g++"]).catch(() => ""))) {
+      t.skip("未安装 arm-linux-gnueabihf-g++")
+      return
+    }
+    const root = await fixture({
+      "main.cpp": starter,
+      "toolchain.cmake": [
+        "set(CMAKE_SYSTEM_NAME Linux)",
+        "set(CMAKE_SYSTEM_PROCESSOR arm)",
+        "set(CMAKE_C_COMPILER arm-linux-gnueabihf-gcc)",
+        "set(CMAKE_CXX_COMPILER arm-linux-gnueabihf-g++)",
+        "",
+      ].join("\n"),
+    })
+    const p = await setup(root, {
+      targetEnv: "toolchain",
+      toolchainFile: "toolchain.cmake",
+      directory: "build-toolchain",
+    })
+    const cache = (await read(join(root, "build-toolchain/CMakeCache.txt")))!
+    assert.match(cache, /CMAKE_TOOLCHAIN_FILE:[^=]+=.+toolchain\.cmake/)
+    const db = (await read(join(root, "build-toolchain/compile_commands.json")))!
+    assert.match(db, /arm-linux-gnueabihf-g\+\+/)
+    const settings = json(await read(join(root, ".vscode/settings.json")))
+    assert.ok(
+      settings["clangd.arguments"].some(
+        (x: string) =>
+          x.startsWith("--query-driver=/") && x.includes("arm-linux-gnueabihf"),
+      ),
+    )
+    assert.equal(p.options.targetEnv, "toolchain")
+  },
+)
 test("受管工程从包管理添加 pkg-config 依赖并构建", { skip: !linux }, async () => {
   const root = await fixture({})
   const p = await setup(root)

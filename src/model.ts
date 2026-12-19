@@ -44,6 +44,11 @@ export const defaults = {
   target: "",
   type: "Executable",
   compiler: "GCC",
+  targetEnv: "native",
+  targetTriple: "",
+  sysroot: "",
+  toolchainFile: "",
+  vcpkgTriplet: "",
   cc: "gcc",
   cxx: "g++",
   c: "11",
@@ -117,3 +122,19 @@ export const mappings: Record<string, string> = {
 }
 export const cVersions = ["90", "99", "11", "17", "23"],
   cppVersions = ["11", "14", "17", "20", "23", "26"]
+
+/** 当前生效的 C/C++ 编译器可执行文件；toolchain 文件模式下由工具链自行选择。 */
+export function compilerBins(o: Options): [string, string] {
+  const env = o.mode === "CMake" ? o.targetEnv : "native"
+  if (env === "toolchain") return ["", ""]
+  if (env === "cross") {
+    const triple = (o.targetTriple ?? "").trim()
+    if (o.compiler === "Clang") return ["clang", "clang++"]
+    if (o.compiler === "GCC")
+      return triple ? [triple + "-gcc", triple + "-g++"] : ["", ""]
+    return [o.cc, o.cxx]
+  }
+  if (o.compiler === "Clang") return ["clang", "clang++"]
+  if (o.compiler === "GCC") return ["gcc", "g++"]
+  return [o.cc, o.cxx]
+}
