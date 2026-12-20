@@ -197,9 +197,9 @@ export function setModuleTargets(
   const entries = model.pkgConfig.filter((x) =>
     x.modules.some((m) => m.value === name),
   )
+  if (!choices.length) return removePkgConfigDependency(model, name)
   if (entries.length > 1 || entries.some((e) => e.modules.length !== 1))
     throw Error("此模块与其他模块共用导入目标，请在 CMake 工程结构中管理")
-  if (!choices.length) return removePkgConfigDependency(model, name)
   const next = entries.length
     ? copy(model)
     : addPkgConfigDependency(model, name, choices[0].target)
@@ -301,6 +301,11 @@ export function removePkgConfigDependency(model: CmakeModel, name: string) {
     removeLinks(
       next,
       removedPrefixes.map((prefix) => "PkgConfig::" + prefix),
+    )
+  if (!next.pkgConfig.length)
+    next.packages = next.packages.filter(
+      (pkg) =>
+        pkg.name !== "PkgConfig" || pkg.args.join(" ") !== "REQUIRED",
     )
   return next
 }

@@ -186,6 +186,48 @@ test("pkg-config 依赖按模块增删并生成独立前缀", () => {
   )
 })
 
+test("移除最后一个 pkg-config 模块会清理 pkg_check_modules 与 PkgConfig 声明", () => {
+  let doc = addPkgConfigDependency(model(), "zlib", "")
+  doc = setModuleTargets(doc, "zlib", [])
+  assert.deepEqual(doc.pkgConfig, [])
+  assert.deepEqual(doc.packages, [])
+  assert.deepEqual(doc.targets[0].links, [])
+
+  // 手工声明的复杂 find_package 不自动删除。
+  doc = addPkgConfigDependency(model(), "zlib", "")
+  doc.packages[0].args = ["CONFIG", "REQUIRED"]
+  doc = setModuleTargets(doc, "zlib", [])
+  assert.deepEqual(doc.pkgConfig, [])
+  assert.equal(doc.packages.length, 1)
+})
+
+test("共享 pkg_check_modules 可以只移除一个模块，最后一个移除后整体清理", () => {
+  let doc = model()
+  doc.packages.push({ name: "PkgConfig", args: ["REQUIRED"], required: true })
+  doc.pkgConfig.push({
+    prefix: "CPPPLUS_0",
+    modules: [{ value: "zlib" }, { value: "openssl" }],
+  })
+  doc.targets[0].links.push({
+    scope: "PRIVATE",
+    value: "PkgConfig::CPPPLUS_0",
+  })
+  let next = setModuleTargets(doc, "zlib", [])
+  assert.deepEqual(next.pkgConfig, [
+    { prefix: "CPPPLUS_0", modules: [{ value: "openssl" }] },
+  ])
+  assert.equal(next.packages.length, 1)
+  assert.ok(
+    next.targets[0].links.some((x) => x.value === "PkgConfig::CPPPLUS_0"),
+  )
+  next = setModuleTargets(next, "openssl", [])
+  assert.deepEqual(next.pkgConfig, [])
+  assert.deepEqual(next.packages, [])
+  assert.ok(
+    !next.targets[0].links.some((x) => x.value === "PkgConfig::CPPPLUS_0"),
+  )
+})
+
 test("未知链接目标给出明确错误", () => {
   assert.throws(
     () => addVcpkgDependency(model(), "fmt fmt::fmt", "missing"),
