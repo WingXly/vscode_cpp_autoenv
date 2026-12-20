@@ -2,6 +2,7 @@
 .addons .item { flex-wrap:wrap; }
 .addons .item > div { min-width:170px; }
 :root {
+  scrollbar-gutter: stable;
   --bg: var(--vscode-editor-background, #15181d);
   --fg: var(--vscode-foreground, #d9dfe6);
   --muted: var(--vscode-descriptionForeground, #99a4b1);
@@ -29,6 +30,7 @@ body {
   background: var(--bg);
 }
 main {
+  width: 100%;
   max-width: 1140px;
   padding: 0 clamp(14px, 4vw, 52px);
   margin: auto;
@@ -163,7 +165,7 @@ nav button {
 nav button.selected {
   border-color: var(--accent);
   color: var(--fg);
-  font-weight: 600;
+  text-shadow: 0.35px 0 currentColor;
 }
 .link {
   display: inline;
@@ -199,7 +201,11 @@ fieldset {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
 }
-.summary button {
+.summary > div {
+  display: flex;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--card);
   flex-direction: column;
   align-items: flex-start;
   justify-content: flex-start;
@@ -209,7 +215,7 @@ fieldset {
   min-width: 0;
   overflow: hidden;
 }
-.summary button > span:first-child {
+.summary > div > span:first-child {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -405,8 +411,9 @@ details p {
 @media (max-width: 510px) {
   .actions:has(button:nth-child(2)) {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: 1fr 1fr 1.3fr;
   }
+  .actions button { padding-inline: 5px; font-size: 12px; }
   .grid,
   .summary {
     grid-template-columns: 1fr;
@@ -558,20 +565,20 @@ details p {
 .snippet { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; padding: 10px; background: var(--vscode-textCodeBlock-background); }
 .link-editor summary { cursor: pointer; margin-bottom: 10px; }
 /* Package manager */
-.package-view .actions button:not(.primary),
+.actions button:not(.primary),
 .packages .env-toggle,
 .dependency-actions button:not(.primary) {
   background: transparent;
   border-color: transparent;
   color: var(--muted);
 }
-.package-view .actions button:not(.primary):hover,
+.actions button:not(.primary):hover,
 .packages .env-toggle:is(:hover,[aria-expanded=true]),
 .dependency-actions button:not(.primary):hover {
   color: var(--fg);
   background: var(--hover);
 }
-.package-view .actions button:not(.primary) { padding-inline: 6px; }
+.actions button:not(.primary) { padding-inline: 6px; }
 .target-platform, .package-bar, .package-search, .card-title,
 .dependency-state, .dependency-actions, .target-link, .package-filter {
   display: flex;
@@ -655,9 +662,6 @@ details p {
   text-align: center;
 }
 .package-empty .codicon { font-size: 22px; opacity: .65; }
-.extra-packages { background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; margin:0; }
-.extra-packages summary { color: var(--muted); font-size: 12px; padding: 12px 16px; }
-.extra-packages[open] summary { background: var(--bg); }
 .dependency + .dependency { border-top: 1px solid var(--line); }
 .dependency-row {
   display: grid;
@@ -681,7 +685,6 @@ details p {
 .dependency-state { font-size: 12px; justify-self:end; }
 .target-link { color: var(--fg); min-width:0; }
 .target-link .codicon { color: var(--green); font-size: 14px; }
-.target-link span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: min(14ch, 23vw); }
 .packages .needs-attention { font: inherit; font-size: 12px; color: var(--vscode-editorWarning-foreground,#e2b453); }
 .dependency-body { padding: 12px 16px; background: var(--bg); overflow-wrap: anywhere; }
 .dependency-body > p { margin: 0 0 8px; }
@@ -695,13 +698,50 @@ details p {
 .dependency-actions { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
 .dependency-actions button:not(.primary) { padding: 3px 7px; min-height: 26px; font-size: 12px; }
 .dependency-actions .remove-package:hover { color: var(--vscode-errorForeground,#fb8181); }
-.system-heading { border-block: 1px solid var(--line); margin:0; padding: 10px 16px; background:var(--bg); color:var(--muted); font-size:12px; font-weight: 500; }
+.installed-filter, .package-pages, .source-name {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.installed-filter {
+  flex: 1;
+  max-width: 158px;
+  min-width: 104px;
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted);
+  background: var(--bg);
+}
+.installed-filter:focus-within { border-color: var(--accent); }
+.installed-filter input {
+  padding: 0;
+  min-height: 26px;
+  background: none;
+  border: none;
+  font-size: 12px;
+  outline: none;
+}
+.dependency-cards .card-title { min-height: 61px; }
+.package-pages {
+  border-top: 1px solid var(--line);
+  justify-content: center;
+  padding: 6px 12px;
+}
+.package-pages button { background: transparent; border-color: transparent; padding: 5px; }
+.package-pages button:enabled:hover { background: var(--hover); }
+.package-pages small { min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; }
+.package-source + .package-source { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.source-name { font-size: 12px; flex-wrap: wrap; gap: 3px 8px; }
+.source-name:not(:last-child) { margin-bottom: 10px; }
+.catalog-note { margin: 8px 16px; }
 @media (max-width: 790px) {
   .dependency-cards { grid-template-columns:minmax(0,1fr); }
 }
 @media (max-width: 520px) {
-  .package-view nav { gap: 4px; justify-content: space-between; }
-  .package-view nav button { padding-inline: 2px; }
+  nav { gap: 4px; justify-content: space-between; }
+  nav button { padding-inline: 2px; }
   .package-bar { gap: 6px; }
   .package-bar .env-toggle { width:34px; }
   .package-bar .env-toggle span {display:none;}
@@ -713,7 +753,7 @@ details p {
   .package-search button { width:26px; }
 }
 @media (max-width: 370px) {
-  .package-view nav button .codicon { display: none; }
+  nav button .codicon, .actions button:not(.primary) .codicon { display: none; }
 }
 .target-links { min-width: 0; }
 .link-notice.warn { white-space: normal; overflow-wrap:anywhere; margin-top: 6px; flex-wrap: wrap; }

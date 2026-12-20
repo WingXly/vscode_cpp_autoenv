@@ -1,3 +1,4 @@
+import { libraryLists, type Library, type PackageCatalog } from "./catalog"
 import { editLinks, bindDependency, linkMessages, mappingFor } from "./linking"
 import { portRequirements } from "./platform"
 import { aptPorts, portForModule, systemMatch } from "./providers"
@@ -35,9 +36,8 @@ const tabs = [
   ["project", "settings-gear", "工程配置"],
   ["cmake", "type-hierarchy", "CMake 工程结构"],
   ["packages", "package", "包管理器"],
-  ["tools", "tools", "工具链"],
 ] as const
-type Tab = (typeof tabs)[number][0] | "extensions"
+type Tab = (typeof tabs)[number][0] | "extensions" | "tools"
 const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
@@ -664,18 +664,194 @@ function PackageDisclosure({
   )
 }
 
+function LibraryCards({
+  project,
+  options,
+  doc,
+  catalog,
+  editing,
+  edit,
+  details,
+  missing,
+}: {
+  project: Project
+  options: Options
+  doc: CmakeModel | null
+  catalog?: PackageCatalog
+  editing: string
+  edit: (key: string) => void
+  details: (name: string, provider: Manager) => React.ReactNode
+  missing: Set<string>
+}) {
+  const lists = React.useMemo(
+    () => libraryLists(project, options, doc, catalog),
+    [project, options, doc, catalog],
+  )
+  const [query, filter] = useState("")
+  const [page, turn] = useState(0)
+  const term = query.trim().toLowerCase()
+  const rows = term
+    ? lists.installed.filter(
+        (row) =>
+          row.name.toLowerCase().includes(term) ||
+          row.sources.some((s) => s.detail.toLowerCase().includes(term)),
+      )
+    : lists.installed
+  const size = 10
+  const pages = Math.ceil(rows.length / size)
+  const index = Math.min(page, Math.max(0, pages - 1))
+  function row(pkg: Library, used: boolean) {
+    const key = (used ? "project:" : "installed:") + pkg.name
+    const open = editing === key
+    const pending = used && missing.has(pkg.name)
+    return (
+      <PackageDisclosure
+        key={key}
+        name={pkg.name}
+        open={open}
+        summary={
+          pending ? <span className="needs-attention">待安装</span> : null
+        }
+        onToggle={() => edit(open ? "" : key)}
+      >
+        {open && (
+          <>
+            {pkg.targets.length > 0 ? (
+              <p className="target-link">
+                {icon("link")}
+                {pkg.targets.join("、")}
+              </p>
+            ) : (
+              used && <p>已声明，未链接目标</p>
+            )}
+            {[...new Set(pkg.sources.map((s) => s.kind))].map((kind) => (
+              <div className="package-source" key={kind}>
+                <div className="source-name">
+                  <b>{kind}</b>
+                  <small>
+                    {pkg.sources
+                      .filter((s) => s.kind === kind)
+                      .map((s) => s.detail)
+                      .filter(Boolean)
+                      .join(" / ")}
+                  </small>
+                </div>
+                {(kind === "vcpkg" || kind === "pkg-config") &&
+                  options.mode === "CMake" &&
+                  details(pkg.name, kind)}
+              </div>
+            ))}
+          </>
+        )}
+      </PackageDisclosure>
+    )
+  }
+  return (
+    <div className="dependency-cards">
+      <section aria-label="项目依赖">
+        <div className="card-title">
+          <h2>{icon("checklist")}项目依赖</h2>
+          <span className="count">{lists.project.length}</span>
+        </div>
+        {lists.project.length ? (
+          lists.project.map((pkg) => row(pkg, true))
+        ) : (
+          <div className="package-empty">
+            {icon("checklist")}搜索库名，添加第一个依赖
+          </div>
+        )}
+      </section>
+      <section aria-label="已安装的包">
+        <div className="card-title">
+          <h2>{icon("package")}已安装的包</h2>
+          <span className="count">
+            {catalog ? lists.installed.length : "…"}
+          </span>
+          <label className="installed-filter">
+            {icon("filter")}
+            <input
+              type="search"
+              aria-label="筛选已安装的包"
+              placeholder="筛选包名"
+              value={query}
+              onChange={(e) => {
+                filter(e.target.value)
+                turn(0)
+                if (editing.startsWith("installed:")) edit("")
+              }}
+            />
+          </label>
+        </div>
+        {!!catalog?.unavailable.length && (
+          <p className="catalog-note">
+            {catalog.unavailable.join("、")} 未能读取
+          </p>
+        )}
+        {rows
+          .slice(index * size, (index + 1) * size)
+          .map((pkg) => row(pkg, false))}
+        {!rows.length && (
+          <div className="package-empty">
+            {!catalog
+              ? "正在读取已安装的包…"
+              : term
+                ? "没有匹配的包"
+                : "暂未检测到已安装的包"}
+          </div>
+        )}
+        {pages > 1 && (
+          <div className="package-pages">
+            <button
+              aria-label="上一页"
+              disabled={!index}
+              onClick={() => turn(index - 1)}
+            >
+              {icon("chevron-left")}
+            </button>
+            <small>
+              {index + 1} / {pages}
+            </small>
+            <button
+              aria-label="下一页"
+              disabled={index + 1 >= pages}
+              onClick={() => turn(index + 1)}
+            >
+              {icon("chevron-right")}
+            </button>
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}
+
 function App() {
   const [items, inventory] = useState<Inventory>({})
   const [p, set] = useState<Project>(),
     [o, opts] = useState(defaults),
     [tab, go] = useState<Tab>("project"),
     [busy, wait] = useState(true),
-    [error, fail] = useState(""),
+    [error, startupError] = useState(""),
     [files, show] = useState<any[] | null>(null)
+  const fail = (message: string) =>
+    host.postMessage({ type: "notice", message })
   const [aptLinks, queueApt] = useState<
     { root: string; target: string; module: string; pkg: Package }[]
   >([])
   const [response, respond] = useState<LinkResponse>()
+  const [catalog, setCatalog] = useState<PackageCatalog>()
+  const [revision, refresh] = useState(0)
+  const request = React.useRef(0)
+  useEffect(() => {
+    if (tab !== "packages" || !p) return
+    const id = ++request.current
+    host.postMessage({
+      type: "packageCatalog",
+      root: p.root,
+      vcpkg: o.vcpkg,
+      request: id,
+    })
+  }, [tab, p?.root, o.vcpkg, revision])
   const [editing, edit] = useState("")
   const [doc, setDoc] = useState<CmakeModel | null>(null)
   const [searchOpen, showSearch] = useState(false)
@@ -691,7 +867,7 @@ function App() {
   const send = (type: string, data: any = {}) => {
     if (busy) return
     wait(true)
-    fail("")
+    startupError("")
     host.postMessage({
       type,
       options: o,
@@ -756,7 +932,6 @@ function App() {
   const editDoc = (next: CmakeModel) => {
     setDoc(next)
     show(null)
-    fail("")
   }
   useEffect(() => {
     if (busy || !aptLinks.length) return
@@ -807,6 +982,7 @@ function App() {
           filter(false)
           source("自动")
         }
+        setCatalog(undefined)
         current = data
         setCustom(
           !!data.options.assetMirror &&
@@ -815,10 +991,29 @@ function App() {
       }
       if (type === "aptLinked" && data.root === current?.root)
         queueApt((q) => [...q, data])
+      if (type === "refreshCatalog" && data === current?.root)
+        refresh((n) => n + 1)
+      if (
+        type === "packageCatalog" &&
+        data.root === current?.root &&
+        request.current === data.request
+      ) {
+        setCatalog(data.catalog)
+        if (!data.catalog.unavailable.includes("pkg-config"))
+          set(
+            (prev) =>
+              prev && {
+                ...prev,
+                availableModules: data.catalog.modules.map(
+                  (m: { name: string }) => m.name,
+                ),
+              },
+          )
+      }
       if (type === "inventory") inventory(data)
-      if (type === "extensions") go("extensions")
+      if (type === "extensions" || type === "tools") go(type)
       if (type === "dashboard")
-        go((tab) => (tab === "extensions" ? "project" : tab))
+        go((tab) => (tab === "extensions" || tab === "tools" ? "project" : tab))
       if (type === "vcpkgCheck" && data.workspace === current?.root)
         set((prev) =>
           prev
@@ -836,7 +1031,10 @@ function App() {
         setDoc(data.cmake ?? null)
         show(null)
       }
-      if (type === "project" || type === "failed") respond(undefined)
+      if (type === "project" || type === "failed") {
+        refresh((n) => n + 1)
+        respond(undefined)
+      }
       if (type === "linkEdit" && data.root === current?.root) {
         respond({ target: data.target, error: data.error })
         if (!data.error) {
@@ -874,7 +1072,10 @@ function App() {
         show(null)
       }
       if (type === "busy") wait(data)
-      if (type === "error") fail(data)
+      if (type === "error") {
+        if (current) fail(data)
+        else startupError(data)
+      }
       if (type === "preview") show(data)
       if (type === "results") found(data)
     }
@@ -989,9 +1190,6 @@ function App() {
                 >
                   {icon("diff")} 变更预览
                 </button>
-                <button disabled={busy} onClick={() => send("apply")}>
-                  应用配置
-                </button>
                 <button
                   disabled={busy}
                   className="primary"
@@ -1042,9 +1240,6 @@ function App() {
     o.targetEnv === "native" ? environment?.native : o.vcpkgTriplet.trim()
   const localPackages =
     environment?.installed.filter((pkg) => pkg.triplet === triplet) ?? []
-  const extraPackages = localPackages.filter(
-    (pkg) => !o.ports.includes(pkg.name),
-  )
   const versionsHere = new Map(
     localPackages.map((pkg) => [pkg.name, pkg.version]),
   )
@@ -1072,9 +1267,6 @@ function App() {
     }),
   )
   const missingPorts = o.ports.filter((name) => portStates.get(name)?.missing)
-  const unresolvedPorts = o.ports.filter(
-    (name) => portStates.get(name)?.unresolved,
-  )
   const expiredTargets =
     cm && !p.existing && doc
       ? [
@@ -1139,19 +1331,18 @@ function App() {
       linkChoices,
     })
     edit("")
-    fail("")
   }
   function packageRow(
     name: string,
     provider: Manager,
     {
-      location = "manifest",
+      location = "search",
       description = "",
       version = "",
       cmakeHint = "",
       owner = "",
     }: {
-      location?: "manifest" | "installed" | "search"
+      location?: "detail" | "search"
       description?: string
       version?: string
       cmakeHint?: string
@@ -1160,7 +1351,6 @@ function App() {
   ) {
     if (!doc) return null
     const searchResult = location === "search"
-    const installedRow = location === "installed"
     const system = provider === "pkg-config"
     const key = system ? "pkg:" + name : name
     const port = system ? portForModule(name) : name
@@ -1238,28 +1428,17 @@ function App() {
         fail((e as Error).message)
       }
     }
-    const targetNames = [...new Set(targets.map((x) => x.target))].join("、")
-    const summary =
-      installedRow && (available || !system) ? (
-        linked ? (
-          <span className="target-link" title={targetNames}>
-            {icon("link")}
-            <span>{targetNames}</span>
-          </span>
-        ) : (
-          "未链接"
-        )
-      ) : (
-        <span
-          className={
-            state?.missing || state?.unresolved || (system && !available)
-              ? "needs-attention"
-              : ""
-          }
-        >
-          {status}
-        </span>
-      )
+    const summary = (
+      <span
+        className={
+          state?.missing || state?.unresolved || (system && !available)
+            ? "needs-attention"
+            : ""
+        }
+      >
+        {status}
+      </span>
+    )
     const open = editing === editorKey
     const original = p?.linkBase && linkedTargets(p.linkBase, libs).length > 0
     const canLink =
@@ -1280,20 +1459,17 @@ function App() {
       : system || available || declared
         ? "添加到项目"
         : "安装并链接"
-    return (
-      <PackageDisclosure
-        key={editorKey}
-        name={name}
-        open={open}
-        onToggle={() => edit(open ? "" : editorKey)}
-        meta={
-          searchResult
-            ? [version, owner || provider].filter(Boolean).join(" · ")
-            : version
-        }
-        summary={pendingRemoval ? "待移除" : summary}
-        description={description}
-      >
+    const body = (
+      <>
+        {!searchResult && (!available || pendingRemoval) && (
+          <p>
+            {pendingRemoval
+              ? "待移除"
+              : !system && !declared
+                ? "当前项目环境未安装"
+                : summary}
+          </p>
+        )}
         {hostOnly ? (
           <p className="warn">交叉编译需要目标系统的模块。</p>
         ) : existingImport ? (
@@ -1359,6 +1535,20 @@ function App() {
             )}
           </div>
         )}
+      </>
+    )
+    if (!searchResult) return body
+    return (
+      <PackageDisclosure
+        key={editorKey}
+        name={name}
+        open={open}
+        onToggle={() => edit(open ? "" : editorKey)}
+        meta={version}
+        summary={pendingRemoval ? "待移除" : summary}
+        description={description}
+      >
+        {body}
       </PackageDisclosure>
     )
   }
@@ -1466,30 +1656,28 @@ function App() {
       <strong>{nameOf(p.root)}</strong>
     )
   return (
-    <main
-      className={tab === "packages" ? "package-view" : undefined}
-      aria-busy={busy}
-    >
+    <main aria-busy={busy}>
       {top}
       <nav>
-        {tabs
-          .filter(([id]) => id !== "cmake" || cm)
-          .map(([id, ico, label]) => (
-            <button
-              className={id === tab ? "selected" : ""}
-              key={label}
-              onClick={() => go(id)}
-            >
-              {icon(ico)} {label}
-            </button>
-          ))}
+        {tab === "tools" ? (
+          <button onClick={() => go("project")}>
+            {icon("arrow-left")} 返回开发面板
+          </button>
+        ) : (
+          tabs
+            .filter(([id]) => id !== "cmake" || cm)
+            .map(([id, ico, label]) => (
+              <button
+                className={id === tab ? "selected" : ""}
+                key={label}
+                onClick={() => go(id)}
+              >
+                {icon(ico)} {label}
+              </button>
+            ))
+        )}
       </nav>
       {busy && <div className="progress" />}
-      {error && (
-        <div className="error" role="alert">
-          {error}
-        </div>
-      )}
       <fieldset disabled={busy}>
         <div className="row project">
           {icon("folder-opened")}
@@ -1543,10 +1731,10 @@ function App() {
           <>
             <div className="summary">
               {[...new Set(summary)].map((key) => (
-                <button key={key} title={key} onClick={() => go("tools")}>
+                <div key={key} title={key}>
                   <span>{key}</span>
                   {badge(p.versions[key])}
-                </button>
+                </div>
               ))}
             </div>
             <div className="layout">
@@ -1693,7 +1881,7 @@ function App() {
                       )}
                     {!(cm && o.targetEnv === "toolchain") && (
                       <button type="button" onClick={() => send("probe")}>
-                        {icon("search")} 检测工具链
+                        {icon("search")} 检测编译器
                       </button>
                     )}
                     <div className="grid">
@@ -2077,9 +2265,6 @@ function App() {
                     backend === "vcpkg") && (
                     <p className="warn">
                       vcpkg · {check?.message ?? "路径已更改，待检测"}
-                      <button className="link" onClick={() => go("tools")}>
-                        查看工具链
-                      </button>
                     </p>
                   )}
                 {lockedLinks && (
@@ -2087,92 +2272,23 @@ function App() {
                     未托管工程 · 可安装依赖，链接片段需手动合并。
                   </p>
                 )}
-                <div className="dependency-cards">
-                  <section aria-label="依赖清单">
-                    <div className="card-title">
-                      <h2>{icon("checklist")}依赖清单</h2>
-                      <span className="count">{o.ports.length}</span>
-                      <span className="spacer" />
-                      {!!(missingPorts.length || unresolvedPorts.length) ? (
-                        <small className="needs-attention">
-                          {[
-                            missingPorts.length
-                              ? missingPorts.length + " 待安装"
-                              : "",
-                            unresolvedPorts.length
-                              ? unresolvedPorts.length + " 待确认"
-                              : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </small>
-                      ) : (
-                        <small>vcpkg.json</small>
-                      )}
-                    </div>
-                    {o.ports.length ? (
-                      o.ports.map((name) => packageRow(name, "vcpkg"))
-                    ) : (
-                      <div className="package-empty">
-                        {icon("checklist")}搜索库名，添加第一个依赖
-                      </div>
-                    )}
-                  </section>
-                  <section aria-label="已安装依赖">
-                    <div className="card-title">
-                      <h2>{icon("package")}已安装依赖</h2>
-                      <span className="count">{localPackages.length}</span>
-                      <span className="spacer" />
-                      <small>.venv_cxx</small>
-                    </div>
-                    {o.ports
-                      .filter((name) => versionsHere.has(name))
-                      .map((name) =>
-                        packageRow(name, "vcpkg", {
-                          location: "installed",
-                          version: versionsHere.get(name),
-                        }),
-                      )}
-                    {extraPackages.length > 0 && (
-                      <details
-                        className="extra-packages"
-                        open={o.ports.length === 0}
-                      >
-                        <summary>清单外的包 · {extraPackages.length}</summary>
-                        {extraPackages.map((pkg) =>
-                          packageRow(pkg.name, "vcpkg", {
-                            location: "installed",
-                            version: pkg.version,
-                          }),
-                        )}
-                      </details>
-                    )}
-                    {!localPackages.length && !o.system.length && (
-                      <div className="package-empty">
-                        {icon("package")}
-                        {o.ports.length
-                          ? "应用配置后查看安装结果"
-                          : "当前环境暂无依赖"}
-                      </div>
-                    )}
-                    {!!o.system.length && (
-                      <>
-                        <h3 className="system-heading">
-                          系统链接 · pkg-config
-                        </h3>
-                        {o.system.map((name) =>
-                          packageRow(name, "pkg-config", {
-                            location: "installed",
-                          }),
-                        )}
-                      </>
-                    )}
-                  </section>
-                </div>
               </>
             ) : (
               <p>切换到 CMake 模式即可链接依赖。</p>
             )}
+            <LibraryCards
+              key={p.root}
+              project={p}
+              options={o}
+              doc={cm ? doc : null}
+              catalog={catalog}
+              editing={editing}
+              edit={edit}
+              missing={new Set(missingPorts)}
+              details={(name, provider) =>
+                packageRow(name, provider, { location: "detail" })
+              }
+            />
           </div>
         )}
         {tab === "tools" && (

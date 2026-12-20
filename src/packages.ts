@@ -1,3 +1,4 @@
+import type { PackageCatalog } from "./catalog"
 import { combinedResults, portForModule } from "./providers"
 import { join } from "node:path"
 import { readdir, stat } from "node:fs/promises"
@@ -117,9 +118,56 @@ export function moduleOwners(files: string, visible: string[], arch: string) {
   return owners
 }
 
+export async function packageCatalog(
+  root: string,
+  vcpkg: string,
+): Promise<PackageCatalog> {
+  const unavailable: string[] = []
+  const [apt, modules, global] = await Promise.all([
+    installedDebian(root).catch(() => {
+      unavailable.push("APT")
+      return []
+    }),
+    systemPackages(root).catch(() => {
+      unavailable.push("pkg-config")
+      return []
+    }),
+    vcpkg
+      ? read(join(vcpkg, "installed", "vcpkg", "status"))
+          .then(installedPackages)
+          .catch(() => {
+            unavailable.push("vcpkg")
+            return []
+          })
+      : [],
+  ])
+  return {
+    apt,
+    modules: modules.map(({ name, owner }) => ({ name, owner })),
+    global,
+    unavailable,
+  }
+}
+
+async function installedDebian(root: string) {
+  const output = await run(
+    root,
+    "dpkg-query",
+    ["-W", "-f=${db:Status-Status} ${Package} ${Version} ${Architecture}\\n"],
+    8000,
+  )
+  return output
+    .split("\n")
+    .filter((line) => line.startsWith("installed "))
+    .map((line) => {
+      const [, name, version, arch] = line.split(" ")
+      return { name, version, arch }
+    })
+}
+
 async function systemPackages(root: string) {
   const [list, files, arch] = await Promise.all([
-    run(root, "pkg-config", ["--list-all"]),
+    run(root, "pkg-config", ["--list-all"], 8000),
     run(root, "dpkg-query", ["-S", "*/pkgconfig/*.pc"], 8000).catch(() => ""),
     run(root, "dpkg", ["--print-architecture"]).catch(() => ""),
   ])
@@ -237,18 +285,8 @@ export async function search(
       q.trim() ||
       "libfmt-dev|libspdlog-dev|nlohmann-json3-dev|libopencv-dev|libboost-dev|libssl-dev"
     if (!/^[\w.+|-]{1,90}$/.test(terms)) throw Error("请输入包名或关键词")
-    const pkgs = await run(root, "dpkg-query", [
-      "-W",
-      "-f=${db:Status-Status} ${Package} ${Version}\\n",
-    ])
     const db = new Map(
-      pkgs
-        .split("\n")
-        .filter((x) => x.startsWith("installed "))
-        .map((x) => {
-          const [, n, v] = x.split(" ")
-          return [n, v]
-        }),
+      (await installedDebian(root)).map(({ name, version }) => [name, version]),
     )
     if (installed) {
       for (const [name, version] of db)

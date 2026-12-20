@@ -28,7 +28,13 @@ import {
 } from "./cmaketools"
 import { ConfigurationFailed, firstConfigurePreset } from "./presets"
 import { editLinks } from "./linking"
-import { aptCommand, aptPreview, search, usageFor } from "./packages"
+import {
+  aptCommand,
+  aptPreview,
+  search,
+  usageFor,
+  packageCatalog,
+} from "./packages"
 import { Project, Options, pack, tools, envFolder } from "./model"
 const title = "C/C++ Extension Pack++"
 export function activate(ctx: v.ExtensionContext) {
@@ -512,7 +518,9 @@ export function activate(ctx: v.ExtensionContext) {
       case "apt": {
         const parts = aptCommand(m.action, m.name)
         if (!m.link || m.action !== "install") {
-          await terminal(parts, root)
+          await terminal(parts, root, async () => {
+            if (project === p) void send("refreshCatalog", root)
+          })
           break
         }
         const targets: string[] = m.cmake.targets.map(
@@ -526,6 +534,7 @@ export function activate(ctx: v.ExtensionContext) {
               })
         if (!target) break
         await terminal(parts, root, async () => {
+          if (project === p) void send("refreshCatalog", root)
           const pkg = (await search(root, o, "APT", m.name, true)).find(
             (x) => x.name === m.name,
           )
@@ -617,8 +626,11 @@ export function activate(ctx: v.ExtensionContext) {
       }
     }
   }
+  let latestCatalog = 0
   async function dispatch(m: any) {
     if (m.type === "dashboard") return void open()
+    if (m.type === "notice" && typeof m.message === "string")
+      return v.window.showErrorMessage(m.message)
     if (m.type === "install") return installer.request(m.id)
     if (m.type === "inventory") return installer.refresh()
     if (m.type === "details" && Object.hasOwn(pack, m.id))
@@ -626,6 +638,24 @@ export function activate(ctx: v.ExtensionContext) {
     if (m.type === "reload")
       return v.commands.executeCommand("workbench.action.reloadWindow")
     if (m.type === "scan") installer.refresh()
+    if (m.type === "packageCatalog") {
+      const p = project
+      if (
+        !p ||
+        p.root !== m.root ||
+        !roots().includes(p.root) ||
+        !v.workspace.isTrusted ||
+        process.platform !== "linux"
+      )
+        return
+      const request = ++latestCatalog
+      const catalog = await packageCatalog(p.root, m.vcpkg)
+      if (project !== p || request !== latestCatalog) return
+      if (!catalog.unavailable.includes("pkg-config"))
+        p.availableModules = catalog.modules.map((m) => m.name)
+      void send("packageCatalog", { root: p.root, request: m.request, catalog })
+      return
+    }
     if (m.type === "model") {
       // 新建工程的“CMake 工程结构”只是需求预览，不落盘。
       if (
@@ -654,13 +684,14 @@ export function activate(ctx: v.ExtensionContext) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       log("✗ " + msg)
-      void send(
-        "error",
-        e instanceof ConfigurationFailed
-          ? e.message
-          : msg.split(/\r?\n/)[0].slice(0, 160) + " · 详情见终端",
-      )
-      if (!panel) void v.window.showErrorMessage(msg)
+      const notice =
+        e instanceof ConfigurationFailed || !msg.includes("\n")
+          ? msg
+          : m.type === "validate" || m.type === "verify"
+            ? "项目验证失败，详情见终端"
+            : "操作失败，详情见终端"
+      if (!project) void send("error", notice)
+      else void v.window.showErrorMessage(notice)
     } finally {
       busy = false
       void send("busy", false)
@@ -671,7 +702,11 @@ export function activate(ctx: v.ExtensionContext) {
       panel.reveal()
       installer.refresh()
       if (initial === "extensions") return send("extensions")
-      void send("dashboard")
+      void send(initial === "tools" ? "tools" : "dashboard")
+      if (initial === "tools") {
+        if (!project) return dispatch({ type: "scan" })
+        return
+      }
       if (initial !== "scan" || !project) return dispatch({ type: initial })
       return
     }
@@ -708,11 +743,13 @@ export function activate(ctx: v.ExtensionContext) {
         )
         return send("busy", false)
       }
-      return dispatch({ type: initial })
+      if (initial === "tools") void send("tools")
+      return dispatch({ type: initial === "tools" ? "scan" : initial })
     })
     web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; font-src ${web.cspSource}; script-src 'nonce-${nonce}'"><link rel="stylesheet" href="${uri("web.css")}"></head><body><div id="root"></div><script nonce="${nonce}" src="${uri("web.js")}"></script></body></html>`
   }
   register("open", () => open())
+  register("tools", () => open("tools"))
   register("extensions", () => open("extensions"))
   for (const cmd of ["verify", "undo", "batch"]) register(cmd, () => open(cmd))
 }
