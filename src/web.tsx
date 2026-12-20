@@ -1,3 +1,4 @@
+import { portRequirements } from "./platform"
 import { aptPorts, portForModule, systemMatch } from "./providers"
 import { proxies } from "./mirror"
 import { linkSnippet } from "./deps"
@@ -485,7 +486,7 @@ function LinkEditor({
       )}
       <p>
         {manual
-          ? "未托管工程 · 请在定义目标的 CMakeLists.txt 中手动合并片段，沿用原有链接语法。不会写入清单或安装软件。"
+          ? "未托管工程 · 此片段只供手动合并。需要 vcpkg 库时，请先选「仅安装」并应用配置。"
           : "勾选要链接的工程目标，取消勾选即可解除链接。保存后点击「应用配置」写入工程。"}
       </p>
       {model.targets.map((t) => {
@@ -852,25 +853,72 @@ function App() {
   const versionsHere = new Map(
     localPackages.map((pkg) => [pkg.name, pkg.version]),
   )
-  const missingPorts = o.ports.filter(
-    (name) => !versionsHere.has(name) && !p.conditionalPorts?.includes(name),
+  const installedHere =
+    environment?.installedByTarget?.[triplet ?? ""] ?? localPackages
+  const portStates = new Map(
+    o.ports.map((name) => {
+      const { required, unknown } = portRequirements(
+        p,
+        name,
+        triplet ?? "",
+        environment?.host ?? environment?.native ?? "",
+      )
+      const absent = (t: string) =>
+        !installedHere.some((pkg) => pkg.name === name && pkg.triplet === t)
+      return [
+        name,
+        {
+          missing: required.some(absent),
+          unresolved: unknown.some(absent),
+          skip: !required.length && !unknown.length,
+          hostOnly: ![...required, ...unknown].includes(triplet ?? ""),
+        },
+      ]
+    }),
   )
+  const missingPorts = o.ports.filter((name) => portStates.get(name)?.missing)
+  const unresolvedPorts = o.ports.filter(
+    (name) => portStates.get(name)?.unresolved,
+  )
+  const expiredTargets =
+    cm && !p.existing && doc
+      ? [
+          ...new Set(
+            [
+              o.linkTarget,
+              ...Object.values(o.linkChoices ?? {})
+                .flat()
+                .map((c) => c.target),
+            ].filter(
+              (name) => name && !doc.targets.some((t) => t.name === name),
+            ),
+          ),
+        ]
+      : []
   const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
   const lockedLinks = !!(p.existing && !p.managed)
   function portChange(name: string, remove: boolean) {
-    if (!doc || lockedLinks) return
+    if (!doc || (remove && lockedLinks && p?.options.ports.includes(name)))
+      return
     const links = { ...o.links },
       linkChoices = { ...o.linkChoices }
-    if (remove) {
+    if (remove && !p?.options.ports.includes(name) && lockedLinks) {
+      delete links[name]
+    } else if (remove) {
       const text = links[name] || mappings[name] || ""
       try {
         const libs = mapping(text)?.libs ?? []
         if (linkedTargets(doc, libs).length)
           throw Error("请先解除 " + name + " 的工程链接")
         // Also reject removal if another library from the same namespace remains.
-        removeVcpkgDependency(doc, text)
-        if (doc.packages.some((x) => x.name === mapping(text)?.pkg))
+        const next = removeVcpkgDependency(
+          doc,
+          text,
+          !!links[name] || !!p?.managed,
+        )
+        if (next.packages.some((x) => x.name === mapping(text)?.pkg))
           throw Error("工程仍声明了该依赖，请先检查 find_package")
+        editDoc(next)
       } catch (e) {
         fail((e as Error).message)
         return
@@ -930,22 +978,31 @@ function App() {
     const libs = initial.trim().split(/\s+/).slice(1)
     const targets = linkedTargets(doc, libs)
     const linked = targets.length > 0
+    const state = system ? undefined : portStates.get(name)
     const available = system
       ? searchResult ||
         !!p?.availableModules?.includes(name) ||
         (backend === "pkg-config" && results.some((x) => x.name === name))
-      : versionsHere.has(name)
+      : state
+        ? !state.missing && !state.skip && !state.unresolved
+        : versionsHere.has(name)
     const status = system
       ? available
         ? "系统已安装"
         : "系统未检测到"
-      : versionsHere.has(name)
-        ? "已安装 " + versionsHere.get(name)
-        : p?.conditionalPorts?.includes(name)
-          ? "条件依赖或主机工具"
-          : declared
+      : state?.skip
+        ? "不适用当前平台"
+        : state?.unresolved
+          ? "平台条件待确认"
+          : state?.missing
             ? "待安装"
-            : "未安装"
+            : state?.hostOnly
+              ? "主机工具已安装"
+              : versionsHere.has(name)
+                ? "已安装 " + versionsHere.get(name)
+                : declared
+                  ? "待安装"
+                  : "未安装"
     const save = (value: string, choices: LinkChoice[]) => {
       try {
         if (choices.length && (conflict || hostOnly))
@@ -1025,16 +1082,15 @@ function App() {
             </small>
           </div>
           <span className={available ? "good" : "muted"}>{status}</span>
-          {!system && !declared && !lockedLinks && !conflict && (
-            <button
-              disabled={lockedLinks}
-              onClick={() => portChange(name, false)}
-            >
+          {!system && !declared && !conflict && (
+            <button onClick={() => portChange(name, false)}>
               {versionsHere.has(name) ? "加入清单" : "仅安装"}
             </button>
           )}
           <button
-            disabled={hostOnly || conflict || !doc.targets.length}
+            disabled={
+              hostOnly || conflict || state?.hostOnly || !doc.targets.length
+            }
             onClick={() => edit(editing === editorKey ? "" : editorKey)}
           >
             {lockedLinks
@@ -1050,6 +1106,12 @@ function App() {
               解除链接
             </button>
           )}
+          {!system &&
+            declared &&
+            lockedLinks &&
+            !p?.options.ports.includes(name) && (
+              <button onClick={() => portChange(name, true)}>取消添加</button>
+            )}
           {!system && declared && !lockedLinks && (
             <button
               disabled={lockedLinks || linked}
@@ -1195,6 +1257,12 @@ function App() {
             {p.source.length} 个源文件 · {p.entries.length} 个入口
           </small>
         </div>
+        {!!expiredTargets.length && (
+          <p className="warn">
+            已忽略失效的链接目标 {expiredTargets.join("、")}
+            ，请在包管理器中重新选择目标。
+          </p>
+        )}
         {tab === "cmake" &&
           cm &&
           (doc ? (
@@ -1486,6 +1554,15 @@ function App() {
                     "生成受管 CMake Presets",
                     "新建或受管工程推荐开启；已有工程默认沿用其 CMake Tools 配置。",
                   )}
+                {cm &&
+                  p.hasPresets &&
+                  !o.preset &&
+                  (o.useVcpkg || o.ports.length > 0) && (
+                    <p className="warn">
+                      使用 .venv_cxx 请开启「生成受管 CMake
+                      Presets」，核对工具链及构建目录。原有自定义预设将保留。
+                    </p>
+                  )}
                 {toggle(
                   "extras",
                   "补全工程辅助文件",
@@ -1566,11 +1643,19 @@ function App() {
                   {triplet || "请在工程配置填写 vcpkg 目标 triplet"} · 已安装{" "}
                   {localPackages.length} 个包（含间接依赖） · 清单{" "}
                   {o.ports.length} 项 · 缺少 {missingPorts.length} 项
+                  {!!unresolvedPorts.length &&
+                    " · 平台条件待确认 " + unresolvedPorts.join("、")}
                 </p>
                 <p>
                   vcpkg 下载 · {o.assetMirror || "默认源"}
                   {o.systemBinaries ? " · 使用系统工具" : ""}
                 </p>
+                {p.hasPresets && !o.preset && (
+                  <p className="warn">
+                    使用 .venv_cxx 需要切换到受管预设，原有自定义预设将保留。
+                    <button onClick={() => go("project")}>前往工程配置</button>
+                  </p>
+                )}
                 {mirrorOpen && (
                   <div className="link-editor">
                     <label className="field">
@@ -1604,12 +1689,6 @@ function App() {
                       加速会把匹配的源码、补丁和发布文件地址发送给所选第三方，请仅用于公开依赖。下载由
                       vcpkg 校验，镜像未命中时回退原地址。
                     </p>
-                    {!o.preset && p.hasPresets && (
-                      <p className="warn">
-                        自定义 Preset 可能覆盖 CMake Tools
-                        环境设置，请核对实际下载日志。
-                      </p>
-                    )}
                     {toggle(
                       "systemBinaries",
                       "vcpkg 使用系统工具",
@@ -1711,8 +1790,8 @@ function App() {
               )}
               {cm && lockedLinks && (
                 <p className="warn">
-                  未托管工程可查看链接片段。自动写入需先在「CMake
-                  工程结构」确认托管。
+                  未托管工程可选「仅安装」并应用配置。插件会追加 vcpkg
+                  清单并同步环境，保留原 CMakeLists.txt。链接片段请手动合并。
                 </p>
               )}
               {!busy && !results.length && (

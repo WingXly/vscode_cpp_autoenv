@@ -109,8 +109,13 @@ export function setPackageTargets(
       ].map((x) => x + "::")
       if (
         !next.targets.some((t) =>
-          t.links.some((l) =>
-            prefixes.some((prefix) => l.value.startsWith(prefix)),
+          t.links.some(
+            (l) =>
+              !(
+                choices.length &&
+                !l.dynamic &&
+                current?.libs.includes(l.value)
+              ) && prefixes.some((prefix) => l.value.startsWith(prefix)),
           ),
         )
       )
@@ -223,7 +228,11 @@ export function addVcpkgDependency(
   return next
 }
 
-export function removeVcpkgDependency(model: CmakeModel, mappingText: string) {
+export function removeVcpkgDependency(
+  model: CmakeModel,
+  mappingText: string,
+  managedMapping = false,
+) {
   const next = copy(model)
   const parsed = mapping(mappingText)
   if (!parsed) return next
@@ -246,10 +255,12 @@ export function removeVcpkgDependency(model: CmakeModel, mappingText: string) {
         "，请先调整链接目标后再移除 " +
         parsed.pkg,
     )
-  // 只有在确实匹配并移除了该映射的链接时才删除 find_package；
-  // 映射被改写或链接名不同的时候宁可留下包声明，也不能留下悬空链接。
-  if (hadLinks)
-    next.packages = next.packages.filter((x) => x.name !== parsed.pkg)
+  // A recorded mapping may outlive its last link after a structure edit.
+  // Keep versioned, component-specific or otherwise handwritten declarations.
+  if (hadLinks || managedMapping)
+    next.packages = next.packages.filter(
+      (x) => x.name !== parsed.pkg || x.args.join(" ") !== "REQUIRED",
+    )
   return next
 }
 

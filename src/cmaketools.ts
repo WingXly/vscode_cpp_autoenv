@@ -4,6 +4,8 @@ import {
   selectPreset,
   firstConfigurePreset,
   configureOnce,
+  type ConfigureResult,
+  type PresetRefresh,
   ConfigurationFailed,
 } from "./presets"
 import type { Options } from "./model"
@@ -17,7 +19,10 @@ function report(result: CommandResult, operation: string, log: Log) {
     throw Error(operation + " failed with code " + result.exitCode)
 }
 type CMakeProjectApi = {
-  configureWithResult?(): Promise<CommandResult>
+  configureWithResult?(): Promise<ConfigureResult>
+  onConfigureResult?(callback: (result: ConfigureResult) => void): {
+    dispose(): void
+  }
   buildWithResult?(): Promise<CommandResult>
   configure(): Promise<void>
   build(targets?: string[]): Promise<void>
@@ -88,6 +93,7 @@ export async function configureWithCMakeTools(
   root: string,
   o: Options,
   log: Log,
+  refresh?: PresetRefresh,
 ): Promise<string | undefined> {
   const { project, folder, isActive } = await projectApi(root)
   const name = o.preset
@@ -96,13 +102,20 @@ export async function configureWithCMakeTools(
       ? (await firstConfigurePreset(root))?.name
       : undefined
   if (name)
-    await selectPreset(name, root, project, log, isActive, () =>
-      Promise.resolve(
-        v.commands.executeCommand("cmake.setConfigurePreset", name, folder),
-      ).catch((e) => {
-        log(String(e))
-        throw new ConfigurationFailed(e)
-      }),
+    await selectPreset(
+      name,
+      root,
+      project,
+      log,
+      isActive,
+      () =>
+        Promise.resolve(
+          v.commands.executeCommand("cmake.setConfigurePreset", name, folder),
+        ).catch((e) => {
+          log(String(e))
+          throw new ConfigurationFailed(e)
+        }),
+      refresh,
     )
   log(
     o.preset

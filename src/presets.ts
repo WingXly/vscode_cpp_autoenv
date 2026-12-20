@@ -8,25 +8,97 @@ export class ConfigurationFailed extends Error {
   }
 }
 
-// CMake Tools also returns -1 on cancellation. Never queue a second configure
-// for a busy project: the user may have cancelled the first one meanwhile.
+export type ConfigureResult = {
+  exitCode: number
+  resultType?: number
+  stdout?: string
+  stderr?: string
+}
+
+function configuring(result: ConfigureResult) {
+  // CMake Tools ConfigureResultType: 1 ForcedCancel, 2 ConfigureInProgress,
+  // 3 BuildInProgress. A bare -1 is ambiguous, never use it to restart.
+  if (result.resultType !== undefined) return result.resultType === 2
+  return (
+    result.exitCode === -1 &&
+    busyMessage([result.stderr, result.stdout].join(" "))
+  )
+}
+
+function busyMessage(message: string) {
+  return (
+    !/cancel|取消|中断|build (?:is )?already/i.test(message) &&
+    /already (?:in progress|running)|配置.*进行中|正在(?:进行)?配置/i.test(
+      message,
+    )
+  )
+}
+
 export async function configureOnce(
   project: {
-    configureWithResult?(): Promise<{
-      exitCode: number
-      stdout?: string
-      stderr?: string
-    }>
+    configureWithResult?(): Promise<ConfigureResult>
     configure(): Promise<void>
+    onConfigureResult?(callback: (result: ConfigureResult) => void): {
+      dispose(): void
+    }
   },
   log: (line: string) => void,
+  waitMs = 1800000,
 ) {
+  let subscription: { dispose(): void } | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    if (!project.configureWithResult) {
-      await project.configure()
-      return
+    // Subscribe first: the automatic configure can finish before the busy
+    // response returns. Ignore our own busy event and cache-only misses.
+    let complete!: (result: ConfigureResult) => void
+    const finished = new Promise<ConfigureResult>((resolve) => {
+      complete = resolve
+    })
+    let observedBusy = false
+    subscription = project.onConfigureResult?.((result) => {
+      if (configuring(result)) observedBusy = true
+      else if (result.resultType !== 4 && result.resultType !== 3)
+        complete(result)
+    })
+    let result: ConfigureResult
+    try {
+      if (project.configureWithResult)
+        result = await project.configureWithResult()
+      else {
+        await project.configure()
+        return
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      if (
+        /cancel|取消|中断/i.test(message) ||
+        (!busyMessage(message) && !(observedBusy && /code -1/.test(message)))
+      )
+        throw e
+      result = { exitCode: -1, resultType: 2 }
     }
-    const result = await project.configureWithResult()
+    if (
+      configuring(result) ||
+      (observedBusy &&
+        result.resultType === undefined &&
+        result.exitCode === -1 &&
+        !/cancel|取消/i.test(result.stderr ?? ""))
+    ) {
+      if (!subscription)
+        throw Error(
+          "当前 CMake Tools 不支持监听正在运行的配置，请在完成后手动检查",
+        )
+      log("CMake Tools 正在配置，等待当前任务完成…")
+      result = await Promise.race([
+        finished,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(Error("等待 CMake 配置结果超时")),
+            waitMs,
+          )
+        }),
+      ])
+    }
     if (result.stdout) log(result.stdout.trimEnd())
     if (result.stderr) log(result.stderr.trimEnd())
     if (result.exitCode !== 0)
@@ -34,23 +106,54 @@ export async function configureOnce(
   } catch (e) {
     log(e instanceof Error ? e.message : String(e))
     throw new ConfigurationFailed(e)
+  } finally {
+    if (timer) clearTimeout(timer)
+    subscription?.dispose()
   }
 }
 
+export type PresetRefresh = {
+  environment: Record<string, string>
+  previousKeys: string[]
+}
 export async function selectPreset(
   presetName: string,
   root: string,
-  project: { readonly configurePreset?: { name: string } },
+  project: {
+    readonly configurePreset?: {
+      name: string
+      environment?: Record<string, string>
+    }
+  },
   log: (line: string) => void,
   isActive: () => boolean,
   select: () => PromiseLike<unknown>,
+  refresh?: PresetRefresh,
 ) {
-  if (project.configurePreset?.name === presetName) return
+  function ready() {
+    const preset = project.configurePreset
+    if (preset?.name !== presetName) return false
+    if (!refresh || !("environment" in preset)) return true
+    const env = preset.environment ?? {}
+    return (
+      Object.entries(refresh.environment).every(
+        ([key, value]) => env[key] === value,
+      ) &&
+      refresh.previousKeys.every(
+        (key) =>
+          key in refresh.environment ||
+          !env[key] ||
+          env[key] === process.env[key],
+      )
+    )
+  }
+  if (!refresh && ready()) return
+  if (refresh) await new Promise((resolve) => setTimeout(resolve, 500))
   // 刚写入的 CMakePresets.json 需要等 CMake Tools 的文件监听器重新加载；
   // 在它识别到 cpp-plus 之前，设置预设的命令可能被静默忽略。
   for (let attempt = 0; attempt < 40; attempt++) {
     if (!isActive()) {
-      if (project.configurePreset?.name === presetName) return
+      if (!refresh && ready()) return
       throw Error(
         "无法安全切换 CMake 预设：请先在 CMake Tools 中将 " +
           root +
@@ -63,7 +166,7 @@ export async function selectPreset(
     // 只等待命令被静默忽略的情况。取消或报错时立即返回给调用方。
     await select()
     await new Promise((resolve) => setTimeout(resolve, 500))
-    if (project.configurePreset?.name === presetName) {
+    if (ready()) {
       log("已选择 CMake 预设 " + presetName)
       return
     }

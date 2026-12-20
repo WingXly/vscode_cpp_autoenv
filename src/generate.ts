@@ -125,8 +125,6 @@ export function buildCmakeModel(
     })
   }
   if (!targets.length) throw Error("请先添加源文件或入口")
-  if (o.linkTarget && !targets.some((t) => t.name === o.linkTarget))
-    throw Error("链接目标不存在：" + o.linkTarget)
   const linked = o.linkTarget
     ? targets.filter((t) => t.name === o.linkTarget)
     : targets
@@ -137,23 +135,18 @@ export function buildCmakeModel(
     target: t.name,
     scope: "PRIVATE" as const,
   }))
+  const choices = (key: string) =>
+    (o.linkChoices?.[key] ?? fallback).filter((c) =>
+      targets.some((t) => t.name === c.target),
+    )
   let result = model
   for (const port of o.ports) {
     const text = o.links[port]?.trim()
     if (!text) continue
-    result = setPackageTargets(
-      result,
-      "",
-      text,
-      o.linkChoices?.[port] ?? fallback,
-    )
+    result = setPackageTargets(result, "", text, choices(port))
   }
   for (const module of o.system)
-    result = setModuleTargets(
-      result,
-      module,
-      o.linkChoices?.["pkg:" + module] ?? fallback,
-    )
+    result = setModuleTargets(result, module, choices("pkg:" + module))
   return result
 }
 
@@ -419,7 +412,20 @@ async function clearManaged(plan: Plan, file: string, key: string, id: string) {
   })
 }
 
+export function checkPresetMode(p: Project, o: Options) {
+  if (
+    o.mode === "CMake" &&
+    p.hasPresets &&
+    !o.preset &&
+    (o.useVcpkg || o.ports.length)
+  )
+    throw Error(
+      "自定义 Preset 无法保证使用 .venv_cxx。请在工程配置开启「生成受管 CMake Presets」，核对工具链和构建目录后再应用。原有自定义预设将保留。",
+    )
+}
+
 export async function selectDirectory(p: Project, o: Options) {
+  checkPresetMode(p, o)
   if (o.mode !== "CMake" || !(o.useVcpkg || o.ports.length)) return
   const cache = await read(
     join(p.root, relative(o.directory), "CMakeCache.txt"),
@@ -624,8 +630,8 @@ async function planCmake(
     })
   const useEnv = o.useVcpkg || o.ports.length > 0
   if (useEnv && p.dependencies?.warning) throw Error(p.dependencies.warning)
-  if (!p.existing || p.managed || intent.format || p.manifestSource === null)
-    await manifest(plan, o, p.manifestSource)
+  const additionsOnly = p.existing && !p.managed && !intent.format
+  await manifest(plan, o, p.manifestSource, additionsOnly)
 
   if (o.preset)
     await plan.put("CMakePresets.json", (s) => {
@@ -754,6 +760,7 @@ async function planCmake(
 export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
   if (o.mode === "CMake") {
     await assertCmakeUnchanged(p)
+    checkPresetMode(p, o)
     assertSources(p.options, o)
   }
   if (!/^[\w-]+$/.test(o.name) || !(/^\d+$/.test(o.c) && /^\d+$/.test(o.cpp)))

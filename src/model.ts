@@ -94,6 +94,11 @@ export type DependencyEnvironment = {
   platforms: string[]
   exists: boolean
   native: string
+  host?: string
+  installedByTarget?: Record<
+    string,
+    { name: string; triplet: string; version: string }[]
+  >
   installed: { name: string; triplet: string; version: string }[]
   warning?: string
 }
@@ -119,7 +124,7 @@ export type Project = {
   cmakeChildren?: Record<string, string | null>
   hasPresets?: boolean
   actualBuild?: string
-  conditionalPorts?: string[]
+  portRules?: { name: string; platform?: string; host?: boolean }[]
   manifestSource?: string | null
   managed?: boolean
 }

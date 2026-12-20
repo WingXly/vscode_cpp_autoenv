@@ -382,7 +382,7 @@ export async function discover(
     o.c = cmake?.match(/(?:CMAKE_C_STANDARD\s+|c_std_)(\d+)/i)?.[1] ?? o.c
   }
   const manifest = await read(join(root, "vcpkg.json"))
-  const conditionalPorts: string[] = []
+  const portRules: Project["portRules"] = []
   if (manifest !== null) {
     const data = json(manifest)
     o.ports = [
@@ -392,14 +392,12 @@ export async function discover(
         ),
       ),
     ]
-    // vcpkg evaluates platform expressions and installs host tools separately.
-    for (const port of o.ports) {
-      if (
-        !data.dependencies.some(
-          (d: any) => d === port || (d.name === port && !d.host && !d.platform),
-        )
+    for (const d of data.dependencies ?? []) {
+      portRules.push(
+        typeof d === "string"
+          ? { name: d }
+          : { name: d.name, platform: d.platform, host: d.host },
       )
-        conditionalPorts.push(port)
     }
     const stored = data["$cpp-plus-links"]
     o.links = { ...o.links }
@@ -479,7 +477,7 @@ export async function discover(
     cmakeSource: cmake,
     cmakeChildren: parsed?.children,
     manifestSource: manifest,
-    conditionalPorts,
+    portRules,
     dependencies: await dependencyEnvironment(root),
     vcpkgCheck,
     availableModules: (

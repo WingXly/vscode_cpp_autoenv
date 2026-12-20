@@ -98,7 +98,8 @@ export function activate(ctx: v.ExtensionContext) {
   ctx.subscriptions.push(v.extensions.onDidChange(() => installer.refresh()))
   const log = Object.assign((line: string) => write(line + "\n"), { write })
   const hooks: EngineHooks = {
-    configure: (p, o, write) => configureWithCMakeTools(p.root, o, write),
+    configure: (p, o, write, refresh) =>
+      configureWithCMakeTools(p.root, o, write, refresh),
     build: (p, o, write) => buildWithCMakeTools(p.root, o, write),
   }
   async function scan(root: string, afterFailure = false) {

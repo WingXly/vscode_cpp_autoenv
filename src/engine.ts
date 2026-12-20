@@ -1,7 +1,12 @@
+import { portRequirements } from "./platform"
 import * as fs from "node:fs/promises"
 import { isAbsolute, join, resolve, relative as rel } from "node:path"
 import { run as execute, read, exists, commit, safe, json, patch } from "./io"
-import { installedPackages, dependencyEnvironment } from "./packages"
+import {
+  installedPackages,
+  dependencyEnvironment,
+  nativeTriplet,
+} from "./packages"
 import { Project, Options, suggestedBuildDirectory, envFolder } from "./model"
 import { targets, ignored, isC, probeVcpkg } from "./inspect"
 import {
@@ -15,6 +20,7 @@ import {
   cmakeArgs,
   formatPlan,
   planFor,
+  checkPresetMode,
   selectDirectory,
   buildEnv,
   PlanIntent,
@@ -89,7 +95,12 @@ function watchDownloads(o: Options, log: Log) {
 }
 export type EngineHooks = {
   onCommitted?: () => PromiseLike<void>
-  configure?: (p: Project, o: Options, log: Log) => Promise<string | void>
+  configure?: (
+    p: Project,
+    o: Options,
+    log: Log,
+    refresh?: import("./presets").PresetRefresh,
+  ) => Promise<string | void>
   build?: (p: Project, o: Options, log: Log) => Promise<void>
 }
 export type ApplyIntent = PlanIntent
@@ -189,6 +200,7 @@ async function executables(
   return result
 }
 export async function preflight(p: Project, o: Options) {
+  checkPresetMode(p, o)
   const root = p.root
   await safe(root, o.directory)
   if (o.mode === "CMake") {
@@ -410,7 +422,19 @@ export async function applyConfig(
       const stop =
         o.useVcpkg || o.ports.length ? watchDownloads(o, log) : undefined
       try {
-        actualBuild = (await hooks.configure(p, o, log)) || undefined
+        const modified =
+          o.preset && changes.find((c) => c.file === "CMakePresets.json")
+        const refresh = modified
+          ? {
+              environment: buildEnv(o),
+              previousKeys: Object.keys(
+                json(modified.before).configurePresets?.find(
+                  (x: { name: string }) => x.name === "cpp-plus",
+                )?.environment ?? {},
+              ),
+            }
+          : undefined
+        actualBuild = (await hooks.configure(p, o, log, refresh)) || undefined
       } finally {
         stop?.()
       }
@@ -460,16 +484,34 @@ export async function applyConfig(
       const status = await read(
         await safe(root, join(envFolder, architecture, "vcpkg/status")),
       )
-      const required = o.ports.filter(
-        (name) => !p.conditionalPorts?.includes(name),
+      const host =
+        cache?.match(/^VCPKG_HOST_TRIPLET:[^=]+=(.+)$/m)?.[1]?.trim() ||
+        p.dependencies?.host ||
+        nativeTriplet
+      const requiredByTriplet = new Map<string, string[]>()
+      for (const name of o.ports) {
+        const { required, unknown } = portRequirements(
+          p,
+          name,
+          architecture,
+          host,
+        )
+        for (const t of required) {
+          if (!requiredByTriplet.has(t)) requiredByTriplet.set(t, [])
+          requiredByTriplet.get(t)!.push(name)
+        }
+        for (const t of unknown)
+          if (missingVcpkgPorts(status, [name], t).length)
+            throw Error(
+              "无法确认 " + name + " 的平台条件，请检查清单和 triplet " + t,
+            )
+      }
+      const missing = [...requiredByTriplet].flatMap(([t, names]) =>
+        missingVcpkgPorts(status, names, t).map((name) => name + ":" + t),
       )
-      const missing = missingVcpkgPorts(status, required, architecture)
       if (missing.length)
         throw Error(
-          "vcpkg 未安装目标架构 " +
-            (architecture ?? "未知") +
-            " 的以下依赖，请检查工具链和清单配置 " +
-            missing.join(", "),
+          "vcpkg 未安装以下依赖，请检查工具链和清单配置 " + missing.join(", "),
         )
       log(
         "✓ .venv_cxx 已同步 · " +

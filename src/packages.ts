@@ -29,6 +29,7 @@ export async function dependencyEnvironment(
     platforms: [],
     exists: false,
     native: nativeTriplet,
+    host: process.env.VCPKG_DEFAULT_HOST_TRIPLET || nativeTriplet,
     installed: [],
   }
   try {
@@ -40,6 +41,9 @@ export async function dependencyEnvironment(
     if (!info.isDirectory()) throw Error(envFolder + " 已被文件占用")
     const installed: DependencyEnvironment["installed"] = []
     const platforms: string[] = []
+    const installedByTarget: NonNullable<
+      DependencyEnvironment["installedByTarget"]
+    > = {}
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       if (
         !entry.isDirectory() ||
@@ -54,10 +58,11 @@ export async function dependencyEnvironment(
       if ((await read(marker)) !== "1\n" && !status)
         throw Error("未托管的依赖目录 " + folder)
       const packages = installedPackages(status)
+      installedByTarget[entry.name] = packages
       installed.push(...packages.filter((pkg) => pkg.triplet === entry.name))
       platforms.push(entry.name)
     }
-    return { ...empty, exists: true, installed, platforms }
+    return { ...empty, exists: true, installed, platforms, installedByTarget }
   } catch (e) {
     return { ...empty, warning: e instanceof Error ? e.message : String(e) }
   }
@@ -159,6 +164,7 @@ export async function search(
       system,
       [...o.ports, ...local],
       q.toLowerCase(),
+      o.system,
     )
   }
   if (backend === "APT") {
@@ -265,6 +271,7 @@ export async function manifest(
   plan: Plan,
   o: Options,
   scanned?: string | null,
+  additionsOnly = false,
 ) {
   if (!o.useVcpkg && !o.ports.length) return
   if (o.mode !== "CMake") throw Error("vcpkg 自动集成需要 CMake")
@@ -273,6 +280,11 @@ export async function manifest(
       throw Error("vcpkg.json 在扫描后已被修改，请重新检测")
     const old = json(s).dependencies ?? []
     const names = new Set(o.ports.map(checkPort))
+    if (additionsOnly) {
+      for (const d of old) names.delete(d.name ?? d)
+      if (!names.size && s !== null) return s
+      return patch(s, { dependencies: [...old, ...names] })
+    }
     const deps = old.filter((d: any) => names.has(d.name ?? d))
     for (const d of deps) names.delete(d.name ?? d)
     deps.push(...names)

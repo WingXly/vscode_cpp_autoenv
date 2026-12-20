@@ -677,6 +677,31 @@ test(
     }
   },
 )
+test("未托管工程向已有条件清单追加依赖，保留手写构建文件", {
+  skip: !linux || !process.env.VCPKG_ROOT,
+}, async () => {
+  const source = "cmake_minimum_required(VERSION 3.20)\nproject(raw CXX)\nadd_executable(raw main.cpp)\n"
+  const existing = [{ name: "zlib", platform: "windows" }]
+  const root = await fixture({
+    "CMakeLists.txt": source,
+    "main.cpp": starter,
+    "vcpkg.json": JSON.stringify({ dependencies: existing }),
+  })
+  const p = await setup(root, {
+    ports:["zlib", "fmt"], assetMirror: process.env.TEST_ASSET_MIRROR || "",
+  })
+  assert.equal(await read(join(root,"CMakeLists.txt")),source)
+  assert.deepEqual(json(p.manifestSource!).dependencies,[...existing,"fmt"])
+  assert.ok(p.dependencies?.installed.some(x=>x.name==="fmt"))
+  // Reuse a real cache without asking vcpkg to fix the missing dependency.
+  await fs.writeFile(join(root,"vcpkg.json"), JSON.stringify({
+    dependencies: [{name:"zlib",platform:"linux"},"fmt"]
+  }))
+  const changed = await discover(root,p.options)
+  await assert.rejects(applyConfig(changed,changed.options,snapshot(root),log,{},{
+    configure:async()=>join(root,changed.options.directory),
+  }),/zlib:.*linux/)
+})
 test(
   "vcpkg fmt 安装和自动链接",
   { skip: !linux || !process.env.VCPKG_ROOT },

@@ -75,12 +75,22 @@ export function combinedResults(
   system: Package[],
   declared: string[],
   q: string,
+  linkedModules: string[] = [],
 ) {
   const selected = new Map<string, Package>()
   for (const pkg of ports) selected.set(pkg.name, { ...pkg, provider: "vcpkg" })
+  for (const name of declared)
+    if (!selected.has(name) && name.toLowerCase().includes(q))
+      selected.set(name, {
+        name,
+        provider: "vcpkg",
+        version: "",
+        description: "项目依赖",
+        installed: false,
+      })
   for (const pkg of system) {
     const id = portForModule(pkg.name)
-    if (!q && !selected.has(id) && !declared.includes(id)) continue
+    if (!q && !selected.has(id) && !linkedModules.includes(pkg.name)) continue
     if (declared.includes(id) && selected.has(id)) continue
     // Keep distinct modules of a system library individually selectable.
     const key =
@@ -93,7 +103,15 @@ export function combinedResults(
       : x.name.startsWith(q)
         ? 1
         : 2
+  const rank = (x: Package) =>
+    x.provider === "pkg-config"
+      ? linkedModules.includes(x.name)
+        ? 0
+        : 1
+      : declared.includes(x.name)
+        ? 0
+        : 2
   return [...selected.values()]
-    .sort((a, b) => score(a) - score(b))
+    .sort((a, b) => rank(a) - rank(b) || score(a) - score(b))
     .slice(0, 100)
 }
