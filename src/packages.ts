@@ -252,7 +252,16 @@ export async function usageFor(root: string, o: Options, name: string) {
     const hint = usageMapping((await read(path).catch(() => null)) ?? "")
     if (hint) return hint
   }
-  return dir ? installedExport(dir).catch(() => "") : ""
+  const exported=dir?await installedExport(dir).catch(()=>""):""
+  if(exported)return exported
+  // Most Boost ports generate usage only during installation. Verify a real
+  // port before deriving its component, so typos cannot create dependencies.
+  if(o.vcpkg&&/^boost-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)){
+    const file=join(o.vcpkg,"ports",name,"vcpkg.json")
+    const data=await read(file).then(json).catch(()=>null)
+    if(data?.name===name)return "Boost Boost::"+name.slice(6).replaceAll("-","_")
+  }
+  return ""
 }
 export async function search(
   root: string,
@@ -371,23 +380,40 @@ export async function search(
   }
   return result.slice(0, 100)
 }
+// A dependency changed by hand into a feature/platform object is no longer
+// owned by the panel. Never infer ownership from a link mapping alone.
+export function addedPorts(data:Record<string,unknown>):string[]{
+  const marked=data["$cpp-plus-added"],deps=data.dependencies
+  if(!Array.isArray(marked)||!Array.isArray(deps))return []
+  return [...new Set(marked.filter(name=>typeof name==="string"&&deps.includes(name)&&deps.filter(d=>(d?.name??d)===name).length===1))]
+}
 export async function manifest(
   plan: Plan,
   o: Options,
   scanned?: string | null,
-  additionsOnly = false,
+  preserveOriginal = false,
 ) {
   if (!o.useVcpkg && !o.ports.length) return
   if (o.mode !== "CMake") throw Error("vcpkg 自动集成需要 CMake")
   await plan.put("vcpkg.json", (s) => {
     if (scanned !== undefined && s !== scanned)
       throw Error("vcpkg.json 在扫描后已被修改，请重新检测")
-    const old = json(s).dependencies ?? []
+    const data=json(s)
+    const old = data.dependencies ?? []
     const names = new Set(o.ports.map(checkPort))
-    if (additionsOnly) {
-      for (const d of old) names.delete(d.name ?? d)
-      if (!names.size && s !== null) return s
-      return patch(s, { dependencies: [...old, ...names] })
+    if(preserveOriginal){
+      const added=new Set(addedPorts(data))
+      const removed=new Set([...added].filter(name=>!names.has(name)))
+      const deps=old.filter((d:unknown)=>typeof d!=="string"||!removed.has(d))
+      for(const d of old)names.delete(d.name??d)
+      const owned=[...[...added].filter(name=>!removed.has(name)),...names]
+      const links={...data["$cpp-plus-links"]}
+      for(const name of removed)delete links[name]
+      for(const name of o.ports)
+        if(typeof o.links[name]==="string"&&(o.links[name]||Object.hasOwn(links,name)))links[name]=o.links[name]
+      return patch(s,{dependencies:[...deps,...names],
+        "$cpp-plus-added":owned.length?owned:undefined,
+        "$cpp-plus-links":Object.keys(links).length?links:undefined})
     }
     const deps = old.filter((d: any) => names.has(d.name ?? d))
     for (const d of deps) names.delete(d.name ?? d)
@@ -400,6 +426,7 @@ export async function manifest(
     )
     return patch(s, {
       dependencies: deps,
+      "$cpp-plus-added":undefined,
       "$cpp-plus-links": Object.keys(links).length ? links : undefined,
     })
   })

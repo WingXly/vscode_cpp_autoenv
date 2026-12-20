@@ -1,7 +1,7 @@
 import { linkBase } from "./linkBlock"
 import { execFile } from "node:child_process"
 import type { VcpkgCheck } from "./model"
-import { dependencyEnvironment, usageFor } from "./packages"
+import { addedPorts, dependencyEnvironment, usageFor } from "./packages"
 import * as fs from "node:fs/promises"
 import {
   join,
@@ -384,8 +384,10 @@ export async function discover(
   }
   const manifest = await read(join(root, "vcpkg.json"))
   const portRules: Project["portRules"] = []
+  let owned:string[]=[]
   if (manifest !== null) {
     const data = json(manifest)
+    owned=addedPorts(data)
     o.ports = [
       ...new Set<string>(
         (data.dependencies ?? []).map((d: any) =>
@@ -500,6 +502,7 @@ export async function discover(
     cmakeSource: cmake,
     cmakeChildren: parsed?.children,
     manifestSource: manifest,
+    addedPorts:owned,
     portRules,
     dependencies,
     packageHints,

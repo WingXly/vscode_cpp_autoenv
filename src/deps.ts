@@ -47,11 +47,12 @@ function nextPrefix(model: CmakeModel) {
 
 /** The project model is authoritative for managed projects, including manual edits. */
 export function linkedTargets(model: CmakeModel, libs: string[]): LinkChoice[] {
-  return model.targets.flatMap((t) =>
-    t.links
-      .filter((l) => !l.dynamic && libs.includes(l.value))
-      .map((l) => ({ target: t.name, scope: l.scope })),
-  )
+  return model.targets.flatMap((t) => {
+    const matches=t.links.filter(l=>!l.dynamic&&libs.includes(l.value))
+    if(!matches.length)return []
+    const subset=[...new Set(matches.map(l=>l.value))]
+    return [{target:t.name,scope:matches[0].scope,...(subset.length<libs.length?{libs:subset}:{})}]
+  })
 }
 
 function assignTargets(
@@ -73,14 +74,11 @@ function assignTargets(
       continue
     }
     // Do not expand unchanged partial or mixed-scope imports on another target.
-    if (
-      preserve &&
-      t.links.find((l) => !l.dynamic && libs.includes(l.value))?.scope ===
-        choice.scope
-    )
-      continue
+    const existing=t.links.filter(l=>!l.dynamic&&libs.includes(l.value))
+    if(preserve && existing[0]?.scope===choice.scope)continue
+    const requested=choice.libs??(preserve&&existing.length?existing.map(l=>l.value):libs)
     for (const lib of libs) {
-      if (choice.libs && !choice.libs.includes(lib)) continue
+      if (!requested.includes(lib)) continue
       const matches = t.links.filter((l) => !l.dynamic && l.value === lib)
       if (!matches.length) t.links.push({ value: lib, scope: choice.scope })
       else for (const l of matches) l.scope = choice.scope
@@ -95,11 +93,17 @@ export function boostComponents(spec: ReturnType<typeof mapping>) {
         .filter((c) => !["boost", "headers"].includes(c))
     : []
 }
-function dropComponents(model: CmakeModel, components: string[]) {
+function missingComponents(model:CmakeModel,spec:ReturnType<typeof mapping>){
+  return boostComponents(spec).filter(c=>!model.packages.some(p=>p.name==="Boost"&&p.args.includes(c)))
+}
+function protectedDeclaration(pkg:CmakeModel["packages"][number], original:CmakeModel["packages"]){
+  return original.some(x=>x.name===pkg.name&&JSON.stringify(x.args)===JSON.stringify(pkg.args))
+}
+function dropComponents(model: CmakeModel, components: string[],original:CmakeModel["packages"]) {
   if (!components.length) return
   model.packages = model.packages.filter((pkg) => {
     if (
-      pkg.name !== "Boost" ||
+      protectedDeclaration(pkg,original) || pkg.name !== "Boost" ||
       pkg.args[0] !== "REQUIRED" ||
       pkg.args[1] !== "COMPONENTS" ||
       !pkg.args.slice(2).every((c) => /^[a-z0-9_]+$/.test(c))
@@ -126,7 +130,7 @@ export function setPackageTargets(
       (lib) => !choices.length || !current?.libs.includes(lib),
     )
     removeLinks(next, obsolete)
-    dropComponents(next, boostComponents({ ...prior, libs: obsolete }))
+    dropComponents(next, boostComponents({ ...prior, libs: obsolete }),protectedPackages)
     if (!choices.length || current?.pkg !== prior.pkg) {
       const prefixes = [
         prior.pkg,
@@ -145,22 +149,17 @@ export function setPackageTargets(
         )
       )
         next.packages = next.packages.filter(
-          (pkg) => pkg.name !== prior.pkg || pkg.args.join(" ") !== "REQUIRED",
+          (pkg) => protectedDeclaration(pkg,protectedPackages) || pkg.name !== prior.pkg || pkg.args.join(" ") !== "REQUIRED",
         )
     }
   }
   if (current && choices.length) {
-    const components = boostComponents(current).filter(
-      (c) =>
-        !next.packages.some((p) => p.name === "Boost" && p.args.includes(c)),
-    )
+    const components = missingComponents(next,current)
     if (components.length) {
       const pkg = next.packages.find(
         (p) =>
           p.name === "Boost" &&
-          !protectedPackages.some(
-            (x) => x.name === "Boost" && x.args.join(" ") === p.args.join(" "),
-          ) &&
+          !protectedDeclaration(p,protectedPackages) &&
           p.args[0] === "REQUIRED" &&
           p.args[1] === "COMPONENTS" &&
           p.args.slice(2).every((c) => /^[a-z0-9_]+$/.test(c)),
@@ -213,13 +212,14 @@ export function linkSnippet(
   } else {
     const m = mapping(text)
     if (!m) throw Error("请填写 CMake 包名和导入目标")
-    if (!model.packages.some((x) => x.name === m.pkg))
+    const missing=missingComponents(model,m)
+    if (missing.length || !model.packages.some((x) => x.name === m.pkg))
       lines.push(
         "find_package(" +
           m.pkg +
           " REQUIRED" +
-          (boostComponents(m).length
-            ? " COMPONENTS " + boostComponents(m).join(" ")
+          (missing.length
+            ? " COMPONENTS " + missing.join(" ")
             : "") +
           ")",
       )
@@ -229,7 +229,7 @@ export function linkSnippet(
     const t = model.targets.find((t) => t.name === c.target)
     if (!t || !/^[\w.+-]+$/.test(t.name))
       throw Error("请在原工程手动选择链接目标")
-    const extra = libs.filter((lib) => !t.links.some((x) => x.value === lib))
+    const extra = libs.filter((lib) => (!c.libs||c.libs.includes(lib))&&!t.links.some((x) => x.value === lib))
     if (extra.length)
       lines.push(
         "target_link_libraries(" +
@@ -287,6 +287,7 @@ export function removeVcpkgDependency(
   model: CmakeModel,
   mappingText: string,
   managedMapping = false,
+  protectedPackages:CmakeModel["packages"]=[],
 ) {
   const next = copy(model)
   const parsed = mapping(mappingText)
@@ -297,7 +298,7 @@ export function removeVcpkgDependency(
   removeLinks(next, parsed.libs)
   const components = boostComponents(parsed)
   if (components.length) {
-    if (hadLinks || managedMapping) dropComponents(next, components)
+    if (hadLinks || managedMapping) dropComponents(next, components,protectedPackages)
     return next
   }
   const namespaces = new Set(
@@ -319,7 +320,7 @@ export function removeVcpkgDependency(
   // Keep versioned, component-specific or otherwise handwritten declarations.
   if (hadLinks || managedMapping)
     next.packages = next.packages.filter(
-      (x) => x.name !== parsed.pkg || x.args.join(" ") !== "REQUIRED",
+      (x) => protectedDeclaration(x,protectedPackages)||x.name !== parsed.pkg || x.args.join(" ") !== "REQUIRED",
     )
   return next
 }

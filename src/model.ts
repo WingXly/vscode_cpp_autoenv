@@ -107,6 +107,7 @@ export type Project = {
   vcpkgCheck?: VcpkgCheck
   availableModules?: string[]
   linkBase?: CmakeModel
+  addedPorts?: string[]
   packageHints?: Record<string, string>
   dependencies?: DependencyEnvironment
   root: string

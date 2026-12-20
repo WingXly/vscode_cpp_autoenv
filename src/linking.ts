@@ -27,9 +27,12 @@ export function bindDependency(
   choices: LinkChoice[],
 ) {
   const key = system ? "pkg:" + name : name
-  const linkChoices = { ...o.linkChoices, [key]: choices }
   const previous = system ? "" : mappingFor(p, o, name)
   const prior = mapping(previous)
+  // A subset applies to the original mapping only, not to a replacement chosen by the user.
+  if(!system&&prior&&choices.length&&prior.libs.join(" ")!==mapping(value)?.libs.join(" "))
+    choices=choices.map(({target,scope})=>({target,scope}))
+  const linkChoices = { ...o.linkChoices, [key]: choices }
   const active =
     prior &&
     (linkedTargets(model, prior.libs).length ||
@@ -98,7 +101,7 @@ function moduleFor(model: CmakeModel, input: string) {
   return model.pkgConfig.find((e) => "PkgConfig::" + e.prefix === input)
     ?.modules[0]?.value
 }
-const nativeLibs = new Set([
+export const nativeLibs = new Set([
   "m",
   "dl",
   "rt",
@@ -210,16 +213,23 @@ export function editLinks(
     before.links.some((x) => x.value === l.value),
   )
   for (const l of removed) {
-    const mod = moduleFor(doc, l.value)
-    if (mod && !linkedTargets(state.model, [l.value]).length) {
-      const entry = doc.pkgConfig.find(
-        (x) => "PkgConfig::" + x.prefix === l.value,
-      )
-      if (entry?.modules.length === 1)
-        state = bindDependency(p, state, true, mod, "", [])
+    if(l.dynamic||local(doc,l.value))continue
+    const entry=doc.pkgConfig.find(e=>"PkgConfig::"+e.prefix===l.value)
+    if(entry){
+      if(linkedTargets(state.model,[l.value]).length||p.linkBase?.pkgConfig.some(e=>e.prefix===entry.prefix))continue
+      // Remove this prefix only. Other prefixes can still use any of its modules.
+      state.model.pkgConfig=state.model.pkgConfig.filter(e=>e.prefix!==entry.prefix)
+      const stillUsed=new Set(state.model.pkgConfig.flatMap(e=>e.modules.map(m=>m.value)))
+      const removedModules=entry.modules.filter(m=>!stillUsed.has(m.value)).map(m=>m.value)
+      state.options.system=state.options.system.filter(m=>!removedModules.includes(m))
+      state.options.linkChoices={...state.options.linkChoices}
+      for(const m of removedModules)delete state.options.linkChoices["pkg:"+m]
+      if(!state.model.pkgConfig.length&&!p.linkBase?.packages.some(pkg=>pkg.name==="PkgConfig"))
+        state.model.packages=state.model.packages.filter(pkg=>pkg.name!=="PkgConfig"||pkg.args.join(" ")!=="REQUIRED")
+      continue
     }
     const port = knownPort(p, o, l.value)
-    if (port && o.ports.includes(port.name)) {
+    if(port&&o.ports.includes(port.name)){
       const remaining = linkedTargets(state.model, port.spec.libs)
       if (!remaining.length)
         state = bindDependency(p, state, false, port.name, port.text, [])
@@ -228,6 +238,11 @@ export function editLinks(
           ...state.options.linkChoices,
           [port.name]: remaining,
         }
+    }else if(!linkedTargets(state.model,[l.value]).length){
+      const pkg=l.value.split("::")[0]
+      const previous=port?.text??(l.value.includes("::")&&doc.packages.some(x=>x.name===pkg)?pkg+" "+l.value:"")
+      if(previous&&!linkedTargets(state.model,mapping(previous)!.libs).length)
+        state.model=setPackageTargets(state.model,previous,"",[],p.linkBase?.packages)
     }
   }
   const added = links.slice(before.links.length)

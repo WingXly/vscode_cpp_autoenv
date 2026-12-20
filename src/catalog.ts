@@ -5,7 +5,7 @@ import {
   type Options,
   type Project,
 } from "./model"
-import { mappingFor } from "./linking"
+import { mappingFor,nativeLibs } from "./linking"
 import { linkedTargets } from "./deps"
 
 export type PackageCatalog = {
@@ -142,7 +142,7 @@ export function libraryLists(
       if (
         dynamic ||
         handledLinks.has(value) ||
-        localNames.has(value) ||
+        localNames.has(value) || nativeLibs.has(value)||
         !/^[\w.+][\w.+:-]*$/.test(value)
       )
         continue

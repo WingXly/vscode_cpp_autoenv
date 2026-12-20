@@ -496,9 +496,7 @@ function LinkEditor({
         .split(/\s+/)
         .every((x) => /^[\w.:+-]+$/.test(x)))
   const [choices, choose] = useState<LinkChoice[]>(() => {
-    const selected = linkedTargets(model, rest).filter(
-      (v, i, a) => a.findIndex((x) => x.target === v.target) === i,
-    )
+    const selected = linkedTargets(model, rest)
     return !selected.length && model.targets.length === 1
       ? [{ target: model.targets[0].name, scope: "PRIVATE" }]
       : selected
@@ -554,7 +552,7 @@ function LinkEditor({
                 onChange={(e) =>
                   choose(
                     e.target.checked
-                      ? [...choices, { target: t.name, scope: "PRIVATE" }]
+                      ? [...choices, linkedTargets(model,rest).find(c=>c.target===t.name)??{ target: t.name, scope: "PRIVATE" }]
                       : choices.filter((x) => x.target !== t.name),
                   )
                 }
@@ -680,7 +678,7 @@ function LibraryCards({
   catalog?: PackageCatalog
   editing: string
   edit: (key: string) => void
-  details: (name: string, provider: Manager) => React.ReactNode
+  details: (name: string, provider: Manager | "APT") => React.ReactNode
   missing: Set<string>
 }) {
   const lists = React.useMemo(
@@ -736,9 +734,7 @@ function LibraryCards({
                       .join(" / ")}
                   </small>
                 </div>
-                {(kind === "vcpkg" || kind === "pkg-config") &&
-                  options.mode === "CMake" &&
-                  details(pkg.name, kind)}
+                {(kind==="APT"||((kind==="vcpkg"||kind==="pkg-config")&&options.mode==="CMake"))&&details(pkg.name,kind)}
               </div>
             ))}
           </>
@@ -1284,8 +1280,9 @@ function App() {
       : []
   const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
   const lockedLinks = !!(p.existing && !p.managed && !p.linkBase)
+  const removable=(name:string)=>!p?.existing||p.managed||!p.options.ports.includes(name)||p.addedPorts?.includes(name)
   function portChange(name: string, remove: boolean) {
-    if (!doc || (remove && lockedLinks && p?.options.ports.includes(name)))
+    if (!doc || (remove && !removable(name)))
       return
     const links = { ...o.links },
       linkChoices = { ...o.linkChoices }
@@ -1302,6 +1299,7 @@ function App() {
           doc,
           text,
           !!links[name] || !!p?.managed,
+          p?.linkBase?.packages??(lockedLinks?doc.packages:[]),
         )
         const spec = mapping(text),
           components = boostComponents(spec)
@@ -1450,7 +1448,7 @@ function App() {
     const canRemove =
       !system &&
       declared &&
-      (!(lockedLinks || p?.linkBase) || !p?.options.ports.includes(name))
+      removable(name)
     const canInstall = !system && !declared && !conflict
     const pendingRemoval =
       !system && !declared && p?.options.ports.includes(name)
@@ -1521,7 +1519,7 @@ function App() {
             {linked && !lockedLinks && !original && (
               <button onClick={() => save(initial, [])}>解除链接</button>
             )}
-            {canRemove && (!linked || lockedLinks) && (
+            {canRemove && (!linked || (lockedLinks&&!p?.options.ports.includes(name))) && (
               <button
                 className="remove-package"
                 onClick={() => portChange(name, true)}
@@ -1552,7 +1550,7 @@ function App() {
       </PackageDisclosure>
     )
   }
-  function aptRow(x: Package) {
+  function aptRow(x: Package,inline=false) {
     const modules = x.modules ?? []
     const locked =
       modules.some(
@@ -1568,24 +1566,7 @@ function App() {
       (port) => o.ports.includes(port) || versionsHere.has(port),
     )
     const rowKey = "apt:" + x.name
-    return (
-      <PackageDisclosure
-        key={rowKey}
-        name={x.name}
-        meta={x.version}
-        description={x.description}
-        summary={x.installed ? "已安装" : "未安装"}
-        open={
-          editing === rowKey || editing.startsWith("search:" + x.name + ":")
-        }
-        onToggle={() =>
-          edit(
-            editing === rowKey || editing.startsWith("search:" + x.name + ":")
-              ? ""
-              : rowKey,
-          )
-        }
-      >
+    const body=(<>
         {locked && <p className="warn">请先解除链接并应用配置。</p>}
         {!x.installed && duplicate && (
           <p className="warn">项目已有 vcpkg 依赖 {duplicate}。</p>
@@ -1627,6 +1608,27 @@ function App() {
             {x.installed ? "移除系统包" : "安装系统包"}
           </button>
         </div>
+    </>)
+    if(inline)return body
+    return (
+      <PackageDisclosure
+        key={rowKey}
+        name={x.name}
+        meta={x.version}
+        description={x.description}
+        summary={x.installed ? "已安装" : "未安装"}
+        open={
+          editing === rowKey || editing.startsWith("search:" + x.name + ":")
+        }
+        onToggle={() =>
+          edit(
+            editing === rowKey || editing.startsWith("search:" + x.name + ":")
+              ? ""
+              : rowKey,
+          )
+        }
+      >
+      {body}
       </PackageDisclosure>
     )
   }
@@ -2285,7 +2287,7 @@ function App() {
               editing={editing}
               edit={edit}
               missing={new Set(missingPorts)}
-              details={(name, provider) =>
+              details={(name, provider) =>provider==="APT"?aptRow({name,version:"",description:"",installed:true},true):
                 packageRow(name, provider, { location: "detail" })
               }
             />

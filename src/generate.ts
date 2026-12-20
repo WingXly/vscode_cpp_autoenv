@@ -645,8 +645,8 @@ async function planCmake(
   }
   const useEnv = o.useVcpkg || o.ports.length > 0
   if (useEnv && p.dependencies?.warning) throw Error(p.dependencies.warning)
-  const additionsOnly = p.existing && !p.managed && !intent.format
-  await manifest(plan, o, p.manifestSource, additionsOnly)
+  const preserveOriginal = p.existing && !p.managed && !intent.format
+  await manifest(plan, o, p.manifestSource, preserveOriginal)
 
   if (o.preset)
     await plan.put("CMakePresets.json", (s) => {

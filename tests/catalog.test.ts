@@ -106,7 +106,7 @@ test("合并同名多来源和不同架构，保留来源、版本及所有 APT 
 
 test("手写 CMake 识别外部依赖，不将内部目标和构建参数列为包", () => {
   const cmake = parseCmakeText(
-    "project(app)\nfind_package(Threads REQUIRED)\nadd_library(core a.cpp)\nadd_executable(client b.cpp)\ntarget_link_libraries(client PRIVATE core Threads::Threads -pthread)",
+    "project(app)\nfind_package(Threads REQUIRED)\nadd_library(core a.cpp)\nadd_executable(client b.cpp)\ntarget_link_libraries(client PRIVATE core Threads::Threads -pthread m dl pthread rt atomic)",
   )
   const rows = libraryLists(p, defaults, cmake, catalog)
   assert.deepEqual(

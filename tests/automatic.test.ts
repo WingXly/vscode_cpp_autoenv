@@ -9,7 +9,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { usageMapping, usageFor, nativeTriplet } from "../src/packages"
 import { previewCmakeModel } from "../src/generate"
-import { removeVcpkgDependency } from "../src/deps"
+import { Plan,json } from "../src/io"
+import { discover } from "../src/inspect"
+import { manifest } from "../src/packages"
+import { linkedTargets,linkSnippet, removeVcpkgDependency } from "../src/deps"
 
 const source = "project(example CXX)\nadd_executable(app main.cpp)\n"
 const sample = (): Project => ({
@@ -270,4 +273,89 @@ test("Boost 组件共享声明，移除一个组件保留其余组件", () => {
     removeVcpkgDependency(rest.model, "Boost Boost::system", true),
     rest.model,
   )
+})
+
+test("包管理器修改 Crypto 作用域不扩大导入集合，重建预览也一致",()=>{
+  const p=sample()
+  p.existing=false
+  const first=editLinks(p,p.options,previewCmakeModel(p,p.options),"app",[link("OpenSSL::Crypto")])
+  const choices=linkedTargets(first.model,["OpenSSL::SSL","OpenSSL::Crypto"])
+  choices[0].scope="PUBLIC"
+  const next=bindDependency(p,first,false,"openssl",first.options.links.openssl,choices)
+  const expected=[{value:"OpenSSL::Crypto",scope:"PUBLIC"}]
+  assert.deepEqual(next.model.targets[0].links,expected)
+  assert.deepEqual(previewCmakeModel(p,next.options).targets[0].links,expected)
+})
+test("解除面板新增的 Boost 链接完整保留手写组件列表，片段补充缺少的组件",()=>{
+ const p=sample()
+ p.managed=false
+ const text=source+"find_package(Boost REQUIRED COMPONENTS system filesystem)\n"
+ const model=parseCmakeText(text)
+ p.linkBase=linkBase(text,model)
+ const first=editLinks(p,p.options,model,"app",[link("boost-system")])
+ const next=bindDependency(p,first,false,"boost-system",first.options.links["boost-system"],[])
+ assert.equal(withLinkBlock(text,p.linkBase!,next.model),text)
+ const snippet=linkSnippet(model,"","Boost Boost::system Boost::thread",[{target:"app",scope:"PRIVATE"}])
+ assert.match(snippet,/find_package\(Boost REQUIRED COMPONENTS thread\)/)
+})
+test("未登记到 vcpkg 的旧声明只在最后一次引用消失后清理",()=>{
+ const p=sample()
+ const doc=parseCmakeText(source+"find_package(fmt REQUIRED)\nadd_library(core c.cpp)\ntarget_link_libraries(app PRIVATE fmt::fmt)\ntarget_link_libraries(core PUBLIC fmt::fmt)")
+ const a=editLinks(p,p.options,doc,"app",[])
+ assert.equal(a.model.packages.length,1)
+ const b=editLinks(p,a.options,a.model,"core",[])
+ assert.deepEqual(b.model.packages,[])
+ assert.deepEqual(b.options.ports,[])
+})
+test("删除共享 pkg-config 链接只影响该前缀，保留其他前缀复用的模块",()=>{
+ const p=sample()
+ p.options.system=["fmt","zlib"]
+ const doc=parseCmakeText(source+"find_package(PkgConfig REQUIRED)\npkg_check_modules(BOTH REQUIRED IMPORTED_TARGET fmt zlib)\npkg_check_modules(ONLY REQUIRED IMPORTED_TARGET zlib)\ntarget_link_libraries(app PRIVATE PkgConfig::BOTH PkgConfig::ONLY)")
+ const a=editLinks(p,p.options,doc,"app",[link("PkgConfig::ONLY")])
+ assert.deepEqual(a.model.pkgConfig.map(x=>x.prefix),["ONLY"])
+ assert.deepEqual(a.options.system,["zlib"])
+ const b=editLinks(p,a.options,a.model,"app",[])
+ assert.deepEqual(b.model.packages,[])
+ assert.deepEqual(b.options.system,[])
+})
+test("未安装的 Boost 端口可从本地端口清单识别，未知端口不自动写入",async t=>{
+ const root=await mkdtemp(join(tmpdir(),"boost-port-"))
+ t.after(()=>rm(root,{recursive:true,force:true}))
+ const p=sample()
+ p.options.vcpkg=root
+ const dir=join(root,"ports","boost-program-options")
+ await mkdir(dir,{recursive:true})
+ await writeFile(join(dir,"vcpkg.json"),JSON.stringify({name:"boost-program-options"}))
+ const hint=await usageFor(root,p.options,"boost-program-options")
+ assert.equal(hint,"Boost Boost::program_options")
+ p.packageHints={"boost-program-options":hint}
+ for(const value of ["Boost::program_options","boost-program-options"]){
+   const a=editLinks(p,p.options,parseCmakeText(source),"app",[link(value)])
+   assert.deepEqual(a.options.ports,["boost-program-options"])
+   assert.deepEqual(a.model.packages[0].args,["REQUIRED","COMPONENTS","program_options"])
+ }
+ assert.equal(await usageFor(root,p.options,"boost-typo"),"")
+})
+test("手写工程保存映射，重新检测后仅能移除插件追加的端口",async t=>{
+ const root=await mkdtemp(join(tmpdir(),"hand-ports-"))
+ t.after(()=>rm(root,{recursive:true,force:true}))
+ const file=join(root,"vcpkg.json")
+ const old={name:"zlib",platform:"linux"}
+ const raw=JSON.stringify({description:"keep",dependencies:[old,"fmt"],"$cpp-plus-links":{fmt:"OldPkg OldPkg::old"}})
+ await writeFile(file,raw)
+ await writeFile(join(root,"CMakeLists.txt"),source)
+ const o={...defaults,useVcpkg:true,ports:["fmt","zlib","spdlog"],links:{fmt:"NewPkg NewPkg::new",spdlog:"spdlog spdlog::spdlog"}}
+ const plan=new Plan(root)
+ await manifest(plan,o,raw,true)
+ await writeFile(file,plan.changes[0].after!)
+ const p=await discover(root)
+ assert.equal(p.options.links.fmt,o.links.fmt)
+ assert.deepEqual(p.addedPorts,["spdlog"])
+ const undo=new Plan(root)
+ await manifest(undo,{...o,ports:[],links:{}},p.manifestSource,true)
+ const data=json(undo.changes[0].after!)
+ assert.deepEqual(data.dependencies,[old,"fmt"])
+ assert.deepEqual(data["$cpp-plus-links"],{fmt:o.links.fmt})
+ assert.equal(data.description,"keep")
+ assert.equal(data["$cpp-plus-added"],undefined)
 })
