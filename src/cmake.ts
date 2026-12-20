@@ -1412,6 +1412,28 @@ function* processCommands(
  * paths inside the project become root-relative as usual; non-path uses of
  * those variables stay dynamic in single-file mode.
  */
+export function supportsLinkBlock(source: string) {
+  return scanCommands(source).every((cmd) => {
+    if (!cmd.terminated) return false
+    const name = cmd.name.toLowerCase()
+    if (
+      [
+        "return",
+        "cmake_language",
+        "block",
+        "endblock",
+        ...Object.keys(BLOCK_OPENERS),
+        ...Object.values(BLOCK_OPENERS),
+      ].includes(name)
+    )
+      return false
+    return (
+      name !== "target_link_libraries" ||
+      cmd.args.slice(1).some((a) => SCOPES.includes(a.value as CmakeScope))
+    )
+  })
+}
+
 export function parseCmakeText(
   text: string,
   file: string = "CMakeLists.txt",

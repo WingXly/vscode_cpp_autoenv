@@ -1,10 +1,11 @@
+import {bindDependency, editLinks} from "../src/linking"
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { discover, probeCompilers, probeVcpkg } from "../src/inspect"
-import { planFor } from "../src/generate"
+import { planFor, previewCmakeModel } from "../src/generate"
 import { restore, read, json, exists, run } from "../src/io"
 import { applyConfig, formatCmake, preflight, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
@@ -677,31 +678,108 @@ test(
     }
   },
 )
-test("未托管工程向已有条件清单追加依赖，保留手写构建文件", {
-  skip: !linux || !process.env.VCPKG_ROOT,
-}, async () => {
-  const source = "cmake_minimum_required(VERSION 3.20)\nproject(raw CXX)\nadd_executable(raw main.cpp)\n"
-  const existing = [{ name: "zlib", platform: "windows" }]
-  const root = await fixture({
-    "CMakeLists.txt": source,
-    "main.cpp": starter,
-    "vcpkg.json": JSON.stringify({ dependencies: existing }),
-  })
-  const p = await setup(root, {
-    ports:["zlib", "fmt"], assetMirror: process.env.TEST_ASSET_MIRROR || "",
-  })
-  assert.equal(await read(join(root,"CMakeLists.txt")),source)
-  assert.deepEqual(json(p.manifestSource!).dependencies,[...existing,"fmt"])
-  assert.ok(p.dependencies?.installed.some(x=>x.name==="fmt"))
-  // Reuse a real cache without asking vcpkg to fix the missing dependency.
-  await fs.writeFile(join(root,"vcpkg.json"), JSON.stringify({
-    dependencies: [{name:"zlib",platform:"linux"},"fmt"]
-  }))
-  const changed = await discover(root,p.options)
-  await assert.rejects(applyConfig(changed,changed.options,snapshot(root),log,{},{
-    configure:async()=>join(root,changed.options.directory),
-  }),/zlib:.*linux/)
-})
+test(
+  "手写工程自动追加链接、构建、解除并恢复原文",
+  { skip: !linux },
+  async () => {
+    const source =
+      "cmake_minimum_required(VERSION 3.20)\nproject(untouched CXX)\n# preserve\nadd_executable(sample main.cpp)\n"
+    const root = await fixture({
+      "CMakeLists.txt": source,
+      "main.cpp":
+        "#include <zlib.h>\nint main(){return zlibVersion()==nullptr;}\n",
+    })
+    const p = await discover(root)
+    assert.ok(p.linkBase)
+    const edit = editLinks(p, p.options, p.cmake!, "sample", [
+      { value: "zlib", scope: "PRIVATE" },
+    ])
+    assert.deepEqual(edit.options.system, ["zlib"])
+    await applyConfig(p, edit.options, snapshot(root), log, {
+      cmake: edit.model,
+    })
+    const linked = await discover(root, edit.options)
+    assert.ok(linked.linkBase)
+    assert.ok(linked.cmakeSource!.startsWith(source))
+    await verify(linked, linked.options, log)
+    const cleared = editLinks(
+      linked,
+      linked.options,
+      linked.cmake!,
+      "sample",
+      [],
+    )
+    await applyConfig(linked, cleared.options, snapshot(root), log, {
+      cmake: cleared.model,
+    })
+    assert.equal(await read(join(root, "CMakeLists.txt")), source)
+    await restore(root, snapshot(root))
+    assert.equal(await read(join(root, "CMakeLists.txt")), linked.cmakeSource)
+  },
+)
+test(
+  "未托管工程向已有条件清单追加依赖，保留手写构建文件",
+  {
+    skip: !linux || !process.env.VCPKG_ROOT,
+  },
+  async () => {
+    const source =
+      "cmake_minimum_required(VERSION 3.20)\nproject(raw CXX)\nadd_executable(raw main.cpp)\n"
+    const existing = [{ name: "zlib", platform: "windows" }]
+    const root = await fixture({
+      "CMakeLists.txt": source,
+      "main.cpp": starter,
+      "vcpkg.json": JSON.stringify({ dependencies: existing }),
+    })
+    const p = await setup(root, {
+      ports: ["zlib", "fmt"],
+      assetMirror: process.env.TEST_ASSET_MIRROR || "",
+    })
+    assert.equal(await read(join(root, "CMakeLists.txt")), source)
+    assert.deepEqual(json(p.manifestSource!).dependencies, [...existing, "fmt"])
+    assert.ok(p.dependencies?.installed.some((x) => x.name === "fmt"))
+    const edit = bindDependency(
+      p,
+      { model: p.cmake!, options: p.options },
+      false,
+      "fmt",
+      "fmt fmt::fmt",
+      [{ target: "raw", scope: "PRIVATE" }],
+    )
+    await applyConfig(p, edit.options, snapshot(root), log, {
+      cmake: edit.model,
+    })
+    const linked = await discover(root, edit.options)
+    assert.ok(linked.linkBase)
+    assert.match(
+      linked.cmakeSource!,
+      /target_link_libraries\(raw PRIVATE fmt::fmt\)/,
+    )
+    await verify(linked, edit.options, log)
+    await restore(root, snapshot(root))
+    // Reuse a real cache without asking vcpkg to fix the missing dependency.
+    await fs.writeFile(
+      join(root, "vcpkg.json"),
+      JSON.stringify({
+        dependencies: [{ name: "zlib", platform: "linux" }, "fmt"],
+      }),
+    )
+    const changed = await discover(root, p.options)
+    await assert.rejects(
+      applyConfig(
+        changed,
+        changed.options,
+        snapshot(root),
+        log,
+        {},
+        {
+          configure: async () => join(root, changed.options.directory),
+        },
+      ),
+      /zlib:.*linux/,
+    )
+  },
+)
 test(
   "vcpkg fmt 安装和自动链接",
   { skip: !linux || !process.env.VCPKG_ROOT },
@@ -710,11 +788,19 @@ test(
       "main.cpp":
         '#include <fmt/core.h>\nint main(){fmt::print("Hello fmt");}\n',
     })
+    const fresh = await discover(root)
+    // Exercise a missing port even on systems with a global fmt.pc.
+    fresh.availableModules = []
+    const edit = editLinks(
+      fresh,
+      fresh.options,
+      previewCmakeModel(fresh, fresh.options),
+      fresh.options.name,
+      [{ value: "fmt", scope: "PRIVATE" }],
+    )
     const p = await setup(root, {
-      ports: ["fmt"],
+      ...edit.options,
       assetMirror: process.env.TEST_ASSET_MIRROR || "",
-      useVcpkg: true,
-      links: { fmt: "fmt fmt::fmt" },
     })
     assert.equal((await search(root, p.options, "vcpkg", "fmt"))[0].name, "fmt")
     assert.equal(await run(root, "./" + p.targets[0].program, []), "Hello fmt")

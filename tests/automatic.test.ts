@@ -1,0 +1,273 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { parseCmakeText } from "../src/cmake"
+import { bindDependency, editLinks, linkMessages } from "../src/linking"
+import { linkBase, withLinkBlock } from "../src/linkBlock"
+import { defaults, Project } from "../src/model"
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { usageMapping, usageFor, nativeTriplet } from "../src/packages"
+import { previewCmakeModel } from "../src/generate"
+import { removeVcpkgDependency } from "../src/deps"
+
+const source = "project(example CXX)\nadd_executable(app main.cpp)\n"
+const sample = (): Project => ({
+  root: "/demo",
+  source: ["main.cpp"],
+  entries: ["main.cpp"],
+  existing: true,
+  managed: true,
+  options: structuredClone(defaults),
+  make: false,
+  versions: {},
+  standards: {},
+  folders: [],
+  snap: false,
+  env: "",
+  targets: [],
+  dependencies: {
+    platforms: [],
+    exists: false,
+    native: "x64-linux",
+    installed: [],
+  },
+})
+const link = (value: string) => ({ value, scope: "PRIVATE" as const })
+
+test("输入库名自动同步清单、CMake 和安装状态，删除最后一个链接不卸载包", () => {
+  const p = sample()
+  const { model, options } = editLinks(
+    p,
+    p.options,
+    parseCmakeText(source),
+    "app",
+    [link("fmt")],
+  )
+  assert.deepEqual(options.ports, ["fmt"])
+  assert.equal(options.links.fmt, "fmt fmt::fmt")
+  assert.deepEqual(model.targets[0].links, [link("fmt::fmt")])
+  assert.match(
+    linkMessages(p, options, model, model.targets[0].links)[0],
+    /自动安装/,
+  )
+  p.dependencies!.installed.push({
+    name: "fmt",
+    triplet: "x64-linux",
+    version: "11",
+  })
+  assert.deepEqual(linkMessages(p, options, model, model.targets[0].links), [])
+  const removed = editLinks(p, options, model, "app", [])
+  assert.deepEqual(removed.options.ports, ["fmt"])
+  assert.deepEqual(removed.model.packages, [])
+  assert.deepEqual(removed.options.linkChoices.fmt, [])
+})
+test("两个页面先后操作保留其他目标作用域，避免重复项", () => {
+  const p = sample()
+  const model = parseCmakeText(source + "add_library(core STATIC a.cpp)\n")
+  const first = bindDependency(
+    p,
+    { model, options: p.options },
+    false,
+    "fmt",
+    "fmt fmt::fmt",
+    [{ target: "core", scope: "PUBLIC" }],
+  )
+  const next = editLinks(p, first.options, first.model, "app", [
+    link("fmt"),
+    link("fmt::fmt"),
+  ])
+  assert.deepEqual(next.model.targets[0].links, [link("fmt::fmt")])
+  assert.equal(next.model.targets[1].links[0].scope, "PUBLIC")
+  const last = editLinks(p, next.options, next.model, "app", [])
+  assert.deepEqual(last.options.linkChoices.fmt, [
+    { target: "core", scope: "PUBLIC" },
+  ])
+  assert.equal(last.model.packages.length, 1)
+})
+test("系统模块与项目安装择一使用，交叉编译不引用主机模块", () => {
+  const p = sample()
+  p.availableModules = ["zlib"]
+  const doc = parseCmakeText(source)
+  const sys = editLinks(p, p.options, doc, "app", [link("zlib")])
+  assert.deepEqual(sys.options.system, ["zlib"])
+  assert.deepEqual(sys.options.ports, [])
+  assert.deepEqual(sys.model.targets[0].links, [link("PkgConfig::CPPPLUS_0")])
+  assert.deepEqual(
+    editLinks(p, sys.options, sys.model, "app", []).options.system,
+    [],
+  )
+  const cross = {
+    ...p.options,
+    targetEnv: "cross",
+    vcpkgTriplet: "arm64-linux",
+  }
+  assert.deepEqual(
+    editLinks(p, cross, doc, "app", [link("zlib")]).options.ports,
+    ["zlib"],
+  )
+  assert.throws(
+    () => editLinks(p, cross, doc, "app", [link("PkgConfig::zlib")]),
+    /没有可用/,
+  )
+  p.options.ports = ["zlib"]
+  assert.deepEqual(
+    editLinks(p, p.options, doc, "app", [link("zlib")]).options.system,
+    [],
+  )
+  p.portRules = [{ name: "zlib", platform: "windows" }]
+  assert.throws(
+    () => editLinks(p, p.options, doc, "app", [link("zlib")]),
+    /平台/,
+  )
+})
+test("误拼不留下部分变更，保留显式自定义链接和项目内目标", () => {
+  const p = sample()
+  const doc = parseCmakeText(source + "add_library(core a.cpp)\n")
+  assert.throws(
+    () => editLinks(p, p.options, doc, "app", [link("fmt"), link("fmt::typo")]),
+    /fmt::typo/,
+  )
+  assert.deepEqual(doc.packages, [])
+  assert.deepEqual(p.options.ports, [])
+  const custom = editLinks(
+    p,
+    p.options,
+    doc,
+    "app",
+    [link("my_vendor::foo")],
+    true,
+  )
+  assert.match(
+    linkMessages(
+      p,
+      custom.options,
+      custom.model,
+      custom.model.targets[0].links,
+    )[0],
+    /未识别/,
+  )
+  const local = editLinks(p, p.options, doc, "app", [link("core"), link("m")])
+  assert.deepEqual(local.options.ports, [])
+  assert.deepEqual(
+    linkMessages(p, local.options, local.model, local.model.targets[0].links),
+    [],
+  )
+  assert.throws(
+    () => editLinks(p, p.options, doc, "app", [link("app")]),
+    /自身/,
+  )
+})
+test("新工程重建预览时保留依赖和原生链接", () => {
+  const p = sample()
+  p.existing = false
+  const doc = previewCmakeModel(p, p.options)
+  const added = editLinks(p, p.options, doc, "app", [link("dl"), link("fmt")])
+  const result = previewCmakeModel(p, added.options)
+  assert.deepEqual(result.targets[0].links.map((l) => l.value).sort(), [
+    "dl",
+    "fmt::fmt",
+  ])
+  const removed = editLinks(p, added.options, result, "app", [link("dl")])
+  assert.deepEqual(previewCmakeModel(p, removed.options).targets[0].links, [
+    link("dl"),
+  ])
+})
+test("手写工程只维护独立的依赖区块，原文和被人工修改的内容受保护", () => {
+  const p = sample()
+  const text = source + "# handwritten\n"
+  const doc = parseCmakeText(text)
+  p.linkBase = linkBase(text, doc)
+  assert.ok(p.linkBase)
+  const added = editLinks(p, p.options, doc, "app", [link("fmt")])
+  const result = withLinkBlock(text, p.linkBase, added.model)
+  assert.ok(result.startsWith(text))
+  assert.ok(linkBase(result, parseCmakeText(result)))
+  assert.equal(withLinkBlock(result, p.linkBase, doc), text)
+  for (const s of [
+    result + "# edited\n",
+    source + "target_link_libraries(app m)\n",
+    source + "if(WIN32)\nendif()\n",
+  ])
+    assert.equal(linkBase(s, parseCmakeText(s)), undefined)
+})
+test("读取 vcpkg usage，遇到多个候选保留手动选择", () => {
+  const usage =
+    "find_package(Foo CONFIG REQUIRED)\ntarget_link_libraries(main PRIVATE Foo::foo)"
+  assert.equal(usageMapping(usage), "Foo Foo::foo")
+  assert.equal(usageMapping(usage + "\n" + usage), "")
+  const p = sample()
+  p.packageHints = { foo: usageMapping(usage) }
+  const state = editLinks(p, p.options, parseCmakeText(source), "app", [
+    link("foo"),
+  ])
+  assert.deepEqual(state.model.targets[0].links, [link("Foo::foo")])
+})
+test("已安装包从唯一 CMake 导出推断映射，有歧义时不猜", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "export-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dir = join(
+    root,
+    ".venv_cxx",
+    nativeTriplet,
+    nativeTriplet,
+    "share",
+    "foo",
+  )
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, "FooConfig.cmake"), "include(FooTargets.cmake)")
+  const file = join(dir, "FooTargets.cmake")
+  await writeFile(file, "add_library(Foo::bar STATIC IMPORTED)")
+  assert.equal(await usageFor(root, defaults, "foo"), "Foo Foo::bar")
+  await writeFile(
+    file,
+    "add_library(Foo::bar STATIC IMPORTED)\nadd_library(Foo::baz INTERFACE IMPORTED)",
+  )
+  assert.equal(await usageFor(root, defaults, "foo"), "")
+})
+test("显式链接 OpenSSL::Crypto 不带入 SSL 目标", () => {
+  const p = sample()
+  p.existing = false
+  const first = editLinks(
+    p,
+    p.options,
+    previewCmakeModel(p, p.options),
+    "app",
+    [link("OpenSSL::Crypto")],
+  )
+  assert.deepEqual(first.model.targets[0].links, [link("OpenSSL::Crypto")])
+  assert.deepEqual(previewCmakeModel(p, first.options).targets[0].links, [
+    link("OpenSSL::Crypto"),
+  ])
+})
+test("Boost 组件共享声明，移除一个组件保留其余组件", () => {
+  assert.equal(
+    usageMapping(
+      "find_package(Boost REQUIRED COMPONENTS system)\ntarget_link_libraries(main PRIVATE Boost::system)",
+    ),
+    "Boost Boost::system",
+  )
+  const p = sample()
+  const deps = editLinks(p, p.options, parseCmakeText(source), "app", [
+    link("boost-system"),
+    link("Boost::filesystem"),
+  ])
+  assert.deepEqual(deps.model.packages[0].args, [
+    "REQUIRED",
+    "COMPONENTS",
+    "system",
+    "filesystem",
+  ])
+  const rest = editLinks(p, deps.options, deps.model, "app", [
+    link("Boost::filesystem"),
+  ])
+  assert.deepEqual(rest.model.packages[0].args, [
+    "REQUIRED",
+    "COMPONENTS",
+    "filesystem",
+  ])
+  assert.deepEqual(
+    removeVcpkgDependency(rest.model, "Boost Boost::system", true),
+    rest.model,
+  )
+})

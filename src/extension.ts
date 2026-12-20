@@ -27,7 +27,8 @@ import {
   configureWithCMakeTools,
 } from "./cmaketools"
 import { ConfigurationFailed, firstConfigurePreset } from "./presets"
-import { aptCommand, aptPreview, search } from "./packages"
+import { editLinks } from "./linking"
+import { aptCommand, aptPreview, search, usageFor } from "./packages"
 import { Project, Options, pack, tools, envFolder } from "./model"
 const title = "C/C++ Extension Pack++"
 export function activate(ctx: v.ExtensionContext) {
@@ -178,7 +179,11 @@ export function activate(ctx: v.ExtensionContext) {
       )) === label
     )
   }
-  async function terminal(parts: string[], root: string) {
+  async function terminal(
+    parts: string[],
+    root: string,
+    onSuccess?: () => Promise<void>,
+  ) {
     const display = parts
       .map((a) => (/^[\w.+/-]+$/.test(a) ? a : JSON.stringify(a)))
       .join(" ")
@@ -195,11 +200,26 @@ export function activate(ctx: v.ExtensionContext) {
       shellPath: "/bin/bash",
       shellArgs: [
         "-c",
-        ' "$@"; rc=$?; echo; echo "exit $rc"; read -rp "Enter to close" ',
+        ' "$@"; rc=$?; echo; echo "exit $rc"; ' +
+          (onSuccess ? 'if [ "$rc" = 0 ]; then exit 0; fi; ' : "") +
+          'read -rp "Enter to close"; exit "$rc"',
         "cpp-plus",
         ...parts,
       ],
     })
+    if (onSuccess) {
+      const listener = v.window.onDidCloseTerminal((closed) => {
+        if (t !== closed) return
+        listener.dispose()
+        if (
+          closed.exitStatus?.code === 0 &&
+          v.workspace.isTrusted &&
+          roots().includes(root)
+        )
+          void onSuccess().catch((e) => v.window.showWarningMessage(String(e)))
+      })
+      ctx.subscriptions.push(listener)
+    }
     t.show()
   }
   async function backupName(root: string) {
@@ -246,6 +266,42 @@ export function activate(ctx: v.ExtensionContext) {
     const p = project,
       o: Options = m.options ?? p.options
     switch (m.type) {
+      case "editLinks": {
+        if (p.existing && !p.managed && !p.linkBase)
+          throw Error("此手写工程不能安全地自动改写链接")
+        const input = m.links as import("./cmake").CmakeScopedValue[]
+        try {
+          const hints = { ...p.packageHints }
+          const prior = m.cmake.targets.find(
+            (t: { name: string }) => t.name === m.target,
+          )
+          for (const link of input.slice(prior?.links.length ?? 0)) {
+            const name = link.value
+              .toLowerCase()
+              .replace(/^boost::/, "boost-")
+              .replaceAll("_", "-")
+              .split("::")[0]
+            const hint = await usageFor(root, o, name)
+            if (hint) hints[name] = hint
+          }
+          const state = editLinks(
+            { ...p, packageHints: hints },
+            o,
+            m.cmake,
+            m.target,
+            input,
+            !!m.raw,
+          )
+          void send("linkEdit", { ...state, root, target: m.target })
+        } catch (e) {
+          void send("linkEdit", {
+            root,
+            target: m.target,
+            error: e instanceof Error ? e.message : String(e),
+          })
+        }
+        break
+      }
       case "preview": {
         await selectDirectory(p, o)
         preview = (await planFor(p, o, m.cmake ? { cmake: m.cmake } : {}))
@@ -453,9 +509,52 @@ export function activate(ctx: v.ExtensionContext) {
           v.Uri.file(join(root, envFolder)),
         )
         break
-      case "apt":
-        await terminal(aptCommand(m.action, m.name), root)
+      case "apt": {
+        const parts = aptCommand(m.action, m.name)
+        if (!m.link || m.action !== "install") {
+          await terminal(parts, root)
+          break
+        }
+        const targets: string[] = m.cmake.targets.map(
+          (t: { name: string }) => t.name,
+        )
+        const target =
+          targets.length === 1
+            ? targets[0]
+            : await v.window.showQuickPick(targets, {
+                title: "将 " + m.name + " 链接到哪个目标？",
+              })
+        if (!target) break
+        await terminal(parts, root, async () => {
+          const pkg = (await search(root, o, "APT", m.name, true)).find(
+            (x) => x.name === m.name,
+          )
+          if (!pkg?.modules?.length) {
+            void v.window.showWarningMessage(
+              m.name + " 未检测到可用的 pkg-config 模块，未添加链接。",
+            )
+            return
+          }
+          const module =
+            pkg.modules.length === 1
+              ? pkg.modules[0]
+              : await v.window.showQuickPick(pkg.modules, {
+                  title: "选择 " + m.name + " 的链接模块",
+                })
+          if (!module) return
+          if (project !== p || !panel) {
+            void v.window.showInformationMessage(
+              m.name + " 已安装，工程已切换，请重新选择链接目标。",
+            )
+            return
+          }
+          p.availableModules = [
+            ...new Set([...(p.availableModules ?? []), ...pkg.modules]),
+          ]
+          void send("aptLinked", { root, target, module, pkg })
+        })
         break
+      }
       case "tool": {
         if (m.name === "vcpkg") {
           const state = await probeVcpkg(o.vcpkg)

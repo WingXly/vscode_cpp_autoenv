@@ -37,7 +37,7 @@ export const tools: Record<string, string> = {
   zip: "zip",
   unzip: "unzip",
 }
-export type LinkChoice = { target: string; scope: CmakeScope }
+export type LinkChoice = { target: string; scope: CmakeScope; libs?: string[] }
 export type VcpkgCheck = {
   root: string
   state: "missing" | "bootstrap" | "permission" | "timeout" | "error" | "ready"
@@ -83,6 +83,7 @@ export const defaults = {
   linkChoices: {} as Record<string, LinkChoice[]>,
   system: [] as string[],
   linkTarget: "",
+  extraLinks: {} as Record<string, import("./cmake").CmakeScopedValue[]>,
   useVcpkg: false,
   systemBinaries: false,
   assetMirror: "",
@@ -105,6 +106,8 @@ export type DependencyEnvironment = {
 export type Project = {
   vcpkgCheck?: VcpkgCheck
   availableModules?: string[]
+  linkBase?: CmakeModel
+  packageHints?: Record<string, string>
   dependencies?: DependencyEnvironment
   root: string
   source: string[]
@@ -134,10 +137,13 @@ export type Package = {
   description: string
   installed: boolean
   provider?: "pkg-config" | "vcpkg"
+  cmakeHint?: string
   modules?: string[]
   owner?: string
 }
 export const mappings: Record<string, string> = {
+  "boost-system": "Boost Boost::system",
+  "boost-filesystem": "Boost Boost::filesystem",
   fmt: "fmt fmt::fmt",
   spdlog: "spdlog spdlog::spdlog",
   "nlohmann-json": "nlohmann_json nlohmann_json::nlohmann_json",
@@ -148,6 +154,11 @@ export const mappings: Record<string, string> = {
   eigen3: "Eigen3 Eigen3::Eigen",
   openssl: "OpenSSL OpenSSL::SSL OpenSSL::Crypto",
   curl: "CURL CURL::libcurl",
+  "yaml-cpp": "yaml-cpp yaml-cpp::yaml-cpp",
+  protobuf: "Protobuf protobuf::libprotobuf",
+  libpng: "PNG PNG::PNG",
+  "libjpeg-turbo": "JPEG JPEG::JPEG",
+  glfw3: "glfw3 glfw",
 }
 export const cVersions = ["90", "99", "11", "17", "23"],
   cppVersions = ["11", "14", "17", "20", "23", "26"]

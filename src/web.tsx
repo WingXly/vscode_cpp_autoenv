@@ -1,3 +1,4 @@
+import { editLinks, bindDependency, linkMessages, mappingFor } from "./linking"
 import { portRequirements } from "./platform"
 import { aptPorts, portForModule, systemMatch } from "./providers"
 import { proxies } from "./mirror"
@@ -23,8 +24,7 @@ import type { CmakeModel, CmakeScopedValue, CmakeTarget } from "./cmake"
 import {
   linkedTargets,
   mapping,
-  setModuleTargets,
-  setPackageTargets,
+  boostComponents,
   removeVcpkgDependency,
 } from "./deps"
 import "@vscode/codicons/dist/codicon.css"
@@ -140,18 +140,31 @@ const targetTypes: Record<string, string> = {
 function ScopedList({
   items,
   allowDuplicates = false,
+  protectedCount = 0,
+  response,
+  onRaw,
   editable,
   placeholder,
   onChange,
 }: {
   items: CmakeScopedValue[]
   allowDuplicates?: boolean
+  protectedCount?: number
+  response?: LinkResponse
+  onRaw?: (links: CmakeScopedValue[]) => void
   editable: boolean
   placeholder: string
   onChange: (items: CmakeScopedValue[]) => void
 }) {
   const [text, setText] = useState("")
-  const add = () => {
+  const [attempt, remember] = useState("")
+  useEffect(() => {
+    if (response && !response.error) {
+      setText("")
+      remember("")
+    }
+  }, [response])
+  const add = (raw = false) => {
     const values = text
       .split(/[\n,]+/)
       .map((x) => x.trim())
@@ -163,8 +176,9 @@ function ScopedList({
         ? values
         : [...new Set(values)].filter((x) => !known.has(x))
     ).map((value) => ({ scope: "PRIVATE" as const, value }))
-    if (added.length) onChange([...items, ...added])
-    setText("")
+    if (added.length) (raw && onRaw ? onRaw : onChange)([...items, ...added])
+    if (onRaw) remember(text)
+    else setText("")
   }
   return (
     <div className="prop">
@@ -182,7 +196,7 @@ function ScopedList({
                 <small>{item.scope.toLowerCase()}</small>
               )}
               {item.value}
-              {editable && (
+              {editable && index >= protectedCount && (
                 <button
                   type="button"
                   className="chip-x"
@@ -211,27 +225,49 @@ function ScopedList({
               }
             }}
           />
-          <button type="button" onClick={add}>
+          <button type="button" onClick={() => add()}>
             添加
           </button>
+        </div>
+      )}
+      {response?.error && text === attempt && (
+        <div role="alert" className="link-notice warn">
+          {response.error}
+          {onRaw && text.trim() && (
+            <button
+              className="link"
+              title="不解析包名，直接写入 target_link_libraries"
+              onClick={() => add(true)}
+            >
+              按原名链接
+            </button>
+          )}
         </div>
       )}
     </div>
   )
 }
+type LinkResponse = { target: string; error?: string }
 function CmakeStructure({
   project,
   doc,
   editable,
   onEdit,
   onFormat,
+  options,
+  onLinks,
+  response,
 }: {
+  options: Options
+  onLinks: (target: string, links: CmakeScopedValue[], raw?: boolean) => void
+  response?: LinkResponse
   project: Project
   doc: CmakeModel
   editable: boolean
   onEdit: (doc: CmakeModel) => void
   onFormat: () => void
 }) {
+  const linkEditable = editable || !project.existing || !!project.linkBase
   const dynamicCount =
     doc.targets.reduce(
       (sum, target) =>
@@ -273,7 +309,9 @@ function CmakeStructure({
             ? "首次应用后生成受管文件"
             : editable
               ? "受管 · 可直接修改"
-              : "未托管 · 只读"}
+              : project.linkBase
+                ? "手写工程 · 可管理依赖"
+                : "未托管 · 只读"}
         </span>
         <span className="spacer" />
         {project.existing && !editable && (
@@ -284,10 +322,12 @@ function CmakeStructure({
       </div>
       <p>
         {!project.existing
-          ? "以下是根据当前需求将生成的 CMakeLists 结构；首次应用后即可在面板中直接编辑源文件、头文件目录和依赖。"
-          : editable
-            ? "CMakeLists.txt 由本插件按规范格式管理。修改会重新生成同一格式的文件，构建、调试和测试仍由 CMake Tools 负责。"
-            : "已识别现有 CMakeLists.txt 中显式声明的目标与依赖。当前只读；生成格式化 CMakeLists 后，才会由插件按规范格式重建并从面板修改。"}
+          ? "可直接添加依赖，首次应用后即可编辑源文件和头文件目录。"
+          : project.linkBase
+            ? "新增链接写入文件末尾的独立区块，原有声明保持不变。"
+            : editable
+              ? "CMakeLists.txt 由本插件按规范格式管理。修改会重新生成同一格式的文件，构建、调试和测试仍由 CMake Tools 负责。"
+              : "已识别现有 CMakeLists.txt 中显式声明的目标与依赖。当前只读；生成格式化 CMakeLists 后，才会由插件按规范格式重建并从面板修改。"}
       </p>
       {(bad.length > 0 || dynamicCount > 0) && (
         <p className="warn cmake-warning">
@@ -338,13 +378,29 @@ function CmakeStructure({
           </div>
           <div className="prop-row">
             <span className="prop-name">链接目标</span>
-            <ScopedList
-              items={target.links}
-              allowDuplicates
-              editable={editable}
-              placeholder="fmt::fmt，可逗号分隔"
-              onChange={(links) => editTarget(index, { links })}
-            />
+            <div className="target-links">
+              <ScopedList
+                items={target.links}
+                allowDuplicates
+                protectedCount={
+                  project.linkBase?.targets.find((t) => t.name === target.name)
+                    ?.links.length
+                }
+                response={
+                  response?.target === target.name ? response : undefined
+                }
+                editable={linkEditable}
+                placeholder="库名或目标，如 fmt、fmt::fmt"
+                onChange={(links) => onLinks(target.name, links)}
+                onRaw={(links) => onLinks(target.name, links, true)}
+              />
+              {linkMessages(project, options, doc, target.links).map((s) => (
+                <div className="link-notice warn" key={s}>
+                  {icon("warning")}
+                  {s}
+                </div>
+              ))}
+            </div>
           </div>
           {(target.compileFeatures.length > 0 ||
             target.compileOptions.length > 0 ||
@@ -616,6 +672,10 @@ function App() {
     [busy, wait] = useState(true),
     [error, fail] = useState(""),
     [files, show] = useState<any[] | null>(null)
+  const [aptLinks, queueApt] = useState<
+    { root: string; target: string; module: string; pkg: Package }[]
+  >([])
+  const [response, respond] = useState<LinkResponse>()
   const [editing, edit] = useState("")
   const [doc, setDoc] = useState<CmakeModel | null>(null)
   const [searchOpen, showSearch] = useState(false)
@@ -659,9 +719,18 @@ function App() {
     if (
       !p?.existing &&
       part.name !== undefined &&
+      part.name !== o.name &&
       doc?.targets.length === 1 &&
       doc.targets[0].name === o.name
     ) {
+      if (Object.hasOwn(o.extraLinks ?? {}, o.name)) {
+        next.extraLinks = { ...o.extraLinks }
+        delete next.extraLinks[o.name]
+        next.extraLinks = {
+          ...next.extraLinks,
+          [part.name]: o.extraLinks[o.name],
+        }
+      }
       next.linkChoices = Object.fromEntries(
         Object.entries(o.linkChoices ?? {}).map(([k, v]) => [
           k,
@@ -690,6 +759,43 @@ function App() {
     fail("")
   }
   useEffect(() => {
+    if (busy || !aptLinks.length) return
+    const [{ root, target, module, pkg }, ...rest] = aptLinks
+    queueApt(rest)
+    if (!p || root !== p.root) return
+    const updated = {
+      ...p,
+      availableModules: [
+        ...new Set([...(p.availableModules ?? []), ...(pkg.modules ?? [])]),
+      ],
+    }
+    set(updated)
+    if (backend === "APT")
+      found((rows) => rows.map((x) => (x.name === pkg.name ? pkg : x)))
+    const t = doc?.targets.find((t) => t.name === target)
+    if (
+      !doc ||
+      !t ||
+      o.mode !== "CMake" ||
+      o.targetEnv !== "native" ||
+      (p.existing && !p.managed && !p.linkBase)
+    ) {
+      fail(pkg.name + " 已安装，工程已变化，请重新选择链接目标")
+      return
+    }
+    try {
+      const next = editLinks(updated, o, doc, target, [
+        ...t.links,
+        { value: "PkgConfig::" + module, scope: "PRIVATE" },
+      ])
+      update(next.options)
+      editDoc(next.model)
+      edit("")
+    } catch (e) {
+      fail((e as Error).message)
+    }
+  }, [busy, aptLinks])
+  useEffect(() => {
     let current: Project | undefined
     function receive({ data: { type, data } }: MessageEvent) {
       if (type === "project") {
@@ -707,6 +813,8 @@ function App() {
             !proxies.includes(data.options.assetMirror),
         )
       }
+      if (type === "aptLinked" && data.root === current?.root)
+        queueApt((q) => [...q, data])
       if (type === "inventory") inventory(data)
       if (type === "extensions") go("extensions")
       if (type === "dashboard")
@@ -727,6 +835,16 @@ function App() {
         opts(data.options)
         setDoc(data.cmake ?? null)
         show(null)
+      }
+      if (type === "project" || type === "failed") respond(undefined)
+      if (type === "linkEdit" && data.root === current?.root) {
+        respond({ target: data.target, error: data.error })
+        if (!data.error) {
+          opts(data.options)
+          setDoc(data.model)
+          show(null)
+          edit("")
+        }
       }
       if (type === "model" && data.root === current?.root) setDoc(data.model)
       if (type === "probe" && data.root === current?.root)
@@ -871,18 +989,12 @@ function App() {
                 >
                   {icon("diff")} 变更预览
                 </button>
-                <button
-                  disabled={busy}
-                  className={
-                    tab === "packages" && dirty ? "primary" : undefined
-                  }
-                  onClick={() => send("apply")}
-                >
+                <button disabled={busy} onClick={() => send("apply")}>
                   应用配置
                 </button>
                 <button
                   disabled={busy}
-                  className={tab === "packages" ? undefined : "primary"}
+                  className="primary"
                   onClick={() => send("validate")}
                 >
                   {icon("play")} 应用并验证
@@ -979,7 +1091,7 @@ function App() {
         ]
       : []
   const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
-  const lockedLinks = !!(p.existing && !p.managed)
+  const lockedLinks = !!(p.existing && !p.managed && !p.linkBase)
   function portChange(name: string, remove: boolean) {
     if (!doc || (remove && lockedLinks && p?.options.ports.includes(name)))
       return
@@ -988,7 +1100,7 @@ function App() {
     if (remove && !p?.options.ports.includes(name) && lockedLinks) {
       delete links[name]
     } else if (remove) {
-      const text = links[name] || mappings[name] || ""
+      const text = mappingFor(p!, o, name)
       try {
         const libs = mapping(text)?.libs ?? []
         if (linkedTargets(doc, libs).length)
@@ -999,7 +1111,16 @@ function App() {
           text,
           !!links[name] || !!p?.managed,
         )
-        if (next.packages.some((x) => x.name === mapping(text)?.pkg))
+        const spec = mapping(text),
+          components = boostComponents(spec)
+        if (
+          next.packages.some(
+            (x) =>
+              x.name === spec?.pkg &&
+              (!components.length ||
+                components.some((c) => x.args.includes(c))),
+          )
+        )
           throw Error("工程仍声明了该依赖，请先检查 find_package")
         editDoc(next)
       } catch (e) {
@@ -1027,11 +1148,13 @@ function App() {
       location = "manifest",
       description = "",
       version = "",
+      cmakeHint = "",
       owner = "",
     }: {
       location?: "manifest" | "installed" | "search"
       description?: string
       version?: string
+      cmakeHint?: string
       owner?: string
     } = {},
   ) {
@@ -1066,7 +1189,7 @@ function App() {
       ? entry
         ? "PkgConfig PkgConfig::" + entry.prefix
         : ""
-      : o.links[name] || (Object.hasOwn(mappings, name) ? mappings[name] : "")
+      : mappingFor(p!, o, name) || cmakeHint
     const libs = initial.trim().split(/\s+/).slice(1)
     const targets = linkedTargets(doc, libs)
     const linked = targets.length > 0
@@ -1099,25 +1222,17 @@ function App() {
       try {
         if (choices.length && (conflict || hostOnly))
           throw Error("请先解决来源或架构冲突")
-        const next = system
-          ? setModuleTargets(doc, name, choices)
-          : setPackageTargets(doc, linked ? initial : "", value, choices)
-        const linkChoices = { ...o.linkChoices, [key]: choices }
-        if (system)
-          update({
-            system: choices.length
-              ? [...new Set([...o.system, name])]
-              : o.system.filter((x) => x !== name),
-            linkChoices,
-          })
-        else if (choices.length || declared)
-          update({
-            useVcpkg: true,
-            ports: [...new Set([...o.ports, name])],
-            links: { ...o.links, [name]: choices.length ? value : initial },
-            linkChoices,
-          })
-        editDoc(next)
+        const next = bindDependency(
+          p!,
+          { model: doc, options: o },
+          system,
+          name,
+          value,
+          choices,
+        )
+        update(next.options)
+        editDoc(next.model)
+        respond(undefined)
         edit("")
       } catch (e) {
         fail((e as Error).message)
@@ -1146,10 +1261,17 @@ function App() {
         </span>
       )
     const open = editing === editorKey
+    const original = p?.linkBase && linkedTargets(p.linkBase, libs).length > 0
     const canLink =
-      !hostOnly && !conflict && !state?.hostOnly && doc.targets.length > 0
+      !original &&
+      !hostOnly &&
+      !conflict &&
+      !state?.hostOnly &&
+      doc.targets.length > 0
     const canRemove =
-      !system && declared && (!lockedLinks || !p?.options.ports.includes(name))
+      !system &&
+      declared &&
+      (!(lockedLinks || p?.linkBase) || !p?.options.ports.includes(name))
     const canInstall = !system && !declared && !conflict
     const pendingRemoval =
       !system && !declared && p?.options.ports.includes(name)
@@ -1195,6 +1317,7 @@ function App() {
             </button>
           </p>
         ) : null}
+        {original && <p>原有链接由手写 CMakeLists.txt 管理。</p>}
         {canLink && (
           <LinkEditor
             name={name}
@@ -1219,7 +1342,7 @@ function App() {
                     : "仅安装"}
               </button>
             )}
-            {linked && !lockedLinks && (
+            {linked && !lockedLinks && !original && (
               <button onClick={() => save(initial, [])}>解除链接</button>
             )}
             {canRemove && (!linked || lockedLinks) && (
@@ -1285,6 +1408,22 @@ function App() {
             packageRow(m, "pkg-config", { location: "search", owner: x.name }),
           )}
         <div className="dependency-actions">
+          {cm &&
+            !lockedLinks &&
+            !x.installed &&
+            !locked &&
+            !duplicate &&
+            o.targetEnv === "native" &&
+            !!doc?.targets.length && (
+              <button
+                className="primary"
+                onClick={() =>
+                  send("apt", { action: "install", name: x.name, link: true })
+                }
+              >
+                安装并链接
+              </button>
+            )}
           <button
             className={x.installed ? "remove-package" : ""}
             disabled={!!locked || (!x.installed && !!duplicate)}
@@ -1390,6 +1529,11 @@ function App() {
               doc={doc}
               editable={!!p.managed}
               onEdit={editDoc}
+              options={o}
+              response={response}
+              onLinks={(target, links, raw) =>
+                send("editLinks", { target, links, raw })
+              }
               onFormat={() => send("format")}
             />
           ) : (

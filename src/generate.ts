@@ -1,3 +1,4 @@
+import { withLinkBlock } from "./linkBlock"
 import { assertSources } from "./providers"
 import { mirrorSource } from "./mirror"
 import { setModuleTargets, setPackageTargets } from "./deps"
@@ -147,6 +148,13 @@ export function buildCmakeModel(
   }
   for (const module of o.system)
     result = setModuleTargets(result, module, choices("pkg:" + module))
+  if (!p.existing)
+    for (const t of result.targets) {
+      const extra = Object.hasOwn(o.extraLinks ?? {}, t.name)
+        ? o.extraLinks[t.name]
+        : []
+      t.links.push(...extra)
+    }
   return result
 }
 
@@ -628,6 +636,13 @@ async function planCmake(
       checkSource(p, current)
       return renderCmake(model)
     })
+  else if (p.linkBase && intent.cmake) {
+    await plan.put("CMakeLists.txt", (current) => {
+      checkSource(p, current)
+      if (current === null) throw Error("CMakeLists.txt 已删除")
+      return withLinkBlock(current, p.linkBase!, intent.cmake!)
+    })
+  }
   const useEnv = o.useVcpkg || o.ports.length > 0
   if (useEnv && p.dependencies?.warning) throw Error(p.dependencies.warning)
   const additionsOnly = p.existing && !p.managed && !intent.format

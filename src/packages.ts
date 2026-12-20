@@ -141,6 +141,71 @@ async function systemPackages(root: string) {
   }))
 }
 
+// Read the port's usage example as data only. Reject alternative or complex
+// recipes rather than guessing which optional components to install.
+export function usageMapping(text: string) {
+  const clean = text.replace(/#[^\r\n]*/g, "")
+  const component = clean.match(
+    /\bfind_package\s*\(\s*Boost\s+REQUIRED\s+COMPONENTS\s+(\w+)\s*\)/,
+  )?.[1]
+  if (component && clean.includes("Boost::" + component))
+    return "Boost Boost::" + component
+  const packages = [
+    ...clean.matchAll(
+      /\bfind_package\s*\(\s*([\w.+-]+)(?:\s+(?:CONFIG|REQUIRED))*\s*\)/gi,
+    ),
+  ]
+  const links = [
+    ...clean.matchAll(
+      /\btarget_link_libraries\s*\(\s*\S+?\s+(?:(?:PRIVATE|PUBLIC|INTERFACE)\s+)?([\w.+:-]+(?:\s+[\w.+:-]+)*)\s*\)/gi,
+    ),
+  ]
+  if (
+    packages.length !== 1 ||
+    links.length !== 1 ||
+    !links[0][1].includes("::")
+  )
+    return ""
+  return packages[0][1] + " " + links[0][1].trim().split(/\s+/).join(" ")
+}
+// Only infer from an installed CMake export when both package and target
+// are unique. CMake scripts are inspected as text and never evaluated here.
+async function installedExport(dir: string) {
+  const files = await readdir(dir).catch(() => [] as string[])
+  const configs = files.filter((f) =>
+    /^[\w.+-]+(?:Config|-config)\.cmake$/.test(f),
+  )
+  if (configs.length !== 1) return ""
+  const libs = new Set<string>()
+  for (const file of files.filter(
+    (f) => f === configs[0] || /targets\.cmake$/i.test(f),
+  )) {
+    const path = join(dir, file)
+    if ((await stat(path)).size > 512 * 1024) return ""
+    const text = await read(path)
+    for (const match of text?.matchAll(
+      /^[ \t]*add_library\s*\(\s*([\w.+-]+::[\w.+:-]+)\s+(?:(?:STATIC|SHARED|INTERFACE|UNKNOWN)\s+)?IMPORTED\b/gim,
+    ) ?? [])
+      libs.add(match[1])
+  }
+  return libs.size === 1
+    ? configs[0].replace(/(?:Config|-config)\.cmake$/, "") + " " + [...libs][0]
+    : ""
+}
+export async function usageFor(root: string, o: Options, name: string) {
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return ""
+  const triplet = o.targetEnv === "native" ? nativeTriplet : o.vcpkgTriplet
+  const paths = o.vcpkg ? [join(o.vcpkg, "ports", name, "usage")] : []
+  const dir = /^[\w-]+$/.test(triplet)
+    ? join(root, envFolder, triplet, triplet, "share", name)
+    : undefined
+  if (dir) paths.unshift(join(dir, "usage"))
+  for (const path of paths) {
+    const hint = usageMapping((await read(path).catch(() => null)) ?? "")
+    if (hint) return hint
+  }
+  return dir ? installedExport(dir).catch(() => "") : ""
+}
 export async function search(
   root: string,
   o: Options,
@@ -254,6 +319,7 @@ export async function search(
       const item = json(await read(join(ports, checkPort(name), "vcpkg.json")))
       result.push({
         name,
+        cmakeHint: await usageFor(root, o, name),
         description: [item.description].flat().join(" ") || "vcpkg port",
         version:
           item.version ||

@@ -560,14 +560,14 @@ details p {
 /* Package manager */
 .package-view .actions button:not(.primary),
 .packages .env-toggle,
-.dependency-actions button {
+.dependency-actions button:not(.primary) {
   background: transparent;
   border-color: transparent;
   color: var(--muted);
 }
 .package-view .actions button:not(.primary):hover,
 .packages .env-toggle:is(:hover,[aria-expanded=true]),
-.dependency-actions button:hover {
+.dependency-actions button:not(.primary):hover {
   color: var(--fg);
   background: var(--hover);
 }
@@ -693,7 +693,7 @@ details p {
 .dependency-body .link-choice label { min-width: 0; flex:1; }
 .dependency-body .link-choice select { width:min(50%,124px); }
 .dependency-actions { flex-wrap: wrap; justify-content: flex-end; margin-top: 6px; }
-.dependency-actions button { padding: 3px 7px; min-height: 26px; font-size: 12px; }
+.dependency-actions button:not(.primary) { padding: 3px 7px; min-height: 26px; font-size: 12px; }
 .dependency-actions .remove-package:hover { color: var(--vscode-errorForeground,#fb8181); }
 .system-heading { border-block: 1px solid var(--line); margin:0; padding: 10px 16px; background:var(--bg); color:var(--muted); font-size:12px; font-weight: 500; }
 @media (max-width: 790px) {
@@ -702,9 +702,6 @@ details p {
 @media (max-width: 520px) {
   .package-view nav { gap: 4px; justify-content: space-between; }
   .package-view nav button { padding-inline: 2px; }
-  .package-view .actions:has(button:nth-child(2)) { display:flex; gap:4px; }
-  .package-view .actions button:nth-child(-n+2) { flex:0 0 32px; font-size: 0; gap:0; }
-  .package-view .actions button { font-size:12px; padding-inline:5px; }
   .package-bar { gap: 6px; }
   .package-bar .env-toggle { width:34px; }
   .package-bar .env-toggle span {display:none;}
@@ -718,3 +715,6 @@ details p {
 @media (max-width: 370px) {
   .package-view nav button .codicon { display: none; }
 }
+.target-links { min-width: 0; }
+.link-notice.warn { white-space: normal; overflow-wrap:anywhere; margin-top: 6px; flex-wrap: wrap; }
+.link-notice .link { font-size: 12px; }

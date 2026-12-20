@@ -80,6 +80,7 @@ function assignTargets(
     )
       continue
     for (const lib of libs) {
+      if (choice.libs && !choice.libs.includes(lib)) continue
       const matches = t.links.filter((l) => !l.dynamic && l.value === lib)
       if (!matches.length) t.links.push({ value: lib, scope: choice.scope })
       else for (const l of matches) l.scope = choice.scope
@@ -87,11 +88,34 @@ function assignTargets(
   }
 }
 
+export function boostComponents(spec: ReturnType<typeof mapping>) {
+  return spec?.pkg === "Boost"
+    ? spec.libs
+        .flatMap((lib) => lib.match(/^Boost::(\w+)$/)?.[1] ?? [])
+        .filter((c) => !["boost", "headers"].includes(c))
+    : []
+}
+function dropComponents(model: CmakeModel, components: string[]) {
+  if (!components.length) return
+  model.packages = model.packages.filter((pkg) => {
+    if (
+      pkg.name !== "Boost" ||
+      pkg.args[0] !== "REQUIRED" ||
+      pkg.args[1] !== "COMPONENTS" ||
+      !pkg.args.slice(2).every((c) => /^[a-z0-9_]+$/.test(c))
+    )
+      return true
+    pkg.args = pkg.args.filter((c) => !components.includes(c))
+    return pkg.args.length > 2
+  })
+}
+
 export function setPackageTargets(
   model: CmakeModel,
   previous: string,
   value: string,
   choices: LinkChoice[],
+  protectedPackages: CmakeModel["packages"] = [],
 ) {
   const prior = mapping(previous)
   const current = mapping(value)
@@ -102,6 +126,7 @@ export function setPackageTargets(
       (lib) => !choices.length || !current?.libs.includes(lib),
     )
     removeLinks(next, obsolete)
+    dropComponents(next, boostComponents({ ...prior, libs: obsolete }))
     if (!choices.length || current?.pkg !== prior.pkg) {
       const prefixes = [
         prior.pkg,
@@ -125,7 +150,29 @@ export function setPackageTargets(
     }
   }
   if (current && choices.length) {
-    if (!next.packages.some((p) => p.name === current.pkg))
+    const components = boostComponents(current).filter(
+      (c) =>
+        !next.packages.some((p) => p.name === "Boost" && p.args.includes(c)),
+    )
+    if (components.length) {
+      const pkg = next.packages.find(
+        (p) =>
+          p.name === "Boost" &&
+          !protectedPackages.some(
+            (x) => x.name === "Boost" && x.args.join(" ") === p.args.join(" "),
+          ) &&
+          p.args[0] === "REQUIRED" &&
+          p.args[1] === "COMPONENTS" &&
+          p.args.slice(2).every((c) => /^[a-z0-9_]+$/.test(c)),
+      )
+      if (pkg) pkg.args.push(...components)
+      else
+        next.packages.push({
+          name: "Boost",
+          args: ["REQUIRED", "COMPONENTS", ...components],
+          required: true,
+        })
+    } else if (!next.packages.some((p) => p.name === current.pkg))
       next.packages.push({
         name: current.pkg,
         args: ["REQUIRED"],
@@ -167,7 +214,15 @@ export function linkSnippet(
     const m = mapping(text)
     if (!m) throw Error("请填写 CMake 包名和导入目标")
     if (!model.packages.some((x) => x.name === m.pkg))
-      lines.push("find_package(" + m.pkg + " REQUIRED)")
+      lines.push(
+        "find_package(" +
+          m.pkg +
+          " REQUIRED" +
+          (boostComponents(m).length
+            ? " COMPONENTS " + boostComponents(m).join(" ")
+            : "") +
+          ")",
+      )
     libs = m.libs
   }
   for (const c of choices) {
@@ -240,6 +295,11 @@ export function removeVcpkgDependency(
     target.links.some((x) => parsed.libs.includes(x.value)),
   )
   removeLinks(next, parsed.libs)
+  const components = boostComponents(parsed)
+  if (components.length) {
+    if (hadLinks || managedMapping) dropComponents(next, components)
+    return next
+  }
   const namespaces = new Set(
     [parsed.pkg, ...parsed.libs].map((lib) => lib.split("::")[0] + "::"),
   )
@@ -304,8 +364,7 @@ export function removePkgConfigDependency(model: CmakeModel, name: string) {
     )
   if (!next.pkgConfig.length)
     next.packages = next.packages.filter(
-      (pkg) =>
-        pkg.name !== "PkgConfig" || pkg.args.join(" ") !== "REQUIRED",
+      (pkg) => pkg.name !== "PkgConfig" || pkg.args.join(" ") !== "REQUIRED",
     )
   return next
 }

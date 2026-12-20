@@ -1,6 +1,7 @@
+import { linkBase } from "./linkBlock"
 import { execFile } from "node:child_process"
 import type { VcpkgCheck } from "./model"
-import { dependencyEnvironment } from "./packages"
+import { dependencyEnvironment, usageFor } from "./packages"
 import * as fs from "node:fs/promises"
 import {
   join,
@@ -402,7 +403,13 @@ export async function discover(
     const stored = data["$cpp-plus-links"]
     o.links = { ...o.links }
     for (const name of o.ports)
-      if (typeof stored?.[name] === "string") o.links[name] = stored[name]
+      if (typeof stored?.[name] === "string") {
+        const component = name.slice(6).replaceAll("-", "_")
+        const legacy =
+          name.startsWith("boost-") &&
+          stored[name].toLowerCase() === name + " boost::" + component
+        o.links[name] = legacy ? "Boost Boost::" + component : stored[name]
+      }
     o.useVcpkg = true
   }
   if (hasCppPlus)
@@ -463,6 +470,18 @@ export async function discover(
     o,
     new Map([...roles].filter(([bin]) => !!versions[bin])),
   )
+  const dependencies = await dependencyEnvironment(root)
+  const hintNames = [
+    ...new Set([...o.ports, ...dependencies.installed.map((x) => x.name)]),
+  ]
+  const packageHints: Record<string, string> = {}
+  for (let i = 0; i < hintNames.length; i += 16)
+    await Promise.all(
+      hintNames.slice(i, i + 16).map(async (name) => {
+        const hint = await usageFor(root, o, name)
+        if (hint) packageHints[name] = hint
+      }),
+    )
   return {
     root,
     source: source.sort(),
@@ -474,11 +493,16 @@ export async function discover(
     versions,
     standards,
     cmake: parsed?.model,
+    linkBase:
+      parsed && !parsed.managed
+        ? linkBase(parsed.text, parsed.model)
+        : undefined,
     cmakeSource: cmake,
     cmakeChildren: parsed?.children,
     manifestSource: manifest,
     portRules,
-    dependencies: await dependencyEnvironment(root),
+    dependencies,
+    packageHints,
     vcpkgCheck,
     availableModules: (
       await run(root, "pkg-config", ["--list-all"], 6000).catch(() => "")
