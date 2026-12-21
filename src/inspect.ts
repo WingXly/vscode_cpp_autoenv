@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { linkBase } from "./linkBlock"
 import { execFile } from "node:child_process"
 import type { VcpkgCheck } from "./model"
@@ -294,10 +295,20 @@ export async function targets(root: string, dir: string) {
   }
   return result
 }
+export function cmakeRevisionOf(
+  cmake: string | null,
+  presets: (string | null)[],
+) {
+  return createHash("sha256")
+    .update(JSON.stringify([cmake, ...presets]))
+    .digest("hex")
+}
+
 export async function discover(
   root: string,
   saved: Partial<Options> = {},
   folderList = [root],
+  verifiedRevision?: string,
 ): Promise<Project> {
   const source: string[] = [],
     entries: string[] = []
@@ -370,10 +381,6 @@ export async function discover(
     type: source.length && !entries.length ? "Static" : "Executable",
     ...saved,
   }
-  // 已有工程若有自己的 Presets，默认沿用；若没有配置，或原本就使用本插件
-  // 的 cpp-plus 预设，则继续由受管预设提供可用的 CMake Tools 配置。
-  if (existing && saved.preset === undefined)
-    o.preset = !hasPresets || hasCppPlus
   const settings = json(await read(join(root, ".vscode/settings.json")))
   if (typeof settings["clangd.enable"] === "boolean")
     o.clangd = settings["clangd.enable"]
@@ -414,12 +421,8 @@ export async function discover(
       }
     o.useVcpkg = true
   }
-  if (hasCppPlus)
-    restoreCompileFromPreset(
-      (await managedPresetVariables(root)) ?? {},
-      o,
-      saved,
-    )
+  const presetVars = hasCppPlus ? await managedPresetVariables(root) : undefined
+  if (presetVars) restoreCompileFromPreset(presetVars, o, saved)
   if (parsed)
     o.system = [
       ...new Set(
@@ -484,6 +487,12 @@ export async function discover(
         if (hint) packageHints[name] = hint
       }),
     )
+  const formatted = !!parsed?.managed && cmakeEditable(parsed.model)
+  // A format marker identifies a safe round trip, not a successful build.
+  const cmakeRevision =
+    formatted && o.mode === "CMake" && o.preset && presetVars
+      ? cmakeRevisionOf(cmake, presetFiles)
+      : undefined
   return {
     root,
     source: source.sort(),
@@ -514,10 +523,9 @@ export async function discover(
       .map((line) => line.split(/\s+/)[0])
       .filter(Boolean),
     hasPresets,
-    // 标记只表示“曾经是受管文件”。若它被手工改出了插件无法表达的
-    // 命令或表达式，就不应再从面板重写，而是按未托管处理并提示重新生成。
-    managed:
-      (parsed?.managed ?? false) && !!parsed && cmakeEditable(parsed.model),
+    formatted,
+    cmakeRevision,
+    managed: !!cmakeRevision && cmakeRevision === verifiedRevision,
     folders: folderList,
     snap: false,
     env: "Linux",

@@ -65,7 +65,7 @@ test("自行管理仅更新编辑器，保留外部构建文件与编译数据�
   assert.equal(after["C_Cpp.default.compileCommands"],"/ros/build/compile_commands.json")
 })
 test("高校镜像使用只读 vcpkg 资产缓存",async t=>{
-  const p=await sample({useVcpkg:true})
+  const p=await sample({preset:true,useVcpkg:true})
   t.after(()=>rm(p.root,{recursive:true,force:true}))
   for(const assetMirror of ["https://mirrors.tuna.tsinghua.edu.cn/vcpkg-ce/cache/","https://mirrors.ustc.edu.cn/vcpkg/assets/"]){
     const plan=await planFor(p,{...p.options,assetMirror})
@@ -74,7 +74,7 @@ test("高校镜像使用只读 vcpkg 资产缓存",async t=>{
   }
 })
 test("项目镜像写入受管预设或 CMake Tools 环境，切回默认源保留其他变量", async (t) => {
-  const p = await sample({useVcpkg:true, assetMirror:"https://cache.example/vcpkg"})
+  const p = await sample({preset:true,useVcpkg:true, assetMirror:"https://cache.example/vcpkg"})
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const plan = await planFor(p, p.options)
   const preset = json(plan.changes.find(x=>x.file==="CMakePresets.json")!.after).configurePresets[0]
@@ -97,7 +97,7 @@ test("共享项目环境按需启用，预览不落盘，保留原有忽略规�
   assert.ok(
     !plain.changes.some((c) => [".gitignore", "vcpkg.json"].includes(c.file)),
   )
-  const o = { ...p.options, useVcpkg: true }
+  const o = { ...p.options, preset: true, useVcpkg: true }
   const plan = await planFor(p, o)
   const content = (file: string) =>
     plan.changes.find((c) => c.file === file)!.after!
@@ -128,7 +128,7 @@ test("共享项目环境按需启用，预览不落盘，保留原有忽略规�
     /triplet/,
   )
   await commit(p.root, plan.changes)
-  const latest = await discover(p.root)
+  const latest = await discover(p.root, o)
   assert.ok(
     !(await planFor(latest, latest.options)).changes.some(
       (c) => c.file === ".gitignore",
@@ -511,8 +511,30 @@ test("配置失败时写入的快照仍对应本次应用", async (t) => {
   await restore(p.root, snapshot)
   await assert.rejects(readFile(join(p.root, "CMakeLists.txt")))
 })
-test("受管工程拒绝静默丢弃动态条目，手工注释不会被自动覆盖", async (t) => {
+test("受管状态要求开启 Presets 并匹配验证通过的工程文件", async (t) => {
   const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  assert.equal(p.options.preset, false)
+  const o = { ...p.options, preset: true }
+  await commit(p.root, (await planFor(p, o)).changes)
+  const pending = await discover(p.root, o)
+  assert.equal(pending.formatted, true)
+  assert.equal(pending.managed, false)
+  assert.ok(pending.cmakeRevision)
+  const scan = (options: Partial<Options>) =>
+    discover(p.root, options, [p.root], pending.cmakeRevision)
+  assert.equal((await scan({})).managed, false)
+  assert.equal((await scan(o)).managed, true)
+  for (const file of ["CMakePresets.json", "CMakeLists.txt"]) {
+    const path = join(p.root, file)
+    const raw = await readFile(path, "utf8")
+    await writeFile(path, raw + "\n")
+    assert.equal((await scan(o)).managed, false)
+    await writeFile(path, raw)
+  }
+})
+test("受管工程拒绝静默丢弃动态条目，手工注释不会被自动覆盖", async (t) => {
+  const p = await sample({ preset: true })
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const file = join(p.root, "CMakeLists.txt")
   const model = previewCmakeModel(p, p.options)

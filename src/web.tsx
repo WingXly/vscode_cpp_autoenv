@@ -305,29 +305,22 @@ function CmakeStructure({
           data-managed={editable ? "true" : "false"}
         >
           {icon(editable ? "unlock" : "lock")}{" "}
-          {!project.existing
-            ? "首次应用后生成受管文件"
-            : editable
-              ? "受管 · 可直接修改"
-              : project.linkBase
-                ? "手写工程 · 可管理依赖"
-                : "未托管 · 只读"}
+          {editable?"受管 · 可直接修改":project.linkBase?"未托管 · 可管理依赖":!project.existing?"未托管 · 预览":"未托管 · 只读"}
         </span>
         <span className="spacer" />
-        {project.existing && !editable && (
+        {project.existing && !project.formatted && !editable && (
           <button type="button" onClick={onFormat}>
             {icon("file-code")} 生成格式化 CMakeLists
           </button>
         )}
       </div>
       <p>
-        {!project.existing
-          ? "可直接添加依赖，首次应用后即可编辑源文件和头文件目录。"
-          : project.linkBase
-            ? "新增链接写入文件末尾的独立区块，原有声明保持不变。"
-            : editable
-              ? "CMakeLists.txt 由本插件按规范格式管理。修改会重新生成同一格式的文件，构建、调试和测试仍由 CMake Tools 负责。"
-              : "已识别现有 CMakeLists.txt 中显式声明的目标与依赖。当前只读；生成格式化 CMakeLists 后，才会由插件按规范格式重建并从面板修改。"}
+        {editable?"修改后会按受管格式更新 CMakeLists.txt。":<>
+          {project.existing&&!project.formatted&&"请先确认并生成格式化 CMakeLists.txt。"}
+          {project.linkBase&&"独立依赖区块仍可编辑。"}
+          {!options.preset&&"在构建配置中开启「生成受管 CMake Presets」。"}
+          点击「应用并验证」，成功后即可托管。
+        </>}
       </p>
       {(bad.length > 0 || dynamicCount > 0) && (
         <p className="warn cmake-warning">
@@ -850,12 +843,19 @@ function LibraryCards({
 
 function App() {
   const [items, inventory] = useState<Inventory>({})
-  const [p, set] = useState<Project>(),
+  const [scanned, set] = useState<Project>(),
     [o, opts] = useState(defaults),
     [tab, go] = useState<Tab>("project"),
     [busy, wait] = useState(true),
     [error, startupError] = useState(""),
     [files, show] = useState<any[] | null>(null)
+  const p = React.useMemo(
+    () =>
+      scanned?.managed && (!o.preset || o.mode !== "CMake")
+        ? { ...scanned, managed: false }
+        : scanned,
+    [scanned, o.preset, o.mode],
+  )
   const fail = (message: string) =>
     host.postMessage({ type: "notice", message })
   const [aptLinks, queueApt] = useState<
@@ -1167,6 +1167,7 @@ function App() {
     return (
       <button
         className="toggle"
+        data-option={k}
         type="button"
         role="switch"
         aria-checked={!!o[k]}
@@ -1248,7 +1249,7 @@ function App() {
   const manual = o.mode === "Manual"
   const cm = o.mode === "CMake",
     existing = cm && p.existing,
-    locked = existing && !o.standardOverride && !(p.managed && o.preset)
+    locked = existing && !o.standardOverride && !((p.formatted || p.managed) && o.preset)
   const bins = compilerBins(o)
   function versions(values: string[], i: number) {
     const result = values.map((n) => [
@@ -1819,13 +1820,13 @@ function App() {
                   (o.useVcpkg || o.ports.length > 0) && (
                     <p className="warn">
                       使用 .venv_cxx 请开启「生成受管 CMake
-                      Presets」，核对工具链及构建目录。原有自定义预设将保留。
+                      Presets」
                     </p>
                   )}
-                {manual && <p>构建、调试和编译数据库由工程自行管理。</p>}
+                {manual && <p>项目的配置不受本插件管控。</p>}
                 {o.mode === "Make" && (
                   <p>
-                    编译参数由 Makefile 控制。应用时使用 Bear 执行完整构建。
+                    编译参数由 Makefile 控制，使用 Bear 执行完整构建。
                   </p>
                 )}
                 {p.entries.length > 1 && cm && !existing && (
@@ -1835,7 +1836,7 @@ function App() {
                   toggle(
                     "preset",
                     "生成受管 CMake Presets",
-                    "新建或受管工程推荐开启；已有工程默认沿用其 CMake Tools 配置。",
+                    "将 CMakeLists.txt 纳入插件管控，启用后可快速配置依赖",
                   )}
               </section>
               {!manual && (
@@ -1909,7 +1910,7 @@ function App() {
                         </p>
                       )}
                       {!(cm && o.targetEnv === "toolchain") && (
-                        <div className="grid one">
+                        <div className="compiler-picker">
                           {field(
                             "compiler",
                             "编译器",
@@ -1935,6 +1936,9 @@ function App() {
                               )}
                             </>
                           )}
+                          <button type="button" onClick={() => send("probe")}>
+                            {icon("search")} 检测编译器
+                          </button>
                         </div>
                       )}
                       {cm &&
@@ -1946,11 +1950,6 @@ function App() {
                               : "请填写目标三元组，例如 aarch64-linux-gnu"}
                           </p>
                         )}
-                      {!(cm && o.targetEnv === "toolchain") && (
-                        <button type="button" onClick={() => send("probe")}>
-                          {icon("search")} 检测编译器
-                        </button>
-                      )}
                       <div className="grid">
                         {field(
                           "c",
@@ -1989,18 +1988,14 @@ function App() {
                         </p>
                       )}
                       {existing &&
-                        (p.managed && o.preset ? (
-                          <p>受管 Preset 由插件维护，编译参数可直接修改。</p>
+                        ((p.formatted || p.managed) && o.preset ? (
+                          <p>编译参数将写入受管 Preset。</p>
                         ) : (
                           <>
-                            <p>
-                              已有工程默认沿用项目设置；开启“指定编译器与语言标准”后，以下
-                              配置才会写入受管 Preset。
-                            </p>
                             {toggle(
                               "standardOverride",
                               "指定编译器与语言标准",
-                              "已有工程默认沿用项目设置，目标级设置优先。",
+                              "默认沿用现有设置，目标级设置优先。",
                             )}
                           </>
                         ))}
@@ -2041,7 +2036,8 @@ function App() {
                               )}
                             </div>
                             <p>
-                              列表项请用英文逗号分隔。更换工具链时请使用新的构建目录。
+                                用英文逗号分隔多个项目
+                                更换工具链时请使用新的构建目录。
                             </p>
                           </>
                         )}
@@ -2057,13 +2053,13 @@ function App() {
                 <h2>{icon("symbol-method")} 语言服务</h2>
                 {toggle(
                   "clangd",
-                  "clangd",
+                  "LSP",
                   o.clangd
-                    ? "已选 clangd · 关闭 IntelliSense"
-                    : "已选 IntelliSense · 关闭 clangd",
+                    ? "启用 clangd · 禁用 IntelliSense"
+                    : "启用 IntelliSense · 禁用 clangd",
                 )}
-                {o.clangd && toggle("tidy", "clang-tidy", "后台静态检查")}
-                {toggle("format", "保存时格式化", "使用 Clang-Format")}
+                {o.clangd && toggle("tidy", "后台静态检查", "启用 Clang-Tidy")}
+                {toggle("format", "保存时格式化", "启用 Clang-Format")}
                 {o.format &&
                   field("style", "新建格式规范", [
                     "LLVM",
@@ -2075,8 +2071,8 @@ function App() {
                   ])}
                 {toggle(
                   "extras",
-                  "补全工程辅助文件",
-                  ".clang-format · .clang-tidy · .clangd · .gitignore",
+                  "自动补全工程辅助文件",
+                  ".clang-format .clang-tidy .clangd .gitignore",
                 )}
                 <p>
                   语言服务切换后如未生效，可

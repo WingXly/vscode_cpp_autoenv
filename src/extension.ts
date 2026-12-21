@@ -5,6 +5,7 @@ import { join, basename, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, exists, restore, read } from "./io"
 import {
+  cmakeRevisionOf,
   discover,
   ignored,
   probeCompilers,
@@ -129,6 +130,7 @@ export function activate(ctx: v.ExtensionContext) {
       root,
       ctx.workspaceState.get<Options>(key(root)),
       roots(),
+      ctx.workspaceState.get<string>(key(root) + ".verified"),
     )
     if (p.options.mode === "CMake" && !p.cmake)
       p.cmake = previewCmakeModel(p, p.options)
@@ -170,6 +172,7 @@ export function activate(ctx: v.ExtensionContext) {
       )
     const k = key(p.root)
     const previous = ctx.workspaceState.get<Options>(k)
+    await ctx.workspaceState.update(k + ".verified", undefined)
     await applyConfig(p, o, snapshot(p.root), log, intent, {
       ...hooks,
       onCommitted: () =>
@@ -188,7 +191,21 @@ export function activate(ctx: v.ExtensionContext) {
           if (x) void v.commands.executeCommand("workbench.action.reloadWindow")
         })
     const latest = await scan(p.root)
-    if (test) await verify(latest, o, log, hooks)
+    if (test) {
+      await verify(latest, o, log, hooks)
+      if (o.mode === "CMake" && o.preset && latest.cmakeRevision) {
+        const source = await assertCmakeUnchanged(latest)
+        const presets = await Promise.all(
+          ["CMakePresets.json", "CMakeUserPresets.json"].map((file) =>
+            read(join(p.root, file)),
+          ),
+        )
+        if (cmakeRevisionOf(source, presets) !== latest.cmakeRevision)
+          throw Error("验证期间 CMake Presets 已变化，请重新应用并验证")
+        await ctx.workspaceState.update(k + ".verified", latest.cmakeRevision)
+        latest.managed = true
+      }
+    }
     return latest
   }
   async function dialog(message: string, label: string, detail?: string) {
@@ -284,8 +301,12 @@ export function activate(ctx: v.ExtensionContext) {
       void send("project", project)
       if (m.type === "scan") return
     }
-    const p = project,
-      o: Options = m.options ?? p.options
+    const o: Options = m.options ?? project.options
+    const originalProject = project
+    const p =
+      project.managed && (!o.preset || o.mode !== "CMake")
+        ? { ...project, managed: false }
+        : project
     switch (m.type) {
       case "editLinks": {
         if (p.existing && !p.managed && !p.linkBase)
@@ -339,7 +360,7 @@ export function activate(ctx: v.ExtensionContext) {
       }
       case "format": {
         checkEditors(root)
-        if (!p.existing || p.managed)
+        if (!p.existing || p.formatted || p.managed)
           throw Error("当前没有需要转换的未托管 CMakeLists.txt")
         if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
         await assertCmakeUnchanged(p)
@@ -385,7 +406,7 @@ export function activate(ctx: v.ExtensionContext) {
           p.cmake.targets.length
             ? ""
             : "没有识别到 add_executable / add_library 目标；生成后的文件暂无构建目标，请确认后再接管。",
-          "保留备份后可在工程根目录找回原文件；新文件成为受管文件后，可直接从面板修改源文件、头文件目录和依赖。",
+          "保留备份后可在工程根目录找回原文件；格式化后仍需开启受管 Presets 并通过「应用并验证」才能托管。",
         ]
           .filter(Boolean)
           .join("\n\n")
@@ -403,13 +424,15 @@ export function activate(ctx: v.ExtensionContext) {
           checkEditors(root)
           const k = key(root)
           const previous = ctx.workspaceState.get<Options>(k)
+          await ctx.workspaceState.update(k + ".verified", undefined)
           const changes = await formatCmake(p, snapshot(root), log, backup)
           if (changes.length) {
             await ctx.workspaceState.update(k + ".before", previous ?? null)
             await ctx.workspaceState.update(k, p.options)
           }
           project = await scan(root)
-          log("已生成受管 CMakeLists.txt · " + root)
+          project.options.preset = o.preset
+          log("已格式化 CMakeLists.txt，尚未托管 · " + root)
         } catch (e) {
           project = await scan(root)
           void send("failed", project)
@@ -494,6 +517,7 @@ export function activate(ctx: v.ExtensionContext) {
           return
         checkEditors(root)
         await restore(root, snapshot(root))
+        await ctx.workspaceState.update(key(root) + ".verified", undefined)
         await ctx.workspaceState.update(
           key(root),
           ctx.workspaceState.get(key(root) + ".before") ?? undefined,
@@ -566,7 +590,7 @@ export function activate(ctx: v.ExtensionContext) {
                   title: "选择 " + m.name + " 的链接模块",
                 })
           if (!module) return
-          if (project !== p || !panel) {
+          if (project !== originalProject || !panel) {
             void v.window.showInformationMessage(
               m.name + " 已安装，工程已切换，请重新选择链接目标。",
             )

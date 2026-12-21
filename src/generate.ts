@@ -176,7 +176,7 @@ export async function assertCmakeUnchanged(p: Project) {
 /** 格式化接管只生成 CMakeLists.txt（及可选备份），不触发全量配置应用。 */
 export async function formatPlan(p: Project, backup?: string | null) {
   const before = await assertCmakeUnchanged(p)
-  if (!p.existing || p.managed)
+  if (!p.existing || p.formatted || p.managed)
     throw Error("当前没有需要转换的未托管 CMakeLists.txt")
   if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
   if (before === null) throw Error("CMakeLists.txt 不存在")
@@ -194,7 +194,8 @@ export function previewCmakeModel(p: Project, o: Options) {
 }
 
 export function compileConfigActive(p: Project, o: Options) {
-  return !p.existing || o.standardOverride || (!!p.managed && o.preset)
+  // 首次验证就使用相同的编译参数，避免解锁编辑后改变 CMakeCache。
+  return !p.existing || o.standardOverride || (!!(p.formatted || p.managed) && o.preset)
 }
 
 /** 插件负责管理的 CMake cache 配置；切换模式时必须整体增删，不能与旧值合并。 */
@@ -428,7 +429,7 @@ export function checkPresetMode(p: Project, o: Options) {
     (o.useVcpkg || o.ports.length)
   )
     throw Error(
-      "自定义 Preset 无法保证使用 .venv_cxx。请在工程配置开启「生成受管 CMake Presets」，核对工具链和构建目录后再应用。原有自定义预设将保留。",
+      "需要受管的 Preset 才能使用 .venv_cxx。请在工程配置开启「生成受管 CMake Presets」",
     )
 }
 
@@ -773,6 +774,7 @@ async function planCmake(
 }
 
 export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
+  if (p.managed && !o.preset) p = { ...p, managed: false }
   if (o.mode === "Manual") return planEditor(p, o, new Plan(p.root))
   if (o.mode === "CMake") {
     await assertCmakeUnchanged(p)

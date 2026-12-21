@@ -74,7 +74,7 @@ export const defaults = {
   includes: "",
   args: "",
   flags: "",
-  preset: true,
+  preset: false,
   extras: false,
   standardOverride: false,
   vcpkg: "",
@@ -130,6 +130,8 @@ export type Project = {
   actualBuild?: string
   portRules?: { name: string; platform?: string; host?: boolean }[]
   manifestSource?: string | null
+  formatted?: boolean
+  cmakeRevision?: string
   managed?: boolean
 }
 export type Package = {

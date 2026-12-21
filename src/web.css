@@ -255,6 +255,15 @@ details {
 .grid.one {
   grid-template-columns: 1fr;
 }
+.compiler-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px 8px;
+}
+.compiler-picker > .field:not(:last-of-type) {
+  grid-column: 1 / -1;
+}
 .compile-options {
   margin-top: 16px;
   padding-top: 14px;
@@ -293,10 +302,19 @@ details {
 .build-config > .warn {
   white-space: normal;
 }
+.toggle[data-option="standardOverride"],
 .build-config > .toggle {
-  margin-top: auto;
   border-top: 1px solid var(--line);
   border-bottom: 0;
+}
+.toggle[data-option="standardOverride"] {
+  margin-top: 16px;
+}
+.toggle[data-option="standardOverride"] + .compile-options {
+  margin-top: 0;
+}
+.build-config > .toggle {
+  margin-top: auto;
   padding-bottom: 0;
 }
 .toggle small,

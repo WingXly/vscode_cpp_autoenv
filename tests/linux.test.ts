@@ -58,14 +58,24 @@ async function fixture(input: Record<string, string>) {
 }
 async function setup(root: string, config: Partial<Options> = {}) {
   const p = await discover(root)
-  const o = { ...p.options, ...config }
+  const o = { ...p.options, preset: true, ...config }
   const plan = await planFor(p, o)
   assert.ok(!(await exists(snapshot(root))))
   assert.ok(plan.changes.length)
   await applyConfig(p, o, snapshot(root), log)
   const project = await discover(root, o)
-  await verify(project, o, log)
-  return project
+  return validated(project)
+}
+async function validated(project: Awaited<ReturnType<typeof discover>>) {
+  const { root, options, cmakeRevision } = project
+  await verify(project, options, log)
+  return discover(root, options, [root], cmakeRevision)
+}
+async function validateFormatted(root: string) {
+  assert.equal((await discover(root)).managed, false)
+  const pending = await discover(root, { preset: true })
+  await applyConfig(pending, pending.options, snapshot(root), log)
+  return validated(await discover(root, pending.options))
 }
 test("包名与扩展列表", () => {
   assert.equal(Object.keys(pack).length, 15)
@@ -186,7 +196,7 @@ test(
       (await read(join(root, "CMakeLists.txt")))!,
       /^# cpp-plus-format: 1\n/,
     )
-    const managed = await discover(root)
+    const managed = await validateFormatted(root)
     assert.equal(managed.managed, true)
     assert.equal(managed.cmake?.targets[0].name, "demo")
     const edited = structuredClone(managed.cmake!)
@@ -335,10 +345,8 @@ test("格式化保留静态库循环依赖所需的链接顺序与重复项", { 
     text,
     /target_link_libraries\(app PRIVATE\n    A\n    B\n    A\n\)/,
   )
-  const managed = await discover(root)
+  const managed = await validateFormatted(root)
   assert.equal(managed.managed, true)
-  await applyConfig(managed, managed.options, snapshot(root), log)
-  await verify(managed, managed.options, log)
   await run(root, "./build/app", [])
 })
 test(
@@ -625,7 +633,7 @@ test(
     const mapping = "localmath localmath::localmath"
     const unlinked = setPackageTargets(p.cmake!, mapping, mapping, [])
     await applyConfig(p, p.options, snapshot(root), log, { cmake: unlinked })
-    const stillInstalled = await discover(root, p.options)
+    const stillInstalled = await validated(await discover(root, p.options))
     assert.deepEqual(stillInstalled.options.ports, ["localmath"])
     assert.ok(
       stillInstalled.dependencies?.installed.some(
@@ -641,7 +649,7 @@ test(
     })
     await verify(stillInstalled, p.options, log)
     await fs.rename(join(root, ".venv_cxx"), join(root, ".previous"))
-    const empty = await discover(root)
+    const empty = await discover(root, p.options)
     assert.equal(empty.dependencies?.exists, false)
     await applyConfig(
       empty,
@@ -649,7 +657,7 @@ test(
       snapshot(root),
       log,
     )
-    const restored = await discover(root)
+    const restored = await discover(root, p.options)
     assert.ok(
       restored.dependencies?.installed.some((x) => x.name === "localmath"),
     )
