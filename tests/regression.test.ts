@@ -229,7 +229,7 @@ test("自定义预设提前拦截，确认后保留手写文件和现有清单",
   )
   const p = await discover(root)
   const options = { ...p.options, ports: ["zlib", "fmt"] }
-  await assert.rejects(planFor(p, options), /生成受管 CMake Presets/)
+  await assert.rejects(planFor(p, options), /将 CMake 纳入插件管控/)
   const plan = await planFor(p, { ...options, preset: true })
   assert.ok(!plan.changes.some((c) => c.file === "CMakeLists.txt"))
   const after = (file: string) =>

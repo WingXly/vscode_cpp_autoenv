@@ -315,7 +315,7 @@ function CmakeStructure({
       </div>
       <p>
           {project.existing&&!project.formatted&&"生成格式化 CMakeLists.txt，"}
-          {!options.preset&&"开启「生成受管 CMake Presets」，"}
+          {!options.preset&&"开启「将 CMake 纳入插件管控」，"}
           点击「应用并验证」，成功后即可托管。
         </>}
       </p>
@@ -1870,8 +1870,8 @@ function App() {
                 {cm &&
                   toggle(
                     "preset",
-                    "生成受管 CMake Presets",
-                    "将 CMakeLists.txt 纳入插件管控，启用后可快速配置依赖",
+                    "将 CMake 纳入插件管控",
+                    "启用后将自动按统一的格式生成 CMakeLists.txt ，能够自动管理依赖",
                   )}
               </section>
               {!manual && (

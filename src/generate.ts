@@ -429,7 +429,7 @@ export function checkPresetMode(p: Project, o: Options) {
     (o.useVcpkg || o.ports.length)
   )
     throw Error(
-      "需要受管的 Preset 才能使用 .venv_cxx。请在工程配置开启「生成受管 CMake Presets」",
+      "需要受管的 Preset 才能使用 .venv_cxx。请在工程配置开启「将 CMake 纳入插件管控」",
     )
 }
 
