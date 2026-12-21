@@ -80,10 +80,6 @@ export function activate(ctx: v.ExtensionContext) {
     v.workspace.registerTextDocumentContentProvider("cppplus", {
       provideTextDocumentContent: (uri) => docs.get(uri.toString()) ?? "",
     }),
-    v.window.registerTreeDataProvider("cppPlus.start", {
-      getChildren: () => [],
-      getTreeItem: (item) => item as v.TreeItem,
-    }),
   )
   let panel: v.WebviewPanel | undefined,
     project: Project | undefined,
@@ -92,10 +88,29 @@ export function activate(ctx: v.ExtensionContext) {
   const roots = () =>
     v.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? []
   const key = (root: string) => createHash("sha256").update(root).digest("hex")
+  let manual = false
+  function updateMode(mode?: string) {
+    manual = mode === "Manual"
+    void v.commands.executeCommand("setContext", "cppPlus.manual", manual)
+  }
+  function restoreMode() {
+    const root = roots()[0]
+    updateMode(
+      root ? ctx.workspaceState.get<Options>(key(root))?.mode : undefined,
+    )
+  }
+  restoreMode()
+  ctx.subscriptions.push(
+    v.workspace.onDidChangeWorkspaceFolders(() => {
+      if (!project || !roots().includes(project.root)) restoreMode()
+    }),
+  )
   const snapshot = (root: string) =>
     join(ctx.globalStorageUri.fsPath, key(root) + ".json")
-  const send = (type: string, data?: any) =>
-    panel?.webview.postMessage({ type, data })
+  const send = (type: string, data?: any) => {
+    if (type === "project") updateMode(data.options.mode)
+    return panel?.webview.postMessage({ type, data })
+  }
   const installer = new Installer(
     (id) => !!v.extensions.getExtension(id),
     (id) =>
@@ -628,6 +643,11 @@ export function activate(ctx: v.ExtensionContext) {
   }
   let latestCatalog = 0
   async function dispatch(m: any) {
+    if (m.type === "mode") {
+      if (project?.root === m.root) updateMode(m.mode)
+      return
+    }
+    if (manual && (m.type === "verify" || m.type === "batch")) return
     if (m.type === "dashboard") return void open()
     if (m.type === "notice" && typeof m.message === "string")
       return v.window.showErrorMessage(m.message)
@@ -727,6 +747,7 @@ export function activate(ctx: v.ExtensionContext) {
     panel.onDidDispose(() => {
       panel = undefined
       project = undefined
+      restoreMode()
       docs.clear()
     })
     web.onDidReceiveMessage((m) => {
@@ -751,5 +772,24 @@ export function activate(ctx: v.ExtensionContext) {
   register("open", () => open())
   register("tools", () => open("tools"))
   register("extensions", () => open("extensions"))
-  for (const cmd of ["verify", "undo", "batch"]) register(cmd, () => open(cmd))
+  for (const cmd of ["verify", "undo", "batch"])
+    register(cmd, () => {
+      if (cmd === "undo" || !manual) return open(cmd)
+    })
+  const sidebar = v.window.createTreeView("cppPlus.start", {
+    treeDataProvider: {
+      getChildren: () => [],
+      getTreeItem: (item: v.TreeItem) => item,
+    },
+  })
+  const firstVisit = "cppPlus.openedSidebar"
+  let visited = ctx.globalState.get<boolean>(firstVisit, false)
+  function onVisible() {
+    if (visited || !sidebar.visible) return
+    visited = true
+    open("extensions")
+    void ctx.globalState.update(firstVisit, true)
+  }
+  ctx.subscriptions.push(sidebar, sidebar.onDidChangeVisibility(onVisible))
+  onVisible()
 }

@@ -200,6 +200,7 @@ async function executables(
   return result
 }
 export async function preflight(p: Project, o: Options) {
+  if (o.mode === "Manual") return
   checkPresetMode(p, o)
   const root = p.root
   await safe(root, o.directory)
@@ -415,6 +416,7 @@ export async function applyConfig(
   log("已写入 " + changes.length + " 个文件")
   if (previous["clangd.enable"] !== o.clangd)
     log("语言服务设置已更新，建议重新加载窗口")
+  if (o.mode === "Manual") return changes
   let db = join(root, "compile_commands.json")
   if (o.mode === "CMake") {
     let actualBuild: string | undefined
@@ -590,6 +592,7 @@ export async function verify(
   )
     throw Error("语言服务设置不匹配，请重新应用")
   log("✓ " + (o.clangd ? "clangd" : "IntelliSense") + " 已配置")
+  if (o.mode === "Manual") return
   const db = JSON.parse(
     (await read(join(dbdir, "compile_commands.json"))) ?? "[]",
   )

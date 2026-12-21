@@ -773,6 +773,7 @@ async function planCmake(
 }
 
 export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
+  if (o.mode === "Manual") return planEditor(p, o, new Plan(p.root))
   if (o.mode === "CMake") {
     await assertCmakeUnchanged(p)
     checkPresetMode(p, o)
@@ -795,14 +796,6 @@ export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
 
   if (o.mode !== "CMake" && o.system.length)
     throw Error("依赖自动链接需要 CMake 模式")
-  const settings: Record<string, any> = {
-    "clangd.enable": o.clangd,
-    "C_Cpp.intelliSenseEngine": o.clangd ? "disabled" : "default",
-    "C_Cpp.default.compileCommands":
-      ws +
-      (o.mode === "CMake" ? o.directory + "/" : "") +
-      "compile_commands.json",
-  }
   const commands: Command[] = [],
     launches: any[] = [],
     tasks: any[] = []
@@ -890,17 +883,29 @@ export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
   await plan.put(".vscode/launch.json", (s) =>
     mergeArray(s, "configurations", "name", launches, "0.2.0"),
   )
+  return planEditor(p, o, plan)
+}
+
+async function planEditor(p: Project, o: Options, plan: Plan) {
+  const manual = o.mode === "Manual"
+  const settings: Record<string, unknown> = {
+    "clangd.enable": o.clangd,
+    "C_Cpp.intelliSenseEngine": o.clangd ? "disabled" : "default",
+  }
+  if (!manual)
+    settings["C_Cpp.default.compileCommands"] = ws + "compile_commands.json"
   await plan.put(".vscode/settings.json", (s) => {
     const old = json(s)
     const args = (old["clangd.arguments"] ?? []).filter(
       (a: string) =>
-        !/^--(compile-commands-dir|clang-tidy|background-index)(=|$)/.test(a),
+        !/^--(clang-tidy|background-index)(=|$)/.test(a) &&
+        (manual || !/^--compile-commands-dir(=|$)/.test(a)),
     )
     settings["clangd.arguments"] = [
       ...args,
       "--background-index",
       ...(o.tidy ? ["--clang-tidy"] : []),
-      "--compile-commands-dir=" + p.root,
+      ...(manual ? [] : ["--compile-commands-dir=" + p.root]),
     ]
     for (const key of ["[c]", "[cpp]"]) {
       settings[key] = {

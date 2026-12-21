@@ -1,5 +1,10 @@
 import type { Options } from "./model"
 
+export const assetCaches = [
+  ["清华大学镜像站", "https://mirrors.tuna.tsinghua.edu.cn/vcpkg-ce/cache/"],
+  ["中国科学技术大学镜像站", "https://mirrors.ustc.edu.cn/vcpkg/assets/"],
+] as const
+
 export const proxies = ["https://gh-proxy.com/", "https://ghproxy.net/"]
 
 export function mirrorSource(o: Options) {

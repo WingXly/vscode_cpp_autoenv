@@ -3,7 +3,7 @@
   "displayName": "C/C++ Extension Pack++",
   "publisher": "cpp-workbench",
   "description": "Linux C/C++ 工程配置、clangd 与 IntelliSense 切换、调试和软件包管理",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/WingXly/vscode_cpp_packpp.git"
@@ -37,12 +37,14 @@
       {
         "command": "cppPlus.verify",
         "title": "诊断当前项目",
-        "category": "C/C++ Extension Pack++"
+        "category": "C/C++ Extension Pack++",
+        "enablement": "!cppPlus.manual"
       },
       {
         "command": "cppPlus.batch",
         "title": "批量配置子项目",
-        "category": "C/C++ Extension Pack++"
+        "category": "C/C++ Extension Pack++",
+        "enablement": "!cppPlus.manual"
       },
       {
         "command": "cppPlus.undo",
@@ -92,7 +94,13 @@
     "viewsWelcome": [
       {
         "view": "cppPlus.start",
-        "contents": "[打开开发面板](command:cppPlus.open)\n[诊断当前项目](command:cppPlus.verify)\n[批量配置子项目](command:cppPlus.batch)\n[回滚上次配置](command:cppPlus.undo)\n[检查工具链](command:cppPlus.tools)\n[管理配套扩展](command:cppPlus.extensions)"
+        "contents": "[打开开发面板](command:cppPlus.open)\n[诊断当前项目](command:cppPlus.verify)\n[批量配置子项目](command:cppPlus.batch)\n[回滚上次配置](command:cppPlus.undo)\n[检查工具链](command:cppPlus.tools)\n[管理配套扩展](command:cppPlus.extensions)",
+        "when": "!cppPlus.manual"
+      },
+      {
+        "view": "cppPlus.start",
+        "contents": "[打开开发面板](command:cppPlus.open)\n[回滚上次配置](command:cppPlus.undo)\n[检查工具链](command:cppPlus.tools)\n[管理配套扩展](command:cppPlus.extensions)",
+        "when": "cppPlus.manual"
       }
     ]
   },

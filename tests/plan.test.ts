@@ -14,6 +14,7 @@ import {
 } from "../src/generate"
 import {
   applyConfig,
+  verify,
   elfMachineForTarget,
   missingVcpkgPorts,
   syncBuildDirectory,
@@ -48,6 +49,30 @@ async function sample(options: Partial<Options> = {}) {
   }
   return p
 }
+test("自行管理仅更新编辑器，保留外部构建文件与编译数据库路径", async t=>{
+  const p=await sample({mode:"Manual",ports:["fmt"],system:["zlib"],useVcpkg:true})
+  t.after(()=>rm(p.root,{recursive:true,force:true}))
+  await mkdir(join(p.root,".vscode"))
+  const settings=join(p.root,".vscode/settings.json")
+  await writeFile(settings,JSON.stringify({"clangd.arguments":["--compile-commands-dir=/ros/build"],"C_Cpp.default.compileCommands":"/ros/build/compile_commands.json"}))
+  const plan=await planFor(p,p.options)
+  assert.deepEqual(plan.changes.map(c=>c.file).sort(),[".vscode/extensions.json",".vscode/settings.json"])
+  const hooks={configure:async()=>assert.fail("配置被调用"),build:async()=>assert.fail("构建被调用")}
+  await applyConfig(p,p.options,join(p.root,"snapshot"),()=>{}, {},hooks)
+  await verify(p,p.options,()=>{},hooks)
+  const after=json(await readFile(settings,"utf8"))
+  assert.ok(after["clangd.arguments"].includes("--compile-commands-dir=/ros/build"))
+  assert.equal(after["C_Cpp.default.compileCommands"],"/ros/build/compile_commands.json")
+})
+test("高校镜像使用只读 vcpkg 资产缓存",async t=>{
+  const p=await sample({useVcpkg:true})
+  t.after(()=>rm(p.root,{recursive:true,force:true}))
+  for(const assetMirror of ["https://mirrors.tuna.tsinghua.edu.cn/vcpkg-ce/cache/","https://mirrors.ustc.edu.cn/vcpkg/assets/"]){
+    const plan=await planFor(p,{...p.options,assetMirror})
+    const preset=json(plan.changes.find(c=>c.file==="CMakePresets.json")!.after).configurePresets[0]
+    assert.equal(preset.environment.X_VCPKG_ASSET_SOURCES,"x-azurl,"+assetMirror+",,read")
+  }
+})
 test("项目镜像写入受管预设或 CMake Tools 环境，切回默认源保留其他变量", async (t) => {
   const p = await sample({useVcpkg:true, assetMirror:"https://cache.example/vcpkg"})
   t.after(() => rm(p.root, { recursive: true, force: true }))

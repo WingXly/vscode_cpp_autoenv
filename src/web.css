@@ -283,6 +283,22 @@ details {
   border-bottom: 1px solid var(--line);
   white-space: normal;
 }
+.build-config {
+  display: flex;
+  flex-direction: column;
+}
+.build-config > .grid {
+  margin-bottom: 16px;
+}
+.build-config > .warn {
+  white-space: normal;
+}
+.build-config > .toggle {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+  padding-bottom: 0;
+}
 .toggle small,
 .desc {
   display: block;
@@ -613,7 +629,10 @@ details p {
 .package-search option { background: var(--vscode-dropdown-background,var(--bg)); }
 .package-search button { color: var(--vscode-input-foreground,var(--fg)); width: 32px; padding: 0; }
 .package-search button:hover { background: var(--hover); }
-.packages .env-toggle { padding-inline: 6px; }
+.packages .env-toggle { padding-inline: 10px; border: 1px solid var(--line); }
+@media (min-width:781px) {
+  .layout.manual { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
 .packages .warn { white-space: normal; flex-wrap: wrap; overflow-wrap: anywhere; }
 .package-panel {
   margin: -8px 0 18px;
@@ -637,8 +656,9 @@ details p {
   display: grid;
   grid-template-columns: repeat(2,minmax(0,1fr));
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
 }
+.dependency-cards.manual { grid-template-columns: minmax(0,1fr); }
 .dependency-cards section { padding: 0; overflow: hidden; margin:0; }
 .card-title { padding: 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; gap: 8px; }
 .card-title h2 { margin: 0; font-size: 14px; }
