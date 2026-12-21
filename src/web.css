@@ -247,19 +247,26 @@ details {
   margin-bottom: 14px;
   min-width: 0;
 }
+.grid,
+.compile-config {
+  --field-row-gap: 12px;
+}
 .grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px 16px;
+  gap: var(--field-row-gap) 16px;
 }
 .grid.one {
   grid-template-columns: 1fr;
+}
+.compile-config > :is(.grid, .compiler-picker) + :is(.grid, .compiler-picker, .field) {
+  margin-top: var(--field-row-gap);
 }
 .compiler-picker {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
-  gap: 12px 8px;
+  gap: var(--field-row-gap) 8px;
 }
 .compiler-picker > .field:not(:last-of-type) {
   grid-column: 1 / -1;
@@ -389,9 +396,13 @@ details p {
 .item:last-child {
   border-bottom: 0;
 }
-.preview {
-  scroll-margin: 60px;
-  margin-bottom: 100px;
+.preview-title {
+  margin: 0;
+  padding: 10px 5px;
+}
+.preview .item > b {
+  min-width: 0;
+  text-align: left;
 }
 .progress {
   position: fixed;

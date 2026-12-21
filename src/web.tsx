@@ -316,9 +316,8 @@ function CmakeStructure({
       </div>
       <p>
         {editable?"修改后会按受管格式更新 CMakeLists.txt。":<>
-          {project.existing&&!project.formatted&&"请先确认并生成格式化 CMakeLists.txt。"}
-          {project.linkBase&&"独立依赖区块仍可编辑。"}
-          {!options.preset&&"在构建配置中开启「生成受管 CMake Presets」。"}
+          {project.existing&&!project.formatted&&"生成格式化 CMakeLists.txt，"}
+          {!options.preset&&"开启「生成受管 CMake Presets」，"}
           点击「应用并验证」，成功后即可托管。
         </>}
       </p>
@@ -848,7 +847,7 @@ function App() {
     [tab, go] = useState<Tab>("project"),
     [busy, wait] = useState(true),
     [error, startupError] = useState(""),
-    [files, show] = useState<any[] | null>(null)
+    [files, show] = useState<{ file: string; created: boolean }[] | null>(null)
   const p = React.useMemo(
     () =>
       scanned?.managed && (!o.preset || o.mode !== "CMake")
@@ -912,9 +911,13 @@ function App() {
     )
     return () => clearTimeout(timer)
   }, [o, p])
-  useEffect(() => {
-    if (files)
-      document.querySelector(".preview")?.scrollIntoView({ block: "center" })
+  const returnScroll = React.useRef(0)
+  React.useLayoutEffect(() => {
+    if (files) window.scrollTo(0, 0)
+    else if (returnScroll.current) {
+      window.scrollTo(0, returnScroll.current)
+      returnScroll.current = 0
+    }
   }, [files])
   const update = (part: Partial<Options>) => {
     const next = { ...o, ...part }
@@ -1038,6 +1041,8 @@ function App() {
           )
       }
       if (type === "inventory") inventory(data)
+      if (type === "extensions" || type === "tools" || type === "dashboard")
+        show(null)
       if (type === "extensions" || type === "tools") go(type)
       if (type === "dashboard")
         go((tab) => (tab === "extensions" || tab === "tools" ? "project" : tab))
@@ -1103,7 +1108,10 @@ function App() {
         if (current) fail(data)
         else startupError(data)
       }
-      if (type === "preview") show(data)
+      if (type === "preview") {
+        returnScroll.current = window.scrollY
+        show(data)
+      }
       if (type === "results") found(data)
     }
     window.addEventListener("message", receive)
@@ -1200,24 +1208,27 @@ function App() {
           </button>
         ) : (
           <>
-            <button
-              onClick={() => send("scan")}
-              disabled={busy}
-              title="重新检测"
-              aria-label="重新检测"
-            >
-              {icon("refresh")} 重新检测
-            </button>
-            {p && (
+            {files ? (
+              <button disabled={busy} onClick={() => show(null)}>
+                {icon("arrow-left")} 返回
+              </button>
+            ) : (
               <>
                 <button
+                  onClick={() => send("scan")}
                   disabled={busy}
-                  onClick={() => send("preview")}
-                  title="变更预览"
-                  aria-label="变更预览"
                 >
-                  {icon("diff")} 变更预览
+                  {icon("refresh")} 重新检测
                 </button>
+                {p && (
+                  <button disabled={busy} onClick={() => send("preview")}>
+                    {icon("diff")} 变更预览
+                  </button>
+                )}
+              </>
+            )}
+            {p && (
+              <>
                 <button
                   disabled={busy}
                   className="primary"
@@ -1698,7 +1709,9 @@ function App() {
     <main aria-busy={busy}>
       {top}
       <nav>
-        {tab === "tools" ? (
+        {files ? (
+          <h2 className="preview-title">{icon("diff")} 变更预览</h2>
+        ) : tab === "tools" ? (
           <button onClick={() => go("project")}>
             {icon("arrow-left")} 返回开发面板
           </button>
@@ -1717,7 +1730,31 @@ function App() {
         )}
       </nav>
       {busy && <div className="progress" />}
-      <fieldset disabled={busy}>
+      {files && (
+        <fieldset disabled={busy} className="preview">
+          <div className="row project">
+            {icon("folder-opened")}
+            <strong>{nameOf(p.root)}</strong>
+            <span className="path" title={p.root}>{p.root}</span>
+          </div>
+          <section>
+            <h2>配置变更 · {files.length}</h2>
+            {!files.length && <p>没有需要写入的文件变更。</p>}
+            {files.map(({ file, created }) => (
+              <div className="item" key={file}>
+                <b>{file}</b>
+                <span className={created ? "good" : "muted"}>
+                  {created ? "新增" : "修改"}
+                </span>
+                <button onClick={() => send("diff", { file })}>
+                  查看差异
+                </button>
+              </div>
+            ))}
+          </section>
+        </fieldset>
+      )}
+      <fieldset disabled={busy} hidden={!!files}>
         <div className="row project">
           {icon("folder-opened")}
           {rootSelect}
@@ -1840,7 +1877,7 @@ function App() {
                   )}
               </section>
               {!manual && (
-                <section>
+                <section className="compile-config">
                   <h2>{icon("rocket")} 编译配置</h2>
                   {o.mode === "Make" ? (
                     <p>编译器和编译选项由 Makefile 控制。</p>
@@ -2396,29 +2433,6 @@ function App() {
                   )}
                 </div>
               ))}
-          </section>
-        )}
-        {files && (
-          <section className="preview">
-            <div className="row">
-              <h2>配置变更 · {files.length}</h2>
-              <span className="spacer" />
-              <button onClick={() => show(null)}>关闭</button>
-            </div>
-            <p>
-              {manual
-                ? "仅更新编辑器和语言服务设置。"
-                : "仅预览文件内容。实际应用时会运行构建配置命令，并按检测结果更新调试路径。"}
-            </p>
-            {files.map((x) => (
-              <div className="item" key={x.file}>
-                <span className="good">{x.created ? "新增" : "修改"}</span>
-                <b>{x.file}</b>
-                <button onClick={() => send("diff", { file: x.file })}>
-                  查看差异
-                </button>
-              </div>
-            ))}
           </section>
         )}
       </fieldset>
