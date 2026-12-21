@@ -6,7 +6,7 @@ import {
   type Project,
 } from "./model"
 import { mappingFor,nativeLibs } from "./linking"
-import { linkedTargets } from "./deps"
+import { declaresPackage, linkedTargets } from "./deps"
 
 export type PackageCatalog = {
   apt: { name: string; version: string; arch: string }[]
@@ -100,23 +100,32 @@ export function libraryLists(
     doc ? linkedTargets(doc, libs).map((t) => t.target) : []
   const handledPackages = new Set(["PkgConfig"])
   const handledLinks = new Set<string>()
+  const manifestOnly: string[] = []
   const triplet =
     o.targetEnv === "native" ? p.dependencies?.native : o.vcpkgTriplet
+  const localPackages =
+    p.dependencies?.installedByTarget?.[triplet ?? ""] ?? p.dependencies?.installed ?? []
   for (const name of o.ports) {
     const [pkg, ...libs] = mappingFor(p, o, name).trim().split(/\s+/)
+    const refs = targets(libs)
+    const localPackage = localPackages.find(
+      (x) => x.name === name && x.triplet === triplet,
+    )
+    // vcpkg.json records installation intent, even after the last CMake use.
+    if (doc && !refs.length && !declaresPackage(doc, { pkg, libs })) {
+      if (!localPackage) manifestOnly.push(name)
+      continue
+    }
     if (pkg) handledPackages.add(pkg)
     for (const lib of libs) handledLinks.add(lib)
-    const version = p.dependencies?.installed.find(
-      (x) => x.name === name && x.triplet === triplet,
-    )?.version
     add(
       used,
       name,
-      { kind: "vcpkg", detail: [triplet, version].filter(Boolean).join(" · ") },
-      targets(libs),
+      { kind: "vcpkg", detail: [triplet, localPackage?.version].filter(Boolean).join(" · ") },
+      refs,
     )
   }
-  const system = new Set(o.system)
+  const system = new Set(doc ? [] : o.system)
   for (const entry of doc?.pkgConfig ?? []) {
     for (const m of entry.modules) if (!m.dynamic) system.add(m.value)
     handledLinks.add("PkgConfig::" + entry.prefix)
@@ -176,11 +185,13 @@ export function libraryLists(
       entry.targets = row.targets
   }
   const byName = (a: Library, b: Library) => a.name.localeCompare(b.name)
+  const declared = new Set(o.ports)
+  const priority = (name: string) => used.has(name) ? 2 : declared.has(name) ? 1 : 0
   return {
     project: [...used.values()].sort(byName),
+    manifestOnly,
     installed: [...installed.values()].sort(
-      (a, b) =>
-        Number(used.has(b.name)) - Number(used.has(a.name)) || byName(a, b),
+      (a, b) => priority(b.name) - priority(a.name) || byName(a, b),
     ),
   }
 }

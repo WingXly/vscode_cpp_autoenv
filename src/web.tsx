@@ -1,5 +1,5 @@
 import { libraryLists, type Library, type PackageCatalog } from "./catalog"
-import { editLinks, bindDependency, linkMessages, mappingFor } from "./linking"
+import { editLinks, bindDependency, linkMessages, mappingFor, withoutPort } from "./linking"
 import { portRequirements } from "./platform"
 import { aptPorts, portForModule, systemMatch } from "./providers"
 import { assetCaches, proxies } from "./mirror"
@@ -25,7 +25,7 @@ import type { CmakeModel, CmakeScopedValue, CmakeTarget } from "./cmake"
 import {
   linkedTargets,
   mapping,
-  boostComponents,
+  declaresPackage,
   removeVcpkgDependency,
 } from "./deps"
 import "@vscode/codicons/dist/codicon.css"
@@ -313,12 +313,13 @@ function CmakeStructure({
           </button>
         )}
       </div>
-      <p>
-          {project.existing&&!project.formatted&&"生成格式化 CMakeLists.txt，"}
-          {!options.preset&&"开启「将 CMake 纳入插件管控」，"}
+      {!editable && (
+        <p>
+          {project.existing && !project.formatted && "生成格式化 CMakeLists.txt，"}
+          {!options.preset && "开启「将 CMake 纳入插件管控」，"}
           点击「应用并验证」，成功后即可托管。
-        </>}
-      </p>
+        </p>
+      )}
       {(bad.length > 0 || dynamicCount > 0) && (
         <p className="warn cmake-warning">
           {icon("warning")}{" "}
@@ -485,12 +486,13 @@ function LinkEditor({
         .trim()
         .split(/\s+/)
         .every((x) => /^[\w.:+-]+$/.test(x)))
-  const [choices, choose] = useState<LinkChoice[]>(() => {
-    const selected = linkedTargets(model, rest)
-    return !selected.length && model.targets.length === 1
+  const existingLinks = linkedTargets(model, rest)
+  const [choices, choose] = useState<LinkChoice[]>(() =>
+    !existingLinks.length && model.targets.length === 1
       ? [{ target: model.targets[0].name, scope: "PRIVATE" }]
-      : selected
-  })
+      : existingLinks,
+  )
+  const unlink = !choices.length && existingLinks.length > 0
   let snippet = ""
   if (manual && choices.length && !invalid) {
     try {
@@ -544,7 +546,7 @@ function LinkEditor({
                     e.target.checked
                       ? [
                           ...choices,
-                          linkedTargets(model, rest).find(
+                          existingLinks.find(
                             (c) => c.target === t.name,
                           ) ?? { target: t.name, scope: "PRIVATE" },
                         ]
@@ -587,9 +589,7 @@ function LinkEditor({
         {!manual && (
           <button
             className="primary"
-            disabled={
-              choices.length ? invalid : !linkedTargets(model, rest).length
-            }
+            disabled={!unlink && (!choices.length || invalid)}
             onClick={() =>
               onSave(
                 provider === "vcpkg" ? pkg.trim() + " " + libs.trim() : initial,
@@ -597,7 +597,7 @@ function LinkEditor({
               )
             }
           >
-            {choices.length ? actionLabel : "解除全部链接"}
+            {unlink ? "解除全部链接" : actionLabel}
           </button>
         )}
       </div>
@@ -666,6 +666,7 @@ function LibraryCards({
   edit,
   details,
   missing,
+  removePort,
 }: {
   project: Project
   options: Options
@@ -675,6 +676,7 @@ function LibraryCards({
   edit: (key: string) => void
   details: (name: string, provider: Manager | "APT") => React.ReactNode
   missing: Set<string>
+  removePort: (name: string) => (() => void) | undefined
 }) {
   const lists = React.useMemo(
     () => libraryLists(project, options, doc, catalog),
@@ -748,6 +750,25 @@ function LibraryCards({
           : "dependency-cards"
       }
     >
+      {options.mode === "CMake" && lists.manifestOnly.length > 0 && (
+        <div className="package-panel manifest-only">
+          {lists.manifestOnly.map((name) => {
+            const remove = removePort(name)
+            return (
+              <div className="row wrap" key={name}>
+                <b>{name}</b>
+                <small>仅在 vcpkg 清单中{missing.has(name) && " · 待安装"}</small>
+                <span className="spacer" />
+                {remove ? (
+                  <button onClick={remove}>
+                    {project.options.ports.includes(name) ? "移出清单" : "取消添加"}
+                  </button>
+                ) : <small>由原工程管理</small>}
+              </div>
+            )
+          })}
+        </div>
+      )}
       {options.mode !== "Manual" && (
         <section aria-label="项目依赖">
           <div className="card-title">
@@ -1329,11 +1350,7 @@ function App() {
     p.addedPorts?.includes(name)
   function portChange(name: string, remove: boolean) {
     if (!doc || (remove && !removable(name))) return
-    const links = { ...o.links },
-      linkChoices = { ...o.linkChoices }
-    if (remove && !p?.options.ports.includes(name) && lockedLinks) {
-      delete links[name]
-    } else if (remove) {
+    if (remove && !(lockedLinks && !p?.options.ports.includes(name))) {
       const text = mappingFor(p!, o, name)
       try {
         const libs = mapping(text)?.libs ?? []
@@ -1343,34 +1360,23 @@ function App() {
         const next = removeVcpkgDependency(
           doc,
           text,
-          !!links[name] || !!p?.managed,
+          !!o.links[name] || !!p?.managed,
           p?.linkBase?.packages ?? (lockedLinks ? doc.packages : []),
         )
-        const spec = mapping(text),
-          components = boostComponents(spec)
-        if (
-          next.packages.some(
-            (x) =>
-              x.name === spec?.pkg &&
-              (!components.length ||
-                components.some((c) => x.args.includes(c))),
-          )
-        )
+        if (declaresPackage(next, mapping(text)))
           throw Error("工程仍声明了该依赖，请先检查 find_package")
         editDoc(next)
       } catch (e) {
         fail((e as Error).message)
         return
       }
-      delete links[name]
-    } else links[name] = ""
+    }
+    const linkChoices = { ...o.linkChoices }
     delete linkChoices[name]
-    update({
+    update(remove ? withoutPort(p!, o, name) : {
       useVcpkg: true,
-      ports: remove
-        ? o.ports.filter((n) => n !== name)
-        : [...new Set([...o.ports, name])],
-      links,
+      ports: [...new Set([...o.ports, name])],
+      links: { ...o.links, [name]: "" },
       linkChoices,
     })
     edit("")
@@ -2373,6 +2379,7 @@ function App() {
               editing={editing}
               edit={edit}
               missing={new Set(missingPorts)}
+              removePort={(name) => removable(name) ? () => portChange(name, true) : undefined}
               details={(name, provider) =>
                 provider === "APT"
                   ? aptRow(

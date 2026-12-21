@@ -11,6 +11,7 @@ import { applyConfig, formatCmake, preflight, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
 import { Options, defaults, pack } from "../src/model"
 import { addPkgConfigDependency, setPackageTargets } from "../src/deps"
+import { libraryLists } from "../src/catalog"
 import { CMAKE_MARKER } from "../src/cmake"
 const linux = process.platform === "linux"
 test(
@@ -633,9 +634,14 @@ test(
     )
     await run(root, "./" + p.targets[0].program, [])
     const mapping = "localmath localmath::localmath"
-    const unlinked = setPackageTargets(p.cmake!, mapping, mapping, [])
-    await applyConfig(p, p.options, snapshot(root), log, { cmake: unlinked })
-    const stillInstalled = await validated(await discover(root, p.options))
+    const unlinked = editLinks(p, p.options, p.cmake!, p.cmake!.targets[0].name, [])
+    // An installed but unlinked port no longer contributes include directories.
+    const main = join(root, "main.cpp"), part = join(root, "part.c")
+    const sources = await Promise.all([fs.readFile(main), fs.readFile(part)])
+    await fs.writeFile(main, starter)
+    await fs.writeFile(part, "int from_c(void){return 0;}\n")
+    await applyConfig(p, unlinked.options, snapshot(root), log, { cmake: unlinked.model })
+    const stillInstalled = await validated(await discover(root, unlinked.options))
     assert.deepEqual(stillInstalled.options.ports, ["localmath"])
     assert.ok(
       stillInstalled.dependencies?.installed.some(
@@ -643,9 +649,14 @@ test(
       ),
     )
     assert.deepEqual(stillInstalled.cmake!.targets[0].links, [])
+    const rows = libraryLists(stillInstalled, stillInstalled.options, stillInstalled.cmake!)
+    assert.deepEqual(rows.project, [])
+    assert.ok(rows.installed.some(x => x.name === "localmath" && !x.targets.length))
     const relinked = setPackageTargets(stillInstalled.cmake!, "", mapping, [
       { target: p.cmake!.targets[0].name, scope: "PRIVATE" },
     ])
+    await fs.writeFile(main, sources[0])
+    await fs.writeFile(part, sources[1])
     await applyConfig(stillInstalled, p.options, snapshot(root), log, {
       cmake: relinked,
     })

@@ -1,7 +1,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { parseCmakeText } from "../src/cmake"
-import { bindDependency, editLinks, linkMessages } from "../src/linking"
+import { bindDependency, editLinks, linkMessages, withoutPort } from "../src/linking"
+import { libraryLists } from "../src/catalog"
 import { linkBase, withLinkBlock } from "../src/linkBlock"
 import { defaults, Project } from "../src/model"
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises"
@@ -64,6 +65,54 @@ test("输入库名自动同步清单、CMake 和安装状态，删除最后一�
   assert.deepEqual(removed.options.ports, ["fmt"])
   assert.deepEqual(removed.model.packages, [])
   assert.deepEqual(removed.options.linkChoices.fmt, [])
+  const rows = libraryLists(p, removed.options, removed.model)
+  assert.deepEqual(rows.project, [])
+  assert.deepEqual(rows.installed.map(x => [x.name, x.targets]), [["fmt", []]])
+  assert.deepEqual(rows.manifestOnly, [])
+  const rescanned = { ...removed.options, linkChoices: {} }
+  assert.deepEqual(libraryLists(p, rescanned, removed.model).project, [])
+})
+test("取消最后一个尚未应用的链接不会安装库，也不创建空环境", () => {
+  const p = sample()
+  const added = editLinks(p, p.options, parseCmakeText(source), "app", [link("fmt")])
+  const removed = editLinks(p, added.options, added.model, "app", [])
+  assert.deepEqual(removed.options, p.options)
+  assert.deepEqual(added.options.ports, ["fmt"])
+  const again = editLinks(p, removed.options, removed.model, "app", [link("fmt")])
+  assert.deepEqual(again, added)
+})
+test("删除一个 Boost 组件后只展示仍在使用的组件，保留仅声明的组件", () => {
+  const p = sample()
+  p.options.ports = ["boost-system", "boost-filesystem"]
+  const doc = parseCmakeText(source +
+    "find_package(Boost REQUIRED COMPONENTS system filesystem)\n" +
+    "target_link_libraries(app PRIVATE Boost::system)")
+  const removed = editLinks(p, p.options, doc, "app", [])
+  const rows = libraryLists(p, removed.options, removed.model)
+  assert.deepEqual(rows.project.map(x => x.name), ["boost-filesystem"])
+  assert.deepEqual(rows.manifestOnly, ["boost-system"])
+})
+test("未安装的清单残留无需重新链接即可移除，未验证时仍保护原有依赖", async t => {
+  const root = await mkdtemp(join(tmpdir(), "unlink-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const file = join(root, "vcpkg.json")
+  const original = { name: "zlib", platform: "linux" }
+  const raw = JSON.stringify({ dependencies: [original] })
+  await writeFile(file, raw)
+  const plan = new Plan(root)
+  const options = { ...defaults, ports: ["zlib", "fmt"], links: {fmt: "fmt fmt::fmt"}, useVcpkg: true }
+  await manifest(plan, options, raw)
+  await writeFile(file, plan.changes[0].after!)
+  const p = await discover(root)
+  assert.deepEqual(p.addedPorts, ["fmt"])
+  const doc = parseCmakeText(source + "find_package(fmt REQUIRED)\ntarget_link_libraries(app PRIVATE fmt::fmt)")
+  const removed = editLinks(p, p.options, doc, "app", [])
+  assert.deepEqual(libraryLists(p, removed.options, removed.model).project, [])
+  assert.ok(libraryLists(p, removed.options, removed.model).manifestOnly.includes("fmt"))
+  const next = withoutPort(p, removed.options, "fmt")
+  const undo = new Plan(root)
+  await manifest(undo, next, p.manifestSource, true)
+  assert.deepEqual(json(undo.changes[0].after!), { dependencies: [original] })
 })
 test("两个页面先后操作保留其他目标作用域，避免重复项", () => {
   const p = sample()
@@ -87,6 +136,7 @@ test("两个页面先后操作保留其他目标作用域，避免重复项", ()
     { target: "core", scope: "PUBLIC" },
   ])
   assert.equal(last.model.packages.length, 1)
+  assert.deepEqual(libraryLists(p, last.options, last.model).project[0].targets, ["core"])
 })
 test("系统模块与项目安装择一使用，交叉编译不引用主机模块", () => {
   const p = sample()

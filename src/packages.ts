@@ -418,6 +418,9 @@ export async function manifest(
     const deps = old.filter((d: any) => names.has(d.name ?? d))
     for (const d of deps) names.delete(d.name ?? d)
     deps.push(...names)
+    // The project may lose its verified status after a failed configure.
+    // Keep ownership of simple entries we added so they can still be removed.
+    const owned = [...addedPorts(data).filter((name) => deps.includes(name)), ...names]
     // vcpkg permits $-prefixed comment fields in the manifest root.
     const links = Object.fromEntries(
       o.ports
@@ -426,7 +429,7 @@ export async function manifest(
     )
     return patch(s, {
       dependencies: deps,
-      "$cpp-plus-added":undefined,
+      "$cpp-plus-added": owned.length ? owned : undefined,
       "$cpp-plus-links": Object.keys(links).length ? links : undefined,
     })
   })

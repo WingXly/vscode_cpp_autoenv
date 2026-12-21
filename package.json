@@ -3,7 +3,7 @@
   "displayName": "C/C++ Extension Pack++",
   "publisher": "cpp-workbench",
   "description": "Linux C/C++ 工程配置、clangd 与 IntelliSense 切换、调试和软件包管理",
-  "version": "1.6.5",
+  "version": "1.6.6",
   "repository": {
     "type": "git",
     "url": "https://github.com/WingXly/vscode_cpp_packpp.git"

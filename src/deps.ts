@@ -93,6 +93,13 @@ export function boostComponents(spec: ReturnType<typeof mapping>) {
         .filter((c) => !["boost", "headers"].includes(c))
     : []
 }
+export function declaresPackage(model: CmakeModel, spec: ReturnType<typeof mapping>) {
+  const components = boostComponents(spec)
+  return model.packages.some(
+    (pkg) => pkg.name === spec?.pkg &&
+      (!components.length || components.some((c) => pkg.args.includes(c))),
+  )
+}
 function missingComponents(model:CmakeModel,spec:ReturnType<typeof mapping>){
   return boostComponents(spec).filter(c=>!model.packages.some(p=>p.name==="Boost"&&p.args.includes(c)))
 }

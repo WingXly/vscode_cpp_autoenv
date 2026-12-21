@@ -1,5 +1,6 @@
 import type { CmakeModel, CmakeScopedValue } from "./cmake"
 import {
+  declaresPackage,
   linkedTargets,
   mapping,
   setModuleTargets,
@@ -17,6 +18,17 @@ export const mappingFor = (p: Project, o: Options, name: string) =>
     Object.hasOwn(p.packageHints, name) &&
     p.packageHints[name]) ||
   ""
+
+export function withoutPort(p: Project, o: Options, name: string) {
+  const ports = o.ports.filter((n) => n !== name)
+  const links = { ...o.links }
+  const linkChoices = { ...o.linkChoices }
+  delete links[name]
+  delete linkChoices[name]
+  // Keep an existing manifest writable even when its last entry is removed.
+  const useVcpkg = ports.length > 0 || p.options.useVcpkg || p.options.ports.length > 0
+  return { ...o, ports, links, linkChoices, useVcpkg }
+}
 
 export function bindDependency(
   p: Project,
@@ -43,7 +55,7 @@ export function bindDependency(
   const next = system
     ? setModuleTargets(model, name, choices)
     : setPackageTargets(model, active, value, choices, p.linkBase?.packages)
-  const options = { ...o, linkChoices }
+  let options = { ...o, linkChoices }
   if (system) {
     const original = p.linkBase?.pkgConfig.find((e) =>
       e.modules.some((m) => m.value === name),
@@ -64,6 +76,13 @@ export function bindDependency(
       if (!next.packages.some((dep) => dep.name === pkg.name))
         next.packages.push(pkg)
   }
+  // Undo a pending install together with its last link. Existing manifest
+  // entries and installed packages require an explicit removal.
+  if (
+    !system && !choices.length && o.linkChoices?.[name]?.length &&
+    !p.options.ports.includes(name) && !projectContext(p, o).installed.has(name) &&
+    !declaresPackage(next, prior)
+  ) options = withoutPort(p, options, name)
   assertSources(p.options, options)
   return { options, model: next }
 }
