@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
 
 /** First line of a CMakeLists.txt managed by this extension. */
-export const CMAKE_MARKER = "# cpp-plus-format: 1"
+export const CMAKE_MARKER = "# THIS FILE IS MANAGED BY THE PLUGIN [C/C++ Extension Pack++]. DO NOT DELETE OR MODIFY THIS LINE."
 
 export type CmakeScope = "PRIVATE" | "PUBLIC" | "INTERFACE"
 export type CmakeValue = { value: string; dynamic?: boolean }

@@ -83,8 +83,7 @@ function Extensions({ items }: { items: Inventory }) {
         {failed}　待确认 {counts("pending")}
       </p>
       <p>
-        检测范围为当前扩展宿主。已禁用或仅安装在另一端的扩展可能不可见。安装由
-        VS Code 执行，扩展包可能同时安装其成员。
+        如果使用 SSH Remote，有些已安装的插件会显示为未安装，这不影响正常使用。
       </p>
       {counts("pending") > 0 && (
         <p>
@@ -315,7 +314,6 @@ function CmakeStructure({
         )}
       </div>
       <p>
-        {editable?"修改后会按受管格式更新 CMakeLists.txt。":<>
           {project.existing&&!project.formatted&&"生成格式化 CMakeLists.txt，"}
           {!options.preset&&"开启「生成受管 CMake Presets」，"}
           点击「应用并验证」，成功后即可托管。

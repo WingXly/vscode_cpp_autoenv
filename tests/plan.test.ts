@@ -22,6 +22,7 @@ import {
 import { Options, Project, compilerBins, defaults, pack } from "../src/model"
 import { commit, restore, json } from "../src/io"
 import {
+  CMAKE_MARKER,
   isManagedCmake,
   parseCmakeText,
   parseCmakeProject,
@@ -406,7 +407,7 @@ test("扫描后 CMakeLists 被手工修改时拒绝计划与格式化，避免�
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const original = [
-    "# cpp-plus-format: 1",
+    CMAKE_MARKER,
     "cmake_minimum_required(VERSION 3.20)",
     "project(app LANGUAGES CXX)",
     "add_executable(app)",
@@ -423,7 +424,7 @@ test("扫描后 CMakeLists 被手工修改时拒绝计划与格式化，避免�
     cmake: parseCmakeText(original),
     cmakeSource: original,
   }
-  const manuallyEdited = original.replace("# cpp-plus-format: 1\n", "") +
+  const manuallyEdited = original.replace(CMAKE_MARKER + "\n", "") +
     "# manual edit\n"
   await writeFile(join(p.root, "CMakeLists.txt"), manuallyEdited)
   await assert.rejects(

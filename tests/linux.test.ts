@@ -11,6 +11,7 @@ import { applyConfig, formatCmake, preflight, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
 import { Options, defaults, pack } from "../src/model"
 import { addPkgConfigDependency, setPackageTargets } from "../src/deps"
+import { CMAKE_MARKER } from "../src/cmake"
 const linux = process.platform === "linux"
 test(
   "vcpkg 状态检测区分未安装、待初始化、无权限、超时、失败及就绪",
@@ -192,9 +193,10 @@ test(
       "CMakeLists.txt.bak",
     )
     assert.equal(await read(join(root, "CMakeLists.txt.bak")), original)
-    assert.match(
-      (await read(join(root, "CMakeLists.txt")))!,
-      /^# cpp-plus-format: 1\n/,
+    assert.ok(
+      (await read(join(root, "CMakeLists.txt")))!.startsWith(
+        CMAKE_MARKER + "\n",
+      ),
     )
     const managed = await validateFormatted(root)
     assert.equal(managed.managed, true)
@@ -215,7 +217,7 @@ test(
     assert.equal(await read(join(root, "CMakeLists.txt.bak")), original)
     await restore(root, snapshot(root))
     const restored = (await read(join(root, "CMakeLists.txt")))!
-    assert.match(restored, /^# cpp-plus-format: 1\n/)
+    assert.ok(restored.startsWith(CMAKE_MARKER + "\n"))
     assert.doesNotMatch(restored, /target_link_libraries\(demo PRIVATE\s+m/)
   },
 )
@@ -300,7 +302,7 @@ test(
 test("手工修改受管文件引入不可无损表达的语义时降级为未托管", { skip: !linux }, async () => {
   const root = await fixture({
     "CMakeLists.txt": [
-      "# cpp-plus-format: 1",
+      CMAKE_MARKER,
       "cmake_minimum_required(VERSION 3.20)",
       "project(app LANGUAGES CXX)",
       "set(CMAKE_CXX_STANDARD 23)",

@@ -59,7 +59,6 @@ async function fixture(files: Record<string, string>): Promise<string> {
 }
 
 test("受管标记判断与动态表达式检测", () => {
-  assert.equal(CMAKE_MARKER, "# cpp-plus-format: 1")
   assert.equal(isManagedCmake(CMAKE_MARKER + "\nproject(app)\n"), true)
   assert.equal(isManagedCmake("\uFEFF" + CMAKE_MARKER + "\r\nproject(app)\r\n"), true)
   assert.equal(isManagedCmake("  " + CMAKE_MARKER + "  \nproject(app)\n"), true)
@@ -797,7 +796,12 @@ test("顶层 set/list 变量替换、内置路径变量与项目名变量更新"
 
   const rendered = renderCmake(model)
   assert.ok(!rendered.includes("${"))
-  assert.match(rendered, /^# cpp-plus-format: 1\ncmake_minimum_required\(VERSION 3\.20\.\.\.3\.28\)\nproject\(radar_host_linux LANGUAGES CXX\)\n/)
+  assert.ok(
+    rendered.startsWith(
+      CMAKE_MARKER +
+        "\ncmake_minimum_required(VERSION 3.20...3.28)\nproject(radar_host_linux LANGUAGES CXX)\n",
+    ),
+  )
   assert.ok(rendered.includes("add_executable(radar_host_linux)\n"))
   assert.ok(rendered.includes("    third_party\n"))
   assert.equal(renderCmake(parseCmakeText(rendered)), rendered)
