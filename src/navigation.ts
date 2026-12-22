@@ -11,25 +11,17 @@ export const sections = {
   includes: "头文件目录",
   links: "链接依赖",
 } as const
-export const lists = {
-  dependencies: "项目依赖",
-  installed: "已安装的包",
-  search: "搜索依赖",
-} as const
 export type Section = keyof typeof sections
-export type PackageList = keyof typeof lists
 export type Route = {
   tab: "project" | "cmake" | "packages" | "tools" | "extensions"
   target?: string
   section?: Section
-  list?: PackageList
 }
 export type Navigation = {
   root: string
   mode: string
   targets: ({ name: string } & Record<Section, number>)[]
   dependencies?: number
-  installed?: number
   editable: boolean
   linkEditable: boolean
 }
@@ -43,14 +35,6 @@ export function resolveRoute(route: Route, nav: Navigation): Route {
       !nav.targets.some((t) => t.name === route.target)
     )
       return { tab: "cmake" }
-  }
-  if (route.tab === "packages") {
-    const list = route.list
-    if (!list || (list === "dependencies" && nav.mode !== "CMake"))
-      return {
-        tab: "packages",
-        list: nav.mode === "CMake" ? "dependencies" : "installed",
-      }
   }
   return route
 }
@@ -67,6 +51,12 @@ export type Entry = {
 export function navigationEntries(nav: Navigation): Entry[] {
   const items: Entry[] = [
     { label: "工程配置", icon: "settings-gear", route: { tab: "project" } },
+    {
+      label: "项目依赖",
+      icon: "package",
+      route: { tab: "packages" },
+      count: nav.mode === "CMake" ? nav.dependencies : undefined,
+    },
   ]
   if (nav.mode === "CMake") {
     items.push({
@@ -96,22 +86,5 @@ export function navigationEntries(nav: Navigation): Entry[] {
       })),
     })
   }
-  items.push({
-    label: "包管理器",
-    icon: "package",
-    route: { tab: "packages" },
-    children: (Object.keys(lists) as PackageList[])
-      .filter((list) => list !== "dependencies" || nav.mode === "CMake")
-      .map((list) => ({
-        label: lists[list],
-        route: { tab: "packages", list },
-        icon: {
-          dependencies: "checklist",
-          installed: "library",
-          search: "search",
-        }[list],
-        count: list === "search" ? undefined : nav[list],
-      })),
-  })
   return items
 }

@@ -307,7 +307,7 @@ export function editLinks(
           !installed.has(name) &&
           (!port || !linkedTargets(doc, port.spec.libs).length)))
     if (!useSystem && !port)
-      throw Error("未识别依赖 " + input + "，请检查拼写或在包管理器中指定映射")
+      throw Error("未识别依赖 " + input + "，请检查拼写或在「项目依赖」中指定映射")
     if (
       !useSystem &&
       triplet &&
