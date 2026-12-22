@@ -29,6 +29,10 @@
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
+      { "command": "cppPlus.addSource", "title": "添加源文件" },
+      { "command": "cppPlus.addInclude", "title": "添加头文件目录" },
+      { "command": "cppPlus.addLink", "title": "添加链接依赖" },
+      { "command": "cppPlus.addEntry", "title": "添加", "icon": "$(add)" },
       {
         "command": "cppPlus.open",
         "title": "打开开发面板",
@@ -63,7 +67,17 @@
       }
     ],
     "menus": {
+      "view/item/context": [
+        { "command": "cppPlus.addSource", "when": "view == cppPlus.navigator && viewItem == managedTarget", "group": "edit@1" },
+        { "command": "cppPlus.addInclude", "when": "view == cppPlus.navigator && viewItem == managedTarget", "group": "edit@2" },
+        { "command": "cppPlus.addLink", "when": "view == cppPlus.navigator && (viewItem == managedTarget || viewItem == linkTarget)", "group": "edit@3" },
+        { "command": "cppPlus.addEntry", "when": "view == cppPlus.navigator && viewItem == addEntry", "group": "inline" }
+      ],
       "commandPalette": [
+        { "command": "cppPlus.addSource", "when": "false" },
+        { "command": "cppPlus.addInclude", "when": "false" },
+        { "command": "cppPlus.addLink", "when": "false" },
+        { "command": "cppPlus.addEntry", "when": "false" },
         {
           "command": "cppPlus.tools",
           "when": "false"
@@ -86,23 +100,17 @@
     "views": {
       "cppPlus": [
         {
+          "id": "cppPlus.navigator",
+          "name": "工程导航",
+          "initialSize": 3
+        },
+        {
           "id": "cppPlus.start",
-          "name": "Linux C/C++"
+          "name": "工具",
+          "initialSize": 2
         }
       ]
-    },
-    "viewsWelcome": [
-      {
-        "view": "cppPlus.start",
-        "contents": "[打开开发面板](command:cppPlus.open)\n[诊断当前项目](command:cppPlus.verify)\n[批量配置子项目](command:cppPlus.batch)\n[回滚上次配置](command:cppPlus.undo)\n[检查工具链](command:cppPlus.tools)\n[管理配套扩展](command:cppPlus.extensions)",
-        "when": "!cppPlus.manual"
-      },
-      {
-        "view": "cppPlus.start",
-        "contents": "[打开开发面板](command:cppPlus.open)\n[回滚上次配置](command:cppPlus.undo)\n[检查工具链](command:cppPlus.tools)\n[管理配套扩展](command:cppPlus.extensions)",
-        "when": "cppPlus.manual"
-      }
-    ]
+    }
   },
   "scripts": {
     "build": "tsc && node build.mjs",

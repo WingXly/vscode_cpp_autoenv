@@ -4,8 +4,8 @@
 :root {
   scrollbar-gutter: stable;
   --bg: var(--vscode-editor-background, #15181d);
-  --fg: var(--vscode-foreground, #d9dfe6);
-  --muted: var(--vscode-descriptionForeground, #99a4b1);
+  --fg: var(--vscode-editor-foreground, var(--vscode-foreground, #d9dfe6));
+  --muted: color-mix(in srgb, var(--fg) 80%, var(--bg));
   --accent: var(--vscode-focusBorder, #55aaff);
   --line: var(
     --vscode-widget-border,
@@ -16,7 +16,7 @@
   --green: var(--vscode-testing-iconPassed, #65c99d);
   color-scheme: dark;
 }
-body.vscode-light {
+body.vscode-light, body.vscode-high-contrast-light {
   color-scheme: light;
 }
 * {
@@ -31,43 +31,26 @@ body {
 }
 main {
   width: 100%;
-  max-width: 1140px;
+  max-width: 1240px;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
   padding: 0 clamp(14px, 4vw, 52px);
   margin: auto;
 }
-header,
+[hidden] { display: none !important; }
 .row,
 nav,
 button,
 h2,
 .item,
 .good,
-.warn,
-.summary {
+.warn {
   display: flex;
   align-items: center;
   gap: 9px;
 }
-header {
-  flex-wrap: wrap;
-  padding: 26px 0 18px;
-  gap: 14px;
-}
-.logo {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 48px;
-  height: 48px;
-  border-radius: 13px;
-  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
-  font: bold 23px system-ui;
-  color: var(--vscode-textLink-foreground, #65b8ff);
-  letter-spacing: -1px;
-}
-.logo span {
-  font-size: 13px;
-}
+.back { align-self: flex-start; margin-top: 12px; }
 h1,
 h2 {
   font-weight: 600;
@@ -145,27 +128,31 @@ fieldset:disabled {
   background: var(--vscode-button-hoverBackground, #368dde);
 }
 nav {
-  gap: 16px;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 11px 0;
+  margin-bottom: 16px;
   border-bottom: 1px solid var(--line);
-  overflow: auto;
 }
-nav button,
+nav strong { overflow-wrap: anywhere; margin: 0 4px; }
+nav > .codicon { color: var(--muted); font-size: 14px; }
+nav select, nav button {
+  border: 0;
+  width: auto;
+  field-sizing: content;
+  max-width: 100%;
+  padding: 4px 6px;
+  color: var(--fg);
+  background: transparent;
+}
+nav select:hover { background: var(--hover); }
+option { color: var(--vscode-dropdown-foreground, var(--fg)); background: var(--vscode-dropdown-background,var(--bg)); }
 .link,
 .toggle {
   border: 0;
   border-radius: 0;
   background: none;
   padding: 0;
-}
-nav button {
-  color: var(--muted);
-  padding: 10px 5px;
-  border-bottom: 2px solid transparent;
-}
-nav button.selected {
-  border-color: var(--accent);
-  color: var(--fg);
-  text-shadow: 0.35px 0 currentColor;
 }
 .link {
   display: inline;
@@ -178,49 +165,69 @@ fieldset {
   margin: 0;
   padding: 0 0 16px;
 }
-.project {
-  padding: 20px 0 14px;
-}
-.project strong {
-  font-size: 16px;
-}
-.project select {
-  width: 45%;
-}
+.project { padding-bottom: 14px; }
 .path {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
 }
-.project small {
-  white-space: nowrap;
+.context-line { color: var(--muted); font-size: 12px; gap: 16px; }
+.context-line .link {
+  display: inline-flex;
+  min-height: 24px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-.summary {
-  margin-bottom: 16px;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-}
-.summary > div {
+.build-focus {
   display: flex;
-  border-radius: 5px;
-  border: 1px solid var(--line);
-  background: var(--card);
-  flex-direction: column;
   align-items: flex-start;
-  justify-content: flex-start;
-  gap: 6px;
-  padding: 12px 14px;
-  font: 13px var(--vscode-editor-font-family, monospace);
-  min-width: 0;
-  overflow: hidden;
+  flex-wrap: wrap;
+  gap: 12px 40px;
+  padding: 22px 0 26px;
 }
-.summary > div > span:first-child {
+.build-focus .field { color: var(--muted); max-width:100%; }
+.build-focus .field + .field { flex: 1 1 180px; }
+.build-focus :is(select, input) {
+  padding: 0;
+  height: 40px;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--vscode-editor-font-family, monospace);
+  border: none;
+  border-radius: 0;
+}
+.build-focus select {
+  field-sizing: content;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -.5px;
+  cursor: pointer;
 }
+.build-focus select:hover { color: var(--vscode-textLink-foreground, var(--fg)); }
+.build-focus option { font: 13px var(--vscode-font-family, system-ui); }
+.build-focus input { border-bottom: 1px solid var(--line); }
+.build-focus input:hover { border-color: var(--accent); }
+.settings details { border-top: 1px solid var(--line); }
+.settings details:last-child { border-bottom: 1px solid var(--line); }
+.settings details[open] { padding-bottom: 16px; }
+.settings summary {
+  display: grid;
+  grid-template-columns: clamp(88px, 23%, 200px) minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+  padding: 8px 0;
+  font-weight: 500;
+}
+.settings summary span { font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+.settings summary::-webkit-details-marker { display:none; }
+.settings details[open] summary { color: var(--vscode-textLink-foreground, var(--fg)); }
+.settings details[open] summary .codicon { transform: rotate(90deg); }
+.settings .toggle:last-child { border-bottom: none; }
+.settings .toggle { gap: 16px; }
+.settings p { margin: 10px 0; }
 .good,
 .warn {
   font-size: 12px;
@@ -233,27 +240,15 @@ fieldset {
 .warn {
   color: var(--vscode-editorWarning-foreground, #f5b950);
 }
-.layout {
-  display: grid;
-  grid-template-columns: 1.05fr 1.15fr 0.95fr;
-  gap: 16px;
-}
-section,
-details {
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  padding: 19px;
-  background: var(--card);
-  margin-bottom: 14px;
-  min-width: 0;
-}
+section, details { min-width: 0; }
+section { margin-bottom: 14px; }
 .grid,
 .compile-config {
   --field-row-gap: 12px;
 }
 .grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2,minmax(0,1fr));
   gap: var(--field-row-gap) 16px;
 }
 .grid.one {
@@ -298,10 +293,6 @@ details {
   padding: 12px 0;
   border-bottom: 1px solid var(--line);
   white-space: normal;
-}
-.build-config {
-  display: flex;
-  flex-direction: column;
 }
 .build-config > .grid {
   margin-bottom: 16px;
@@ -359,23 +350,21 @@ details {
   left: 18px;
   background: var(--vscode-button-foreground, #fff);
 }
-details {
-  padding: 0;
-}
-summary {
-  padding: 13px 18px;
-  cursor: pointer;
-}
-details .grid,
-details p {
-  margin: 0 18px 14px;
-}
+summary { cursor: pointer; }
 .end {
   justify-content: flex-end;
 }
 .actions {
-  margin-left: auto;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  margin-top: auto;
+  padding: 13px 0;
 }
+.actions .pending { color: var(--vscode-textLink-foreground, var(--fg)); }
+html { scroll-padding-bottom: 92px; }
 .error {
   margin-top: 10px;
   overflow-wrap: anywhere;
@@ -420,72 +409,21 @@ details p {
     transform: translateX(300%);
   }
 }
-@media (max-width: 1000px) {
-  .layout {
-    grid-template-columns: 1fr 1fr;
-  }
-  .layout > section:nth-child(3) {
-    grid-column: 1 / -1;
-  }
+@media (prefers-reduced-motion: reduce) {
+  .progress { animation: none; width: 100%; }
 }
-@media (max-width: 780px) {
-  .layout {
-    grid-template-columns: 1fr;
-  }
-  .summary {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .actions {
-    width: 100%;
-    gap: 6px;
-  }
-  .actions button {
-    flex: 1 0 auto;
-  }
-  nav {
-    flex-wrap: wrap;
-    gap: 7px;
-  }
-  .project .path {
-    display: none;
-  }
-  header {
-    padding-top: 16px;
-  }
+@media (max-width: 560px) {
+  main { padding: 0 12px; }
+  .actions { gap: 6px; justify-content: flex-end; }
+  .actions [role=status] { width: 100%; }
+  .actions button { padding-inline: 7px; font-size: 12px; }
+  .grid, .compiler-picker { grid-template-columns: minmax(0,1fr); }
+  .project, .item { flex-wrap: wrap; }
+  .context-line { gap: 4px 10px; }
+  .build-focus { gap: 8px 22px; }
+  .build-focus select { font-size: 22px; }
+  .settings summary { grid-template-columns: 84px minmax(0,1fr) 16px; }
 }
-@media (max-width: 510px) {
-  .actions:has(button:nth-child(2)) {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1.3fr;
-  }
-  .actions button { padding-inline: 5px; font-size: 12px; }
-  .grid,
-  .summary {
-    grid-template-columns: 1fr;
-  }
-  h1 {
-    font-size: 16px;
-  }
-  .logo {
-    display: none;
-  }
-  nav button {
-    font-size: 12px;
-  }
-  main {
-    padding: 0 10px;
-  }
-  section {
-    padding: 12px;
-  }
-  .project {
-    flex-wrap: wrap;
-  }
-  .item {
-    flex-wrap: wrap;
-  }
-}
-
 .cmake-project > .row + .target {
   margin-top: 12px;
 }
@@ -498,6 +436,7 @@ details p {
   padding-top: 4px;
 }
 .target-title {
+  overflow-wrap: anywhere;
   margin-bottom: 8px;
 }
 .tag {
@@ -541,6 +480,18 @@ details p {
   font: 12px var(--vscode-editor-font-family, monospace);
   overflow-wrap: anywhere;
 }
+.prop .chips { display: block; }
+.prop .chip {
+  display: flex;
+  border: 0;
+  background: none;
+  border-radius: 0;
+  padding: 5px 0;
+  gap: 10px;
+}
+.prop .chip + .chip { border-top: 1px solid var(--line); }
+.entry-value { flex: 1; min-width: 0; }
+.prop .chip-x { min-width: 24px; min-height: 24px; }
 .chip small {
   color: var(--muted);
   font-size: 10px;
@@ -662,38 +613,24 @@ details p {
 .package-search button { color: var(--vscode-input-foreground,var(--fg)); width: 32px; padding: 0; }
 .package-search button:hover { background: var(--hover); }
 .packages .env-toggle { padding-inline: 10px; border: 1px solid var(--line); }
-@media (min-width:781px) {
-  .layout.manual { grid-template-columns: repeat(2,minmax(0,1fr)); }
-}
 .packages .warn { white-space: normal; flex-wrap: wrap; overflow-wrap: anywhere; }
 .package-panel {
-  margin: -8px 0 18px;
-  padding: 6px 15px;
-  border-radius: 6px;
-  background: var(--card);
-  border: 1px solid var(--line);
+  margin: 0 0 18px;
+  padding-block: 8px;
+  border-block: 1px solid var(--line);
 }
 .results-title { padding-block: 6px; }
-.package-results { max-height: max(320px, 48vh); overflow: auto; }
+
 .package-filter { font-size: 12px; cursor:pointer; }
 .package-filter input { width: auto; min-height: auto; accent-color: var(--accent); }
-.env-options { padding: 16px; }
+.env-options { padding-block: 16px; }
 .env-options .grid { margin-top: 14px; }
 .env-options .end { margin-top: 12px; }
 .env-options code, .card-title small, .dependency-label small, .target-platform {
   font: 12px var(--vscode-editor-font-family,monospace);
   color: var(--muted);
 }
-.dependency-cards {
-  display: grid;
-  grid-template-columns: repeat(2,minmax(0,1fr));
-  gap: 16px;
-  align-items: stretch;
-}
-.dependency-cards.manual { grid-template-columns: minmax(0,1fr); }
-.dependency-cards .manifest-only { grid-column: 1 / -1; margin: 0; }
-.dependency-cards section { padding: 0; overflow: hidden; margin:0; }
-.card-title { padding: 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; gap: 8px; }
+.card-title { padding: 10px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; gap: 8px; }
 .card-title h2 { margin: 0; font-size: 14px; }
 .card-title .count {
   background: color-mix(in srgb,var(--fg) 9%,transparent);
@@ -776,7 +713,7 @@ details p {
   font-size: 12px;
   outline: none;
 }
-.dependency-cards .card-title { min-height: 61px; }
+
 .package-pages {
   border-top: 1px solid var(--line);
   justify-content: center;
@@ -789,24 +726,19 @@ details p {
 .source-name { font-size: 12px; flex-wrap: wrap; gap: 3px 8px; }
 .source-name:not(:last-child) { margin-bottom: 10px; }
 .catalog-note { margin: 8px 16px; }
-@media (max-width: 790px) {
-  .dependency-cards { grid-template-columns:minmax(0,1fr); }
-}
 @media (max-width: 520px) {
-  nav { gap: 4px; justify-content: space-between; }
-  nav button { padding-inline: 2px; }
   .package-bar { gap: 6px; }
   .package-bar .env-toggle { width:34px; }
   .package-bar .env-toggle span {display:none;}
-  .package-panel { padding: 7px; }
-  .card-title, .dependency-row, .dependency-body { padding: 12px; }
+  .package-panel { padding-inline: 0; }
+  .dependency-row, .dependency-body { padding: 10px 4px; }
   .package-results .dependency-body { padding-inline: 6px; }
   .package-search select { max-width: 36%; }
   .package-search input { padding-inline:6px; }
   .package-search button { width:26px; }
 }
 @media (max-width: 370px) {
-  nav button .codicon, .actions button:not(.primary) .codicon { display: none; }
+  .actions button:not(.primary) .codicon { display: none; }
 }
 .target-links { min-width: 0; }
 .link-notice.warn { white-space: normal; overflow-wrap:anywhere; margin-top: 6px; flex-wrap: wrap; }

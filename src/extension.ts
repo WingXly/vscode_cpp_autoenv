@@ -1,4 +1,6 @@
 import * as v from "vscode"
+import { createSidebar } from "./sidebar"
+import type { Route } from "./navigation"
 import { Installer } from "./installer"
 import * as fs from "node:fs/promises"
 import { join, basename, relative as pathRelative } from "node:path"
@@ -88,6 +90,13 @@ export function activate(ctx: v.ExtensionContext) {
     preview: Change[] = []
   const roots = () =>
     v.workspace.workspaceFolders?.map((f) => f.uri.fsPath) ?? []
+  let ready = false
+  let destination: { route: Route; add: boolean } | undefined
+  function flushNavigation() {
+    if (!ready || busy || !project || !destination) return
+    void send("navigate", destination)
+    destination = undefined
+  }
   const key = (root: string) => createHash("sha256").update(root).digest("hex")
   let manual = false
   function updateMode(mode?: string) {
@@ -103,7 +112,10 @@ export function activate(ctx: v.ExtensionContext) {
   restoreMode()
   ctx.subscriptions.push(
     v.workspace.onDidChangeWorkspaceFolders(() => {
-      if (!project || !roots().includes(project.root)) restoreMode()
+      if (!project || !roots().includes(project.root)) {
+        restoreMode()
+        resetSidebar()
+      }
     }),
   )
   const snapshot = (root: string) =>
@@ -667,8 +679,11 @@ export function activate(ctx: v.ExtensionContext) {
   }
   let latestCatalog = 0
   async function dispatch(m: any) {
-    if (m.type === "mode") {
-      if (project?.root === m.root) updateMode(m.mode)
+    if (m.type === "navigation") {
+      if (project && m.nav.root === project.root && roots().includes(project.root)) {
+        if (manual !== (m.nav.mode === "Manual")) updateMode(m.nav.mode)
+        syncSidebar(m.nav, m.route)
+      }
       return
     }
     if (manual && (m.type === "verify" || m.type === "batch")) return
@@ -739,11 +754,14 @@ export function activate(ctx: v.ExtensionContext) {
     } finally {
       busy = false
       void send("busy", false)
+      flushNavigation()
     }
   }
   function open(initial = "scan") {
     if (panel) {
       panel.reveal()
+      if (!ready) return
+      if (destination && project) return flushNavigation()
       installer.refresh()
       if (initial === "extensions") return send("extensions")
       void send(initial === "tools" ? "tools" : "dashboard")
@@ -770,14 +788,18 @@ export function activate(ctx: v.ExtensionContext) {
     const nonce = randomBytes(24).toString("hex")
     panel.onDidDispose(() => {
       panel = undefined
+      ready = false
+      destination = undefined
       project = undefined
       restoreMode()
+      resetSidebar()
       docs.clear()
     })
     web.onDidReceiveMessage((m) => {
       if (m.type !== "ready") return dispatch(m)
+      ready = true
       installer.refresh()
-      if (initial === "extensions") {
+      if (initial === "extensions" && !destination) {
         void send("extensions")
         return send("busy", false)
       }
@@ -789,7 +811,7 @@ export function activate(ctx: v.ExtensionContext) {
         return send("busy", false)
       }
       if (initial === "tools") void send("tools")
-      return dispatch({ type: initial === "tools" ? "scan" : initial })
+      return dispatch({ type: destination || initial === "tools" ? "scan" : initial })
     })
     web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; font-src ${web.cspSource}; script-src 'nonce-${nonce}'"><link rel="stylesheet" href="${uri("web.css")}"></head><body><div id="root"></div><script nonce="${nonce}" src="${uri("web.js")}"></script></body></html>`
   }
@@ -800,20 +822,16 @@ export function activate(ctx: v.ExtensionContext) {
     register(cmd, () => {
       if (cmd === "undo" || !manual) return open(cmd)
     })
-  const sidebar = v.window.createTreeView("cppPlus.start", {
-    treeDataProvider: {
-      getChildren: () => [],
-      getTreeItem: (item: v.TreeItem) => item,
-    },
-  })
-  const firstVisit = "cppPlus.openedSidebar"
-  let visited = ctx.globalState.get<boolean>(firstVisit, false)
-  function onVisible() {
-    if (visited || !sidebar.visible) return
-    visited = true
-    open("extensions")
-    void ctx.globalState.update(firstVisit, true)
+  const syncSidebar = createSidebar(ctx, (route, add = false) => {
+    destination = { route, add }
+    open()
+  }, () => open("extensions"))
+  function resetSidebar() {
+    const root = roots()[0] ?? ""
+    syncSidebar({
+      root, mode: ctx.workspaceState.get<Options>(key(root))?.mode ?? "CMake",
+      targets: [], editable: false, linkEditable: false,
+    })
   }
-  ctx.subscriptions.push(sidebar, sidebar.onDidChangeVisibility(onVisible))
-  onVisible()
+  resetSidebar()
 }

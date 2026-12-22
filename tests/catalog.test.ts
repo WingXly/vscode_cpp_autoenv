@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises"
 import { parseCmakeText } from "../src/cmake"
 import { defaults, type Project } from "../src/model"
 import { libraryLists, type PackageCatalog } from "../src/catalog"
+import { toolCommands } from "../src/navigation"
 
 const fmt = { name: "fmt", owner: "libfmt-dev" }
 const boost = { name: "boost-system", version: "1.92", triplet: "x64-linux" }
@@ -138,10 +139,15 @@ test("检查工具链命令注册在主边栏", async () => {
     ),
   )
   assert.ok(
-    contributes.viewsWelcome.some(
-      (v: any) =>
-        v.view === "cppPlus.start" &&
-        v.contents.includes("[检查工具链](command:cppPlus.tools)"),
-    ),
+    contributes.views.cppPlus.some((v: any) => v.id === "cppPlus.start"),
   )
+  assert.ok(
+    toolCommands.some((t) => t.id === "tools" && t.label === "检查工具链"),
+  )
+  for (const { id, label } of toolCommands)
+    assert.ok(
+      contributes.commands.some(
+        (c: any) => c.command === "cppPlus." + id && c.title === label,
+      ),
+    )
 })

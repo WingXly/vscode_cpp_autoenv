@@ -1,5 +1,18 @@
+import { Breadcrumbs } from "./breadcrumbs"
+import {
+  resolveRoute,
+  type Route,
+  type Navigation,
+  type PackageList,
+} from "./navigation"
 import { libraryLists, type Library, type PackageCatalog } from "./catalog"
-import { editLinks, bindDependency, linkMessages, mappingFor, withoutPort } from "./linking"
+import {
+  editLinks,
+  bindDependency,
+  linkMessages,
+  mappingFor,
+  withoutPort,
+} from "./linking"
 import { portRequirements } from "./platform"
 import { aptPorts, portForModule, systemMatch } from "./providers"
 import { assetCaches, proxies } from "./mirror"
@@ -32,12 +45,6 @@ import "@vscode/codicons/dist/codicon.css"
 import "./web.css"
 declare function acquireVsCodeApi(): { postMessage(m: any): void }
 const host = acquireVsCodeApi()
-const tabs = [
-  ["project", "settings-gear", "工程配置"],
-  ["cmake", "type-hierarchy", "CMake 工程结构"],
-  ["packages", "package", "包管理器"],
-] as const
-type Tab = (typeof tabs)[number][0] | "extensions" | "tools"
 const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
@@ -194,7 +201,7 @@ function ScopedList({
               {item.scope !== "PRIVATE" && (
                 <small>{item.scope.toLowerCase()}</small>
               )}
-              {item.value}
+              <span className="entry-value">{item.value}</span>
               {editable && index >= protectedCount && (
                 <button
                   type="button"
@@ -248,6 +255,7 @@ function ScopedList({
 }
 type LinkResponse = { target: string; error?: string }
 function CmakeStructure({
+  route,
   project,
   doc,
   editable,
@@ -257,6 +265,7 @@ function CmakeStructure({
   onLinks,
   response,
 }: {
+  route: Route
   options: Options
   onLinks: (target: string, links: CmakeScopedValue[], raw?: boolean) => void
   response?: LinkResponse
@@ -304,7 +313,13 @@ function CmakeStructure({
           data-managed={editable ? "true" : "false"}
         >
           {icon(editable ? "unlock" : "lock")}{" "}
-          {editable?"受管 · 可直接修改":project.linkBase?"未托管 · 可管理依赖":!project.existing?"未托管 · 预览":"未托管 · 只读"}
+          {editable
+            ? "受管 · 可直接修改"
+            : project.linkBase
+              ? "未托管 · 可管理依赖"
+              : !project.existing
+                ? "未托管 · 预览"
+                : "未托管 · 只读"}
         </span>
         <span className="spacer" />
         {project.existing && !project.formatted && !editable && (
@@ -315,7 +330,9 @@ function CmakeStructure({
       </div>
       {!editable && (
         <p>
-          {project.existing && !project.formatted && "生成格式化 CMakeLists.txt，"}
+          {project.existing &&
+            !project.formatted &&
+            "生成格式化 CMakeLists.txt，"}
           {!options.preset && "开启「将 CMake 纳入插件管控」，"}
           点击「应用并验证」，成功后即可托管。
         </p>
@@ -341,91 +358,104 @@ function CmakeStructure({
           未识别到 add_executable / add_library 目标；可生成格式化文件后补充。
         </p>
       )}
-      {doc.targets.map((target, index) => (
-        <div className="target" key={target.name + ":" + index}>
-          <div className="row wrap target-title">
-            <b>{target.name}</b>
-            <span className="tag">
-              {targetTypes[target.type] ?? target.type}
-            </span>
-          </div>
-          <div className="prop-row">
-            <span className="prop-name">源文件</span>
-            <ScopedList
-              items={target.sources}
-              editable={editable}
-              placeholder="src/example.cpp，可逗号分隔"
-              onChange={(sources) => editTarget(index, { sources })}
-            />
-          </div>
-          <div className="prop-row">
-            <span className="prop-name">头文件目录</span>
-            <ScopedList
-              items={target.includes}
-              editable={editable}
-              placeholder="include，可逗号分隔"
-              onChange={(includes) => editTarget(index, { includes })}
-            />
-          </div>
-          <div className="prop-row">
-            <span className="prop-name">链接目标</span>
-            <div className="target-links">
+      {doc.targets.map((target, index) =>
+        !route.target || route.target === target.name ? (
+          <div className="target" key={target.name + ":" + index}>
+            <div className="row wrap target-title">
+              <b>{target.name}</b>
+              <span className="tag">
+                {targetTypes[target.type] ?? target.type}
+              </span>
+            </div>
+            <div
+              className="prop-row"
+              hidden={!!route.section && route.section !== "sources"}
+            >
+              <span className="prop-name">源文件</span>
               <ScopedList
-                items={target.links}
-                allowDuplicates
-                protectedCount={
-                  project.linkBase?.targets.find((t) => t.name === target.name)
-                    ?.links.length
-                }
-                response={
-                  response?.target === target.name ? response : undefined
-                }
-                editable={linkEditable}
-                placeholder="库名或目标，如 fmt、fmt::fmt"
-                onChange={(links) => onLinks(target.name, links)}
-                onRaw={(links) => onLinks(target.name, links, true)}
+                items={target.sources}
+                editable={editable}
+                placeholder="src/example.cpp，可逗号分隔"
+                onChange={(sources) => editTarget(index, { sources })}
               />
-              {linkMessages(project, options, doc, target.links).map((s) => (
-                <div className="link-notice warn" key={s}>
-                  {icon("warning")}
-                  {s}
+            </div>
+            <div
+              className="prop-row"
+              hidden={!!route.section && route.section !== "includes"}
+            >
+              <span className="prop-name">头文件目录</span>
+              <ScopedList
+                items={target.includes}
+                editable={editable}
+                placeholder="include，可逗号分隔"
+                onChange={(includes) => editTarget(index, { includes })}
+              />
+            </div>
+            <div
+              className="prop-row"
+              hidden={!!route.section && route.section !== "links"}
+            >
+              <span className="prop-name">链接依赖</span>
+              <div className="target-links">
+                <ScopedList
+                  items={target.links}
+                  allowDuplicates
+                  protectedCount={
+                    project.linkBase?.targets.find(
+                      (t) => t.name === target.name,
+                    )?.links.length
+                  }
+                  response={
+                    response?.target === target.name ? response : undefined
+                  }
+                  editable={linkEditable}
+                  placeholder="库名或目标，如 fmt、fmt::fmt"
+                  onChange={(links) => onLinks(target.name, links)}
+                  onRaw={(links) => onLinks(target.name, links, true)}
+                />
+                {linkMessages(project, options, doc, target.links).map((s) => (
+                  <div className="link-notice warn" key={s}>
+                    {icon("warning")}
+                    {s}
+                  </div>
+                ))}
+              </div>
+            </div>
+            {!route.section &&
+              (target.compileFeatures.length > 0 ||
+                target.compileOptions.length > 0 ||
+                target.defines.length > 0 ||
+                target.linkOptions.length > 0) && (
+                <div className="target-meta">
+                  {target.compileFeatures.length > 0 && (
+                    <span>
+                      标准特性：
+                      {target.compileFeatures.map((x) => x.value).join(" ")}
+                    </span>
+                  )}
+                  {target.defines.length > 0 && (
+                    <span>
+                      宏定义：{target.defines.map((x) => x.value).join(" ")}
+                    </span>
+                  )}
+                  {target.compileOptions.length > 0 && (
+                    <span>
+                      编译选项：
+                      {target.compileOptions.map((x) => x.value).join(" ")}
+                    </span>
+                  )}
+                  {target.linkOptions.length > 0 && (
+                    <span>
+                      链接选项：
+                      {target.linkOptions.map((x) => x.value).join(" ")}
+                    </span>
+                  )}
                 </div>
-              ))}
-            </div>
+              )}
           </div>
-          {(target.compileFeatures.length > 0 ||
-            target.compileOptions.length > 0 ||
-            target.defines.length > 0 ||
-            target.linkOptions.length > 0) && (
-            <div className="target-meta">
-              {target.compileFeatures.length > 0 && (
-                <span>
-                  标准特性：
-                  {target.compileFeatures.map((x) => x.value).join(" ")}
-                </span>
-              )}
-              {target.defines.length > 0 && (
-                <span>
-                  宏定义：{target.defines.map((x) => x.value).join(" ")}
-                </span>
-              )}
-              {target.compileOptions.length > 0 && (
-                <span>
-                  编译选项：
-                  {target.compileOptions.map((x) => x.value).join(" ")}
-                </span>
-              )}
-              {target.linkOptions.length > 0 && (
-                <span>
-                  链接选项：
-                  {target.linkOptions.map((x) => x.value).join(" ")}
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      ))}
-      {doc.packages.length > 0 && (
+        ) : null,
+      )}
+      {!route.target && doc.packages.length > 0 && (
         <div className="prop-row">
           <span className="prop-name">find_package</span>
           <div className="chips">
@@ -438,7 +468,7 @@ function CmakeStructure({
           </div>
         </div>
       )}
-      {doc.pkgConfig.length > 0 && (
+      {!route.target && doc.pkgConfig.length > 0 && (
         <div className="prop-row">
           <span className="prop-name">pkg-config</span>
           <div className="chips">
@@ -546,9 +576,10 @@ function LinkEditor({
                     e.target.checked
                       ? [
                           ...choices,
-                          existingLinks.find(
-                            (c) => c.target === t.name,
-                          ) ?? { target: t.name, scope: "PRIVATE" },
+                          existingLinks.find((c) => c.target === t.name) ?? {
+                            target: t.name,
+                            scope: "PRIVATE",
+                          },
                         ]
                       : choices.filter((x) => x.target !== t.name),
                   )
@@ -657,10 +688,11 @@ function PackageDisclosure({
   )
 }
 
-function LibraryCards({
+function LibraryList({
+  list,
+  lists,
   project,
   options,
-  doc,
   catalog,
   editing,
   edit,
@@ -670,7 +702,8 @@ function LibraryCards({
 }: {
   project: Project
   options: Options
-  doc: CmakeModel | null
+  list: PackageList
+  lists: ReturnType<typeof libraryLists>
   catalog?: PackageCatalog
   editing: string
   edit: (key: string) => void
@@ -678,10 +711,6 @@ function LibraryCards({
   missing: Set<string>
   removePort: (name: string) => (() => void) | undefined
 }) {
-  const lists = React.useMemo(
-    () => libraryLists(project, options, doc, catalog),
-    [project, options, doc, catalog],
-  )
   const [query, filter] = useState("")
   const [page, turn] = useState(0)
   const term = query.trim().toLowerCase()
@@ -743,118 +772,109 @@ function LibraryCards({
     )
   }
   return (
-    <div
-      className={
-        options.mode === "Manual"
-          ? "dependency-cards manual"
-          : "dependency-cards"
-      }
-    >
-      {options.mode === "CMake" && lists.manifestOnly.length > 0 && (
+    <div className="libraries">
+      {list === "dependencies" && lists.manifestOnly.length > 0 && (
         <div className="package-panel manifest-only">
           {lists.manifestOnly.map((name) => {
             const remove = removePort(name)
             return (
               <div className="row wrap" key={name}>
                 <b>{name}</b>
-                <small>仅在 vcpkg 清单中{missing.has(name) && " · 待安装"}</small>
+                <small>
+                  仅在 vcpkg 清单中{missing.has(name) && " · 待安装"}
+                </small>
                 <span className="spacer" />
                 {remove ? (
                   <button onClick={remove}>
-                    {project.options.ports.includes(name) ? "移出清单" : "取消添加"}
+                    {project.options.ports.includes(name)
+                      ? "移出清单"
+                      : "取消添加"}
                   </button>
-                ) : <small>由原工程管理</small>}
+                ) : (
+                  <small>由原工程管理</small>
+                )}
               </div>
             )
           })}
         </div>
       )}
-      {options.mode !== "Manual" && (
+      {list === "dependencies" && (
         <section aria-label="项目依赖">
           <div className="card-title">
             <h2>{icon("checklist")}项目依赖</h2>
-            {options.mode === "CMake" && (
-              <span className="count">{lists.project.length}</span>
-            )}
+            <span className="count">{lists.project.length}</span>
           </div>
-          {options.mode !== "CMake" ? (
-            <div className="package-empty">
-              <div>
-                本插件只支持使用CMake管理依赖。
-                <br />
-                若希望本插件自动托管依赖，请在<strong>构建配置页</strong>中选择
-                <strong>构建方式为CMake</strong>。
-              </div>
-            </div>
-          ) : lists.project.length ? (
+          {lists.project.length ? (
             lists.project.map((pkg) => row(pkg, true))
           ) : (
             <div className="package-empty">
-              {icon("checklist")}搜索库名，添加第一个依赖
+              尚未链接依赖。搜索库名并选择要链接的工程目标。
             </div>
           )}
         </section>
       )}
-      <section aria-label="已安装的包">
-        <div className="card-title">
-          <h2>{icon("package")}已安装的包</h2>
-          <span className="count">
-            {catalog ? lists.installed.length : "…"}
-          </span>
-          <label className="installed-filter">
-            {icon("filter")}
-            <input
-              type="search"
-              aria-label="筛选已安装的包"
-              placeholder="筛选包名"
-              value={query}
-              onChange={(e) => {
-                filter(e.target.value)
-                turn(0)
-                if (editing.startsWith("installed:")) edit("")
-              }}
-            />
-          </label>
-        </div>
-        {!!catalog?.unavailable.length && (
-          <p className="catalog-note">
-            {catalog.unavailable.join("、")} 未能读取
-          </p>
-        )}
-        {rows
-          .slice(index * size, (index + 1) * size)
-          .map((pkg) => row(pkg, false))}
-        {!rows.length && (
-          <div className="package-empty">
-            {!catalog
-              ? "正在读取已安装的包…"
-              : term
-                ? "没有匹配的包"
-                : "暂未检测到已安装的包"}
+      {list === "installed" && (
+        <section aria-label="已安装的包">
+          <div className="card-title">
+            <h2>{icon("package")}已安装的包</h2>
+            <span className="count">
+              {catalog ? lists.installed.length : "…"}
+            </span>
+            <label className="installed-filter">
+              {icon("filter")}
+              <input
+                type="search"
+                aria-label="筛选已安装的包"
+                placeholder="筛选包名"
+                value={query}
+                onChange={(e) => {
+                  filter(e.target.value)
+                  turn(0)
+                  if (editing.startsWith("installed:")) edit("")
+                }}
+              />
+            </label>
           </div>
-        )}
-        {pages > 1 && (
-          <div className="package-pages">
-            <button
-              aria-label="上一页"
-              disabled={!index}
-              onClick={() => turn(index - 1)}
-            >
-              {icon("chevron-left")}
-            </button>
-            <small>
-              {index + 1} / {pages}
-            </small>
-            <button
-              aria-label="下一页"
-              disabled={index + 1 >= pages}
-              onClick={() => turn(index + 1)}
-            >
-              {icon("chevron-right")}
-            </button>
-          </div>
-        )}
-      </section>
+          {!!catalog?.unavailable.length && (
+            <p className="catalog-note">
+              {catalog.unavailable.join("、")} 未能读取
+            </p>
+          )}
+          {rows
+            .slice(index * size, (index + 1) * size)
+            .map((pkg) => row(pkg, false))}
+          {!rows.length && (
+            <div className="package-empty">
+              {!catalog
+                ? "正在读取已安装的包…"
+                : term
+                  ? "没有匹配的包"
+                  : "暂未检测到已安装的包"}
+            </div>
+          )}
+          {pages > 1 && (
+            <div className="package-pages">
+              <button
+                aria-label="上一页"
+                disabled={!index}
+                onClick={() => turn(index - 1)}
+              >
+                {icon("chevron-left")}
+              </button>
+              <small>
+                {index + 1} / {pages}
+              </small>
+              <button
+                aria-label="下一页"
+                disabled={index + 1 >= pages}
+                onClick={() => turn(index + 1)}
+              >
+                {icon("chevron-right")}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }
@@ -863,7 +883,7 @@ function App() {
   const [items, inventory] = useState<Inventory>({})
   const [scanned, set] = useState<Project>(),
     [o, opts] = useState(defaults),
-    [tab, go] = useState<Tab>("project"),
+    [page, setPage] = useState<Route>({ tab: "project" }),
     [busy, wait] = useState(true),
     [error, startupError] = useState(""),
     [files, show] = useState<{ file: string; created: boolean }[] | null>(null)
@@ -881,6 +901,38 @@ function App() {
   >([])
   const [response, respond] = useState<LinkResponse>()
   const [catalog, setCatalog] = useState<PackageCatalog>()
+  const [doc, setDoc] = useState<CmakeModel | null>(null)
+  const libraries = React.useMemo(
+    () =>
+      p
+        ? libraryLists(p, o, o.mode === "CMake" ? doc : null, catalog)
+        : undefined,
+    [p, o, doc, catalog],
+  )
+  const dependencyCount = libraries?.project.length
+  const installedCount = catalog ? libraries?.installed.length : undefined
+  const nav = React.useMemo<Navigation>(
+    () => ({
+      root: p?.root ?? "",
+      mode: o.mode,
+      targets:
+        o.mode !== "CMake"
+          ? []
+          : (doc?.targets ?? []).map((t) => ({
+              name: t.name,
+              sources: t.sources.length,
+              includes: t.includes.length,
+              links: t.links.length,
+            })),
+      dependencies: dependencyCount,
+      installed: installedCount,
+      editable: !!p?.managed,
+      linkEditable: !!p && (p.managed || !p.existing || !!p.linkBase),
+    }),
+    [p, o.mode, doc, dependencyCount, installedCount],
+  )
+  const route = React.useMemo(() => resolveRoute(page, nav), [page, nav])
+  const { tab } = route
   const [revision, refresh] = useState(0)
   const request = React.useRef(0)
   useEffect(() => {
@@ -894,7 +946,6 @@ function App() {
     })
   }, [tab, p?.root, o.vcpkg, revision])
   const [editing, edit] = useState("")
-  const [doc, setDoc] = useState<CmakeModel | null>(null)
   const [searchOpen, showSearch] = useState(false)
   const [environmentOpen, setEnvironmentOpen] = useState(false)
   const [custom, setCustom] = useState(false) // HTTPS 资产缓存
@@ -902,12 +953,36 @@ function App() {
     [query, querySet] = useState(""),
     [installed, filter] = useState(false),
     [results, found] = useState<Package[]>([])
+  const focusAdd = React.useRef(false)
+  function visit(next: Route, add = false) {
+    focusAdd.current = add
+    show(null)
+    setEnvironmentOpen(false)
+    edit("")
+    setPage(next)
+  }
   useEffect(() => {
-    if (tab === "cmake" && o.mode !== "CMake") go("project")
-  }, [tab, o.mode])
-  useEffect(() => {
-    if (p) host.postMessage({ type: "mode", root: p.root, mode: o.mode })
-  }, [p, o.mode])
+    if (!p) return
+    if (page !== route) {
+      setPage(route)
+      return
+    }
+    host.postMessage({ type: "navigation", nav, route })
+  }, [nav, page, route])
+  React.useLayoutEffect(() => {
+    if (files) return
+    window.scrollTo(0, 0)
+    if (focusAdd.current) {
+      focusAdd.current = false
+      document
+        .querySelector<HTMLInputElement>(
+          ".cmake-project .prop-row:not([hidden]) .add-row input",
+        )
+        ?.focus()
+    } else if (page.list === "search") {
+      document.querySelector<HTMLInputElement>(".package-search input")?.focus()
+    }
+  }, [page])
   const send = (type: string, data: any = {}) => {
     if (busy) return
     wait(true)
@@ -1023,6 +1098,7 @@ function App() {
     function receive({ data: { type, data } }: MessageEvent) {
       if (type === "project") {
         if (current?.root !== data.root) {
+          if (current) visit({ tab: "project" })
           found([])
           setEnvironmentOpen(false)
           showSearch(false)
@@ -1060,11 +1136,16 @@ function App() {
           )
       }
       if (type === "inventory") inventory(data)
-      if (type === "extensions" || type === "tools" || type === "dashboard")
+      if (type === "navigate") visit(data.route, data.add)
+      if (type === "extensions" || type === "tools") visit({ tab: type })
+      if (type === "dashboard") {
         show(null)
-      if (type === "extensions" || type === "tools") go(type)
-      if (type === "dashboard")
-        go((tab) => (tab === "extensions" || tab === "tools" ? "project" : tab))
+        setPage((prev) =>
+          prev.tab === "extensions" || prev.tab === "tools"
+            ? { tab: "project" }
+            : prev,
+        )
+      }
       if (type === "vcpkgCheck" && data.workspace === current?.root)
         set((prev) =>
           prev
@@ -1139,6 +1220,7 @@ function App() {
   }, [])
   const search = (be = backend, q = query, only = installed) => {
     edit("")
+    if (route.list !== "search") setPage({ tab: "packages", list: "search" })
     showSearch(true)
     setEnvironmentOpen(false)
     source(be)
@@ -1208,78 +1290,36 @@ function App() {
       </button>
     )
   }
-  const top = (
-    <header>
-      <div className="logo">
-        C<span>++</span>
-      </div>
-      <div>
-        <h1>C/C++ Extension Pack++</h1>
-        <div className="muted">
-          {p?.env ?? "VS Code"} &nbsp; / &nbsp; 开发环境
-        </div>
-      </div>
-      <div className="spacer" />
-      <div className="row wrap actions">
-        {tab === "extensions" ? (
-          <button onClick={() => host.postMessage({ type: "dashboard" })}>
-            {icon("arrow-left")} 返回开发面板
-          </button>
-        ) : (
-          <>
-            {files ? (
-              <button disabled={busy} onClick={() => show(null)}>
-                {icon("arrow-left")} 返回
-              </button>
-            ) : (
-              <>
-                <button
-                  onClick={() => send("scan")}
-                  disabled={busy}
-                >
-                  {icon("refresh")} 重新检测
-                </button>
-                {p && (
-                  <button disabled={busy} onClick={() => send("preview")}>
-                    {icon("diff")} 变更预览
-                  </button>
-                )}
-              </>
-            )}
-            {p && (
-              <>
-                <button
-                  disabled={busy}
-                  className="primary"
-                  onClick={() => send("validate")}
-                >
-                  {icon("play")} 应用并验证
-                </button>
-              </>
-            )}
-          </>
-        )}
-      </div>
-    </header>
-  )
   if (tab === "extensions")
     return (
       <main>
-        {top}
+        <button
+          className="link back"
+          onClick={() => host.postMessage({ type: "dashboard" })}
+        >
+          {icon("arrow-left")} 返回开发面板
+        </button>
         <Extensions items={items} />
       </main>
     )
   if (!p)
     return (
       <main>
-        {top}
         <p>{error || "正在检测工程与工具链…"}</p>
+        {error && (
+          <button disabled={busy} onClick={() => send("scan")}>
+            重新检测
+          </button>
+        )}
       </main>
     )
   const manual = o.mode === "Manual"
   const cm = o.mode === "CMake",
     existing = cm && p.existing,
-    locked = existing && !o.standardOverride && !((p.formatted || p.managed) && o.preset)
+    locked =
+      existing &&
+      !o.standardOverride &&
+      !((p.formatted || p.managed) && o.preset)
   const bins = compilerBins(o)
   function versions(values: string[], i: number) {
     const result = values.map((n) => [
@@ -1373,12 +1413,16 @@ function App() {
     }
     const linkChoices = { ...o.linkChoices }
     delete linkChoices[name]
-    update(remove ? withoutPort(p!, o, name) : {
-      useVcpkg: true,
-      ports: [...new Set([...o.ports, name])],
-      links: { ...o.links, [name]: "" },
-      linkChoices,
-    })
+    update(
+      remove
+        ? withoutPort(p!, o, name)
+        : {
+            useVcpkg: true,
+            ports: [...new Set([...o.ports, name])],
+            links: { ...o.links, [name]: "" },
+            linkChoices,
+          },
+    )
     edit("")
   }
   function packageRow(
@@ -1690,6 +1734,8 @@ function App() {
     cm ? "cmake" : o.mode === "Make" ? "make" : bins[0],
     cm && o.generator === "Ninja" ? "ninja" : "gdb",
   ]
+  const needed = [...new Set(summary.filter(Boolean))]
+  const missingTools = needed.filter((key) => !p.versions[key])
   const badge = (v: string) => (
     <span className={v ? "good" : "warn"}>
       {icon(v ? "pass" : "warning")} {v || "未检测到"}
@@ -1707,30 +1753,33 @@ function App() {
         ))}
       </select>
     ) : (
-      <strong>{nameOf(p.root)}</strong>
+      <strong title={p.root}>{nameOf(p.root)}</strong>
     )
   return (
     <main aria-busy={busy}>
-      {top}
-      <nav>
+      <nav aria-label="工程导航">
+        {icon("folder-opened")}
+        {rootSelect}
         {files ? (
-          <h2 className="preview-title">{icon("diff")} 变更预览</h2>
-        ) : tab === "tools" ? (
-          <button onClick={() => go("project")}>
-            {icon("arrow-left")} 返回开发面板
-          </button>
+          <h2 className="preview-title">变更预览</h2>
         ) : (
-          tabs
-            .filter(([id]) => id !== "cmake" || cm)
-            .map(([id, ico, label]) => (
-              <button
-                className={id === tab ? "selected" : ""}
-                key={label}
-                onClick={() => go(id)}
-              >
-                {icon(ico)} {label}
-              </button>
-            ))
+          <Breadcrumbs nav={nav} route={route} visit={visit} />
+        )}
+        <span className="spacer" />
+        {tab === "packages" && cm && triplet && (
+          <small className="target-platform">
+            {icon("circuit-board")} {triplet}
+          </small>
+        )}
+        {!files && (
+          <button
+            aria-label="重新检测"
+            title="重新检测"
+            disabled={busy}
+            onClick={() => send("scan")}
+          >
+            {icon("refresh")}
+          </button>
         )}
       </nav>
       {busy && <div className="progress" />}
@@ -1739,7 +1788,9 @@ function App() {
           <div className="row project">
             {icon("folder-opened")}
             <strong>{nameOf(p.root)}</strong>
-            <span className="path" title={p.root}>{p.root}</span>
+            <span className="path" title={p.root}>
+              {p.root}
+            </span>
           </div>
           <section>
             <h2>配置变更 · {files.length}</h2>
@@ -1750,39 +1801,13 @@ function App() {
                 <span className={created ? "good" : "muted"}>
                   {created ? "新增" : "修改"}
                 </span>
-                <button onClick={() => send("diff", { file })}>
-                  查看差异
-                </button>
+                <button onClick={() => send("diff", { file })}>查看差异</button>
               </div>
             ))}
           </section>
         </fieldset>
       )}
       <fieldset disabled={busy} hidden={!!files}>
-        <div className="row project">
-          {icon("folder-opened")}
-          {rootSelect}
-          <span className="path" title={p.root}>
-            {p.root}
-          </span>
-          <span className="spacer" />
-          <span className="muted">
-            {busy ? "执行中…" : dirty ? "● 有未应用的更改" : ""}
-          </span>
-          {tab === "packages" ? (
-            cm &&
-            triplet && (
-              <small className="target-platform">
-                {icon("circuit-board")}
-                {triplet}
-              </small>
-            )
-          ) : (
-            <small>
-              {p.source.length} 个源文件 · {p.entries.length} 个入口
-            </small>
-          )}
-        </div>
         {!!expiredTargets.length && (
           <p className="warn">
             已忽略失效的链接目标 {expiredTargets.join("、")}
@@ -1793,6 +1818,7 @@ function App() {
           cm &&
           (doc ? (
             <CmakeStructure
+              route={route}
               project={p}
               doc={doc}
               editable={!!p.managed}
@@ -1809,19 +1835,58 @@ function App() {
           ))}
         {tab === "project" && (
           <>
-            {!manual && (
-              <div className="summary">
-                {[...new Set(summary)].map((key) => (
-                  <div key={key} title={key}>
-                    <span>{key}</span>
-                    {badge(p.versions[key])}
-                  </div>
-                ))}
+            <div className="context-line row wrap">
+              <span title={p.root}>{p.env}</span>
+              <small>
+                {p.source.length} 个源文件 / {p.entries.length} 个入口
+              </small>
+              <span className="spacer" />
+              {!manual && (
+                <button
+                  className={missingTools.length ? "link warn" : "link good"}
+                  title={needed
+                    .map((key) => key + " " + (p.versions[key] || "未检测到"))
+                    .join(" / ")}
+                  onClick={() => visit({ tab: "tools" })}
+                >
+                  {icon(missingTools.length ? "warning" : "pass")}
+                  {missingTools.length
+                    ? "未检测到 " + missingTools.join("、")
+                    : "工具链就绪"}
+                </button>
+              )}
+            </div>
+            {!manual && o.mode !== "Make" && (
+              <div className="build-focus">
+                {field("build", "构建类型", [
+                  "Debug",
+                  "Release",
+                  "RelWithDebInfo",
+                  "MinSizeRel",
+                ])}
+                {cm && field("directory", "构建目录")}
               </div>
             )}
-            <div className={manual ? "layout manual" : "layout"}>
-              <section className="build-config">
-                <h2>{icon("symbol-structure")} 构建配置</h2>
+            <div className="settings">
+              <details
+                className="build-config"
+                open={manual || o.mode === "Make" || !p.existing}
+              >
+                <summary>
+                  构建方式
+                  <span>
+                    {cm
+                      ? "CMake / " + o.generator
+                      : ((
+                          {
+                            Manual: "自行管理",
+                            Direct: "直接编译",
+                            Active: "当前文件",
+                          } as Record<string, string>
+                        )[o.mode] ?? o.mode)}
+                  </span>
+                  {icon("chevron-right")}
+                </summary>
                 <div className="grid">
                   {field("mode", "构建方式", [
                     "CMake",
@@ -1845,30 +1910,18 @@ function App() {
                     ])}
                   {cm &&
                     field("generator", "生成器", ["Ninja", "Unix Makefiles"])}
-                  {!manual &&
-                    o.mode !== "Make" &&
-                    field("build", "构建类型", [
-                      "Debug",
-                      "Release",
-                      "RelWithDebInfo",
-                      "MinSizeRel",
-                    ])}
-                  {cm && field("directory", "构建目录")}
                 </div>
                 {cm &&
                   p.hasPresets &&
                   !o.preset &&
                   (o.useVcpkg || o.ports.length > 0) && (
                     <p className="warn">
-                      使用 .venv_cxx 请开启「生成受管 CMake
-                      Presets」
+                      使用 .venv_cxx 请开启「生成受管 CMake Presets」
                     </p>
                   )}
                 {manual && <p>项目的配置不受本插件管控。</p>}
                 {o.mode === "Make" && (
-                  <p>
-                    编译参数由 Makefile 控制，使用 Bear 执行完整构建。
-                  </p>
+                  <p>编译参数由 Makefile 控制，使用 Bear 执行完整构建。</p>
                 )}
                 {p.entries.length > 1 && cm && !existing && (
                   <p>将为每个 main() 生成独立目标。</p>
@@ -1879,10 +1932,37 @@ function App() {
                     "将 CMake 纳入插件管控",
                     "启用后将自动按统一的格式生成 CMakeLists.txt ，能够自动管理依赖",
                   )}
-              </section>
+              </details>
               {!manual && (
-                <section className="compile-config">
-                  <h2>{icon("rocket")} 编译配置</h2>
+                <details
+                  className="compile-config"
+                  open={cm && o.targetEnv !== "native"}
+                >
+                  <summary>
+                    编译设置
+                    <span>
+                      {o.mode === "Make"
+                        ? "由 Makefile 控制"
+                        : locked
+                          ? "沿用工程设置"
+                          : [
+                              cm &&
+                                (o.targetEnv === "cross"
+                                  ? "交叉编译"
+                                  : o.targetEnv === "toolchain"
+                                    ? "自定义工具链"
+                                    : "本机编译"),
+                              (!cm || o.targetEnv !== "toolchain") &&
+                                (o.compiler === "Custom"
+                                  ? "自定义编译器"
+                                  : o.compiler),
+                              "C" + o.c + " / C++" + o.cpp,
+                            ]
+                              .filter(Boolean)
+                              .join("　")}
+                    </span>
+                    {icon("chevron-right")}
+                  </summary>
                   {o.mode === "Make" ? (
                     <p>编译器和编译选项由 Makefile 控制。</p>
                   ) : (
@@ -2077,8 +2157,8 @@ function App() {
                               )}
                             </div>
                             <p>
-                                用英文逗号分隔多个项目
-                                更换工具链时请使用新的构建目录。
+                              用英文逗号分隔多个项目
+                              更换工具链时请使用新的构建目录。
                             </p>
                           </>
                         )}
@@ -2088,10 +2168,22 @@ function App() {
                       </div>
                     </>
                   )}
-                </section>
+                </details>
               )}
-              <section>
-                <h2>{icon("symbol-method")} 语言服务</h2>
+              <details>
+                <summary>
+                  语言服务
+                  <span>
+                    {[
+                      o.clangd ? "clangd" : "IntelliSense",
+                      o.clangd && o.tidy && "Clang-Tidy",
+                      o.format && "Clang-Format",
+                    ]
+                      .filter(Boolean)
+                      .join("　")}
+                  </span>
+                  {icon("chevron-right")}
+                </summary>
                 {toggle(
                   "clangd",
                   "LSP",
@@ -2110,11 +2202,7 @@ function App() {
                     "Mozilla",
                     "GNU",
                   ])}
-                {toggle(
-                  "extras",
-                  "自动补全工程辅助文件",
-                  ".clang-format .clang-tidy .clangd .gitignore",
-                )}
+
                 <p>
                   语言服务切换后如未生效，可
                   <button className="link" onClick={() => send("reload")}>
@@ -2122,81 +2210,111 @@ function App() {
                   </button>
                   。
                 </p>
-              </section>
-            </div>
-            {!manual && (
-              <details>
-                <summary>高级调试选项</summary>
-                <div className="grid">
-                  {o.mode !== "Active" &&
-                    o.mode !== "CMake" &&
-                    field(
-                      "program",
-                      "调试程序路径",
-                      undefined,
-                      "自动识别，或指定项目内路径",
-                    )}
-                  {field("args", "运行参数", undefined, "--verbose,input.txt")}
-                </div>
-                <p>
-                  列表项请用英文逗号分隔。更换工具链时建议指定新的构建目录。
-                </p>
               </details>
-            )}
+              <details>
+                <summary>
+                  工程辅助文件<span>{o.extras ? "自动补全" : "手动管理"}</span>
+                  {icon("chevron-right")}
+                </summary>
+                {toggle(
+                  "extras",
+                  "自动补全工程辅助文件",
+                  ".clang-format .clang-tidy .clangd .gitignore",
+                )}
+              </details>
+              {!manual && (
+                <details>
+                  <summary>
+                    调试参数<span>{o.args || "未设置"}</span>
+                    {icon("chevron-right")}
+                  </summary>
+                  <div className="grid">
+                    {o.mode !== "Active" &&
+                      o.mode !== "CMake" &&
+                      field(
+                        "program",
+                        "调试程序路径",
+                        undefined,
+                        "自动识别，或指定项目内路径",
+                      )}
+                    {field(
+                      "args",
+                      "运行参数",
+                      undefined,
+                      "--verbose,input.txt",
+                    )}
+                  </div>
+                  <p>
+                    列表项请用英文逗号分隔。更换工具链时建议指定新的构建目录。
+                  </p>
+                </details>
+              )}
+            </div>
           </>
         )}
         {tab === "packages" && (
           <div className="packages">
             <div className="package-bar">
-              <form
-                className="package-search"
-                role="search"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  search()
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") closeSearch()
-                }}
-              >
-                <select
-                  aria-label="依赖来源"
-                  value={backend}
-                  onChange={(e) => search(e.target.value, query, false)}
-                >
-                  {["自动", "vcpkg", "APT", "pkg-config"].map((b) => (
-                    <option key={b}>{b}</option>
-                  ))}
-                </select>
-                <input
-                  spellCheck={false}
-                  autoComplete="off"
-                  aria-label="搜索依赖"
-                  placeholder="搜索依赖，如 fmt"
-                  value={query}
-                  onChange={(e) => {
-                    querySet(e.target.value)
-                    if (searchOpen) {
-                      showSearch(false)
-                      edit("")
-                      found([])
-                    }
-                  }}
-                />
-                {(query || searchOpen) && (
+              {route.list !== "search" ? (
+                <>
                   <button
-                    type="button"
-                    aria-label="清空搜索"
-                    title="清空搜索"
-                    onClick={closeSearch}
+                    onClick={() => visit({ tab: "packages", list: "search" })}
                   >
-                    {icon("close")}
+                    {icon("search")} 搜索依赖
                   </button>
-                )}
-                <button type="submit" aria-label="搜索" title="搜索">
-                  {icon("search")}
-                </button>
-              </form>
+                  <span className="spacer" />
+                </>
+              ) : (
+                <form
+                  className="package-search"
+                  role="search"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    search()
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") closeSearch()
+                  }}
+                >
+                  <select
+                    aria-label="依赖来源"
+                    value={backend}
+                    onChange={(e) => search(e.target.value, query, false)}
+                  >
+                    {["自动", "vcpkg", "APT", "pkg-config"].map((b) => (
+                      <option key={b}>{b}</option>
+                    ))}
+                  </select>
+                  <input
+                    spellCheck={false}
+                    autoComplete="off"
+                    aria-label="搜索依赖"
+                    placeholder="搜索依赖，如 fmt"
+                    value={query}
+                    onChange={(e) => {
+                      querySet(e.target.value)
+                      if (searchOpen) {
+                        showSearch(false)
+                        edit("")
+                        found([])
+                      }
+                    }}
+                  />
+                  {(query || searchOpen) && (
+                    <button
+                      type="button"
+                      aria-label="清空搜索"
+                      title="清空搜索"
+                      onClick={closeSearch}
+                    >
+                      {icon("close")}
+                    </button>
+                  )}
+                  <button type="submit" aria-label="搜索" title="搜索">
+                    {icon("search")}
+                  </button>
+                </form>
+              )}
               {cm && environment && (
                 <button
                   className="env-toggle"
@@ -2214,7 +2332,10 @@ function App() {
                 </button>
               )}
             </div>
-            {searchOpen && (
+            {route.list === "search" && !searchOpen && !environmentOpen && (
+              <p>输入库名并按 Enter 搜索，可选择 vcpkg、APT 或 pkg-config。</p>
+            )}
+            {route.list === "search" && searchOpen && (
               <div className="package-panel">
                 <div className="row wrap results-title">
                   <small role="status">
@@ -2349,7 +2470,10 @@ function App() {
                     {!triplet
                       ? "请指定目标 triplet。"
                       : "使用 .venv_cxx 需开启受管预设。"}
-                    <button className="link" onClick={() => go("project")}>
+                    <button
+                      className="link"
+                      onClick={() => visit({ tab: "project" })}
+                    >
                       工程配置
                     </button>
                   </p>
@@ -2370,30 +2494,43 @@ function App() {
                 )}
               </>
             ) : null}
-            <LibraryCards
-              key={p.root}
-              project={p}
-              options={o}
-              doc={cm ? doc : null}
-              catalog={catalog}
-              editing={editing}
-              edit={edit}
-              missing={new Set(missingPorts)}
-              removePort={(name) => removable(name) ? () => portChange(name, true) : undefined}
-              details={(name, provider) =>
-                provider === "APT"
-                  ? aptRow(
-                      { name, version: "", description: "", installed: true },
-                      true,
-                    )
-                  : packageRow(name, provider, { location: "detail" })
-              }
-            />
+            {libraries && route.list && (
+              <LibraryList
+                key={p.root}
+                list={route.list}
+                lists={libraries}
+                project={p}
+                options={o}
+                catalog={catalog}
+                editing={editing}
+                edit={edit}
+                missing={new Set(missingPorts)}
+                removePort={(name) =>
+                  removable(name) ? () => portChange(name, true) : undefined
+                }
+                details={(name, provider) =>
+                  provider === "APT"
+                    ? aptRow(
+                        { name, version: "", description: "", installed: true },
+                        true,
+                      )
+                    : packageRow(name, provider, { location: "detail" })
+                }
+              />
+            )}
           </div>
         )}
         {tab === "tools" && (
           <section>
             <h2>Linux 工具链</h2>
+            {needed
+              .filter((k) => !(k in tools) && k !== "vcpkg")
+              .map((k) => (
+                <div className="item" key={k}>
+                  <b>{k}</b>
+                  {badge(p.versions[k])}
+                </div>
+              ))}
             {field("vcpkg", "vcpkg 根目录")}
             <div className="item wrap">
               <span className={check?.state === "ready" ? "good" : "warn"}>
@@ -2441,6 +2578,31 @@ function App() {
           </section>
         )}
       </fieldset>
+      <footer className="row wrap actions">
+        <span role="status" className={dirty ? "pending" : "muted"}>
+          {busy ? "执行中…" : dirty ? "● 有未应用的更改" : "无待应用的更改"}
+          {cm &&
+            !!missingPorts.length &&
+            `　${missingPorts.length} 个依赖待安装`}
+        </span>
+        <span className="spacer" />
+        {files ? (
+          <button disabled={busy} onClick={() => show(null)}>
+            {icon("arrow-left")} 返回
+          </button>
+        ) : (
+          <button disabled={busy} onClick={() => send("preview")}>
+            {icon("diff")} 变更预览
+          </button>
+        )}
+        <button
+          disabled={busy}
+          className="primary"
+          onClick={() => send("validate")}
+        >
+          {icon("play")} 应用并验证
+        </button>
+      </footer>
     </main>
   )
 }
