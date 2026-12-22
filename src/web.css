@@ -450,20 +450,16 @@ html { scroll-padding-bottom: 92px; }
   .context-line { gap: 4px 10px; }
   .settings { gap: 10px; }
 }
-.cmake-project > .row + .target {
-  margin-top: 12px;
-}
-.cmake-project .target {
-  border-top: 1px solid var(--line);
-  padding: 13px 0 15px;
-}
-.cmake-project .target:first-of-type {
-  border-top: 0;
-  padding-top: 4px;
-}
 .target-title {
   overflow-wrap: anywhere;
-  margin-bottom: 8px;
+}
+.target-features {
+  margin-inline-start: auto;
+  text-align: right;
+}
+.target-features code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  color: var(--fg);
 }
 .tag {
   font-size: 11px;
@@ -483,6 +479,25 @@ html { scroll-padding-bottom: 92px; }
   color: var(--muted);
   font-size: 12px;
   padding-top: 3px;
+}
+.target-properties[data-list="true"] > .prop-row:not([hidden]) + .prop-row:not([hidden]) {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.target .prop-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding-top: 5px;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 600;
+}
+.target .prop-name .codicon { color: var(--vscode-textLink-foreground, #77bfff); }
+@media (min-width: 511px) {
+  .target .prop-row { grid-template-columns: 112px minmax(0, 1fr); }
 }
 .prop {
   min-width: 0;

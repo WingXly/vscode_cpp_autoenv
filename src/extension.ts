@@ -1,5 +1,6 @@
 import * as v from "vscode"
 import { createSidebar } from "./sidebar"
+import { treeFiles, treePath } from "./treeFiles"
 import type { Route } from "./navigation"
 import { Installer } from "./installer"
 import * as fs from "node:fs/promises"
@@ -679,6 +680,26 @@ export function activate(ctx: v.ExtensionContext) {
   }
   let latestCatalog = 0
   async function dispatch(m: any) {
+    if (m.type === "treeFiles" || m.type === "treeOpen") {
+      const p = project
+      if (!p || m.root !== p.root || !roots().includes(p.root)) return
+      const reply = (data: object) => {
+        if (p === project) void send("treeFiles", { root: p.root, request: m.request, ...data })
+      }
+      try {
+        if (!v.workspace.isTrusted) throw Error("请先信任工作区")
+        if (m.type === "treeFiles") reply({ entries: await treeFiles(p.root, m.path) })
+        else {
+          const file = await treePath(p.root, m.path, false)
+          if (project === p) await v.window.showTextDocument(v.Uri.file(file), {preview:true})
+        }
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e)
+        if (m.type === "treeFiles") reply({error})
+        else void send("error", error)
+      }
+      return
+    }
     if (m.type === "navigation") {
       if (project && m.nav.root === project.root && roots().includes(project.root)) {
         if (manual !== (m.nav.mode === "Manual")) updateMode(m.nav.mode)

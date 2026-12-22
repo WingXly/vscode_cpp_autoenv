@@ -1,0 +1,207 @@
+.cmake-project .target, .add-executable {
+  --inset: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--vscode-contrastBorder, var(--line));
+  background: var(--card);
+  margin-top: 16px;
+  border-radius: 9px;
+  scroll-margin-top: 12px;
+}
+.cmake-project .target-title { padding: 12px var(--inset); min-height: 54px; }
+.target-title .fold-target {
+  min-height: 26px;
+  padding: 0;
+  min-width: 0;
+  font-size: 14px;
+  background: none;
+  border: 0;
+  white-space: normal;
+  text-align: left;
+  opacity: 1;
+}
+.fold-target .codicon { color: var(--muted); }
+.fold-target:hover b, .fold-target .codicon-debug-start, .fold-target .codicon-library {
+  color: var(--vscode-textLink-foreground,#77bfff);
+}
+.view-switch {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg);
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+.view-switch button, .tree-zoom button {
+  padding: 2px 8px;
+  min-height: 24px;
+  background: transparent;
+  font-size: 12px;
+  color: var(--muted);
+  border: 0;
+  gap: 5px;
+}
+.view-switch button:hover, .tree-zoom button:hover { background: var(--hover); }
+.view-switch button[aria-pressed=true] {
+  color: var(--fg);
+  background: color-mix(in srgb,var(--fg) 13%,var(--bg));
+}
+.view-switch button[aria-pressed=true] i { color: var(--vscode-textLink-foreground,#77bfff); }
+.target-properties {
+  border-top: 1px solid var(--line);
+  padding: 8px var(--inset);
+}
+.add-executable {
+  width: 100%;
+  min-height: 62px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+  margin-bottom: 14px;
+}
+.add-executable:enabled:hover {
+  border-color: var(--accent);
+  color: var(--vscode-textLink-foreground,#77bfff);
+  background: color-mix(in srgb,var(--accent) 6%,var(--bg));
+}
+.new-executable { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
+.project-modal:has(.file-tree) { width: min(1280px,96vw); }
+.file-tree {
+  --src: var(--vscode-textLink-foreground, #79caff);
+  --inc: var(--vscode-testing-iconPassed, #66cca0);
+  --wire: color-mix(in srgb,var(--fg) 34%,transparent);
+  --arm: 22px;
+  font-size: 12px;
+  min-width: 0;
+}
+.tree-tools {
+  border-top: 1px solid var(--line);
+  padding: 8px var(--inset,0px);
+  gap: 6px 15px;
+}
+.tree-key, .tree-tools label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.source-key, .tree-node.source-node { color: var(--src); }
+.source-key .codicon, .source-node .codicon-circle-filled { font-size: 10px; }
+.include-key { color: var(--inc); }
+.include-key i {
+  display:inline-block;
+  width: 13px;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px solid;
+  background: color-mix(in srgb, var(--inc) 9%, transparent);
+}
+.tree-tools label { cursor: pointer; color: var(--muted); }
+.tree-tools input { width: 13px; height: 13px; min-height: 0; margin: 0; accent-color: var(--accent); }
+.tree-zoom { gap: 1px; }
+.tree-zoom button { padding: 3px 5px; font-variant-numeric: tabular-nums; }
+.tree-viewport {
+  overflow: auto;
+  height: 420px;
+  display: flex;
+  overflow-anchor: none;
+  border-block: 1px solid var(--line);
+  background: radial-gradient(circle,color-mix(in srgb, var(--fg) 9%, transparent) .8px,transparent 1px) 0 0/16px 16px,var(--bg);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  scrollbar-width: thin;
+}
+.tree-viewport[data-dragging], .tree-viewport[data-dragging] * { cursor: grabbing; }
+.project-modal .tree-viewport { height: 62vh; }
+.tree-stage { flex: none; margin: auto; height: max-content; }
+.tree-content {
+  padding: 20px 30px;
+  width: max-content;
+  display:flex;
+  align-items:center;
+}
+.tree-branch, .tree-branch li {
+  display: flex;
+  align-items: center;
+  position: relative;
+}
+.tree-branch ul {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 0 var(--arm);
+  position:relative;
+}
+.tree-branch ul::before, .tree-branch li::before, .tree-branch li::after {
+  position: absolute;
+  content: "";
+  pointer-events: none;
+}
+.tree-branch ul::before, .tree-branch li::after {
+  top: 50%;
+  width: var(--arm);
+  border-top: 1px solid var(--wire);
+}
+.tree-branch ul::before { right:100%; }
+.tree-branch li { padding: 2px 0 2px var(--arm); }
+.tree-branch li::after { left:0; }
+.tree-branch li::before { left:0; top:0; bottom:0; border-left:1px solid var(--wire); }
+.tree-branch li:first-child::before { top:50%; }
+.tree-branch li:last-child::before { bottom:50%; }
+.tree-branch li:only-child::before { display:none; }
+.tree-node, .tree-more {
+  display: inline-flex;
+  min-height: 25px;
+  border: 1px solid transparent;
+  background: var(--bg);
+  color: var(--muted);
+  gap: 5px;
+  padding: 2px 7px;
+  font: 12px/1.5 var(--vscode-editor-font-family,monospace);
+}
+.tree-node span { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.tree-node .codicon:not(.codicon-circle-filled) { font-size: 14px; }
+.tree-node[aria-expanded], .root-node {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--fg);
+}
+.tree-node.root-node { font-weight: 600; padding: 5px 10px; }
+.tree-branch.include-frame {
+  border: 1px solid color-mix(in srgb,var(--inc) 72%, transparent);
+  background-color: color-mix(in srgb,var(--inc) 5%,transparent);
+  border-radius: 9px;
+  padding: 8px 12px;
+}
+.include-frame > .tree-node { color:var(--inc); border-color: currentColor; }
+.tree-node b { font: 600 9px/1.5 var(--vscode-font-family,system-ui); letter-spacing:.6px; }
+.tree-node.source-node { font-weight: 600; }
+.tree-node.absent-node { color:var(--vscode-errorForeground,#fa8585); }
+.tree-node:hover, .tree-more:hover { background:var(--hover); }
+.tree-node[aria-pressed=true] { border-color: var(--accent); outline:1px solid var(--accent); }
+.tree-empty { padding: 0 12px; }
+.tree-inspector {
+  padding: 6px var(--inset,0px);
+  min-height: 40px;
+  overflow-wrap: anywhere;
+}
+.tree-inspector code, .file-tree details code { user-select:text; overflow-wrap:anywhere; }
+.tree-inspector button, .tree-popup button { padding: 3px 7px; min-height: 26px; }
+.tree-popup {
+  position: fixed;
+  display: grid;
+  padding: 4px;
+  border-radius: 7px;
+  background: var(--vscode-menu-background,var(--bg));
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 18px #0003;
+  z-index: 12;
+}
+.tree-popup button { border:0; justify-content:flex-start; }
+.file-tree details { margin: 4px 16px 10px; }
+.file-tree details code { display: block; }
+@media (max-width: 640px) {
+  .tree-content { padding: 12px; }
+  .file-tree { --arm: 13px; }
+  .view-switch { margin-left:auto; }
+  .target-title .spacer { display:none; }
+  .tree-tools { gap: 6px 9px; }
+}

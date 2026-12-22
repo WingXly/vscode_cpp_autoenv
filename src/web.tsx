@@ -1,4 +1,10 @@
 import { Modal, Picker } from "./controls"
+import {
+  FileTree,
+  NewTarget,
+  TargetCard,
+  useWorkspaceTree,
+} from "./projectTree"
 import { Breadcrumbs } from "./breadcrumbs"
 import { resolveRoute, type Route, type Navigation } from "./navigation"
 import { libraryLists, type Library, type PackageCatalog } from "./catalog"
@@ -39,8 +45,10 @@ import {
 } from "./deps"
 import "@vscode/codicons/dist/codicon.css"
 import "./web.css"
+import "./projectTree.css"
 declare function acquireVsCodeApi(): { postMessage(m: any): void }
 const host = acquireVsCodeApi()
+const treePost = (message: object) => host.postMessage(message)
 const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
@@ -252,6 +260,7 @@ function ScopedList({
 type LinkResponse = { target: string; error?: string }
 function CmakeStructure({
   route,
+  showAll,
   project,
   doc,
   editable,
@@ -262,6 +271,7 @@ function CmakeStructure({
   response,
 }: {
   route: Route
+  showAll: () => void
   options: Options
   onLinks: (target: string, links: CmakeScopedValue[], raw?: boolean) => void
   response?: LinkResponse
@@ -272,6 +282,20 @@ function CmakeStructure({
   onFormat: () => void
 }) {
   const linkEditable = editable || !project.existing || !!project.linkBase
+  const store = useWorkspaceTree(project.root, treePost)
+  const [overlay, showOverlay] = useState<"global" | "create">()
+  const newTarget = React.useRef<string>("")
+  useEffect(() => {
+    if (!newTarget.current) return
+    const node = Array.from(
+      document.querySelectorAll<HTMLElement>(".cmake-project .target"),
+    ).find((el) => el.dataset.target === newTarget.current)
+    if (node) {
+      node.scrollIntoView({ block: "start" })
+      newTarget.current = ""
+    }
+  }, [doc.targets, route])
+  useEffect(() => showOverlay(undefined), [route.target, route.section])
   const dynamicCount =
     doc.targets.reduce(
       (sum, target) =>
@@ -318,6 +342,9 @@ function CmakeStructure({
                 : "未托管 · 只读"}
         </span>
         <span className="spacer" />
+        <button onClick={() => showOverlay("global")}>
+          {icon("type-hierarchy")}全局树状图
+        </button>
         {project.existing && !project.formatted && !editable && (
           <button type="button" onClick={onFormat}>
             {icon("file-code")} 生成格式化 CMakeLists
@@ -349,49 +376,79 @@ function CmakeStructure({
               " 个变量/生成表达式条目，转换时不会写入，需在受管文件中改为具体值。"}
         </p>
       )}
-      {!doc.targets.length && (
+      {overlay === "global" && (
+        <Modal title="全局树状图" onDismiss={() => showOverlay(undefined)}>
+          <FileTree
+            store={store}
+            build={options.directory}
+            targets={doc.targets}
+          />
+        </Modal>
+      )}
+      {overlay === "create" && editable && (
+        <NewTarget
+          project={project}
+          targets={doc.targets}
+          close={() => showOverlay(undefined)}
+          onCreate={(target) => {
+            newTarget.current = target.name
+            showOverlay(undefined)
+            if (route.target) showAll()
+            onEdit({ ...doc, targets: [...doc.targets, target] })
+          }}
+        />
+      )}
+      {!doc.targets.length && !editable && (
         <p>
           未识别到 add_executable / add_library 目标；可生成格式化文件后补充。
         </p>
       )}
       {doc.targets.map((target, index) =>
         !route.target || route.target === target.name ? (
-          <div className="target" key={target.name + ":" + index}>
-            <div className="row wrap target-title">
-              <b>{target.name}</b>
-              <span className="tag">
-                {targetTypes[target.type] ?? target.type}
-              </span>
-            </div>
-            <div
-              className="prop-row"
-              hidden={!!route.section && route.section !== "sources"}
-            >
-              <span className="prop-name">源文件</span>
-              <ScopedList
-                items={target.sources}
-                editable={editable}
-                placeholder="src/example.cpp，可逗号分隔"
-                onChange={(sources) => editTarget(index, { sources })}
-              />
-            </div>
-            <div
-              className="prop-row"
-              hidden={!!route.section && route.section !== "includes"}
-            >
-              <span className="prop-name">头文件目录</span>
-              <ScopedList
-                items={target.includes}
-                editable={editable}
-                placeholder="include，可逗号分隔"
-                onChange={(includes) => editTarget(index, { includes })}
-              />
-            </div>
+          <TargetCard
+            key={target.name + ":" + index}
+            target={target}
+            store={store}
+            build={options.directory}
+            section={route.section}
+            kind={targetTypes[target.type] ?? target.type}
+            edit={editable ? (patch) => editTarget(index, patch) : undefined}
+            paths={
+              <>
+                <div
+                  className="prop-row"
+                  hidden={!!route.section && route.section !== "sources"}
+                >
+                  <h3 className="prop-name">{icon("file-code")}源文件</h3>
+                  <ScopedList
+                    items={target.sources}
+                    editable={editable}
+                    placeholder="src/example.cpp，可逗号分隔"
+                    onChange={(sources) => editTarget(index, { sources })}
+                  />
+                </div>
+                <div
+                  className="prop-row"
+                  hidden={!!route.section && route.section !== "includes"}
+                >
+                  <h3 className="prop-name">
+                    {icon("folder-opened")}头文件目录
+                  </h3>
+                  <ScopedList
+                    items={target.includes}
+                    editable={editable}
+                    placeholder="include，可逗号分隔"
+                    onChange={(includes) => editTarget(index, { includes })}
+                  />
+                </div>
+              </>
+            }
+          >
             <div
               className="prop-row"
               hidden={!!route.section && route.section !== "links"}
             >
-              <span className="prop-name">链接依赖</span>
+              <h3 className="prop-name">{icon("link")}链接依赖</h3>
               <div className="target-links">
                 <ScopedList
                   items={target.links}
@@ -418,17 +475,10 @@ function CmakeStructure({
               </div>
             </div>
             {!route.section &&
-              (target.compileFeatures.length > 0 ||
-                target.compileOptions.length > 0 ||
+              (target.compileOptions.length > 0 ||
                 target.defines.length > 0 ||
                 target.linkOptions.length > 0) && (
                 <div className="target-meta">
-                  {target.compileFeatures.length > 0 && (
-                    <span>
-                      标准特性：
-                      {target.compileFeatures.map((x) => x.value).join(" ")}
-                    </span>
-                  )}
                   {target.defines.length > 0 && (
                     <span>
                       宏定义：{target.defines.map((x) => x.value).join(" ")}
@@ -448,8 +498,18 @@ function CmakeStructure({
                   )}
                 </div>
               )}
-          </div>
+          </TargetCard>
         ) : null,
+      )}
+      {!route.section && (
+        <button
+          className="add-executable"
+          disabled={!editable}
+          title={editable ? "新增可执行文件" : "仅受管工程可新增目标"}
+          onClick={() => showOverlay("create")}
+        >
+          {icon("add")}新增可执行文件
+        </button>
       )}
       {!route.target && doc.packages.length > 0 && (
         <div className="prop-row">
@@ -1708,6 +1768,8 @@ function App() {
           cm &&
           (doc ? (
             <CmakeStructure
+              key={p.root}
+              showAll={() => visit({ tab: "cmake" })}
               route={route}
               project={p}
               doc={doc}
