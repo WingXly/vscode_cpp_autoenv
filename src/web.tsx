@@ -334,7 +334,7 @@ function CmakeStructure({
         >
           {icon(editable ? "unlock" : "lock")}{" "}
           {editable
-            ? "受管 · 可直接修改"
+            ? "受管"
             : project.linkBase
               ? "未托管 · 可管理依赖"
               : !project.existing
@@ -1787,8 +1787,10 @@ function App() {
           ))}
         {tab === "project" && (
           <>
-            <div className="context-line row wrap">
-              <span title={p.root}>{p.env}</span>
+            <div className="context-line row">
+              <span className="path" title={p.root}>
+                {p.env}
+              </span>
               <small>
                 {p.source.length} 个源文件 / {p.entries.length} 个入口
               </small>
@@ -1802,9 +1804,11 @@ function App() {
                   onClick={() => visit({ tab: "tools" })}
                 >
                   {icon(missingTools.length ? "warning" : "pass")}
-                  {missingTools.length
-                    ? "未检测到 " + missingTools.join("、")
-                    : "工具链就绪"}
+                  <span className="path">
+                    {missingTools.length
+                      ? "未检测到 " + missingTools.join("、")
+                      : "工具链就绪"}
+                  </span>
                 </button>
               )}
             </div>
@@ -1818,44 +1822,68 @@ function App() {
                     </div>
                   )}
                 </div>
-                <div className={cm ? "grid build-fields" : "grid"}>
-                  {!manual && o.mode !== "Make" && (
-                    <div className="build-focus">
-                      {field("build", "构建类型", [
-                        "Debug",
-                        "Release",
-                        "RelWithDebInfo",
-                        "MinSizeRel",
-                      ])}
-                    </div>
-                  )}
-                  {field("mode", "构建方式", [
-                    "CMake",
-                    "Make",
-                    ["Direct", "直接编译"],
-                    ["Active", "当前文件"],
-                    ["Manual", "自行管理"],
-                  ])}
-                  {cm &&
-                    field("generator", "生成器", ["Ninja", "Unix Makefiles"])}
-                  {!manual &&
-                    field("name", "工程名称", undefined, "app", existing)}
-                  {cm && (
-                    <div className="build-directory">
-                      {field("directory", "构建目录")}
-                    </div>
-                  )}
-                  {!manual &&
-                    !p.source.length &&
-                    !existing &&
-                    field("language", "新建源码", ["C++", "C"])}
-                  {cm &&
-                    !existing &&
-                    field("type", "产物类型", [
-                      ["Executable", "可执行文件"],
-                      ["Static", "静态库"],
-                      ["Shared", "动态库"],
+                <div className="build-fields">
+                  <div className="build-focus">
+                    {field("mode", "构建方式", [
+                      "CMake",
+                      "Make",
+                      ["Direct", "直接编译"],
+                      ["Active", "当前文件"],
+                      ["Manual", "自行管理"],
                     ])}
+                    {!manual && o.mode !== "Make" && (
+                      <>
+                        <span aria-hidden="true">/</span>
+                        {field("build", "构建类型", [
+                          "Debug",
+                          "Release",
+                          "RelWithDebInfo",
+                          "MinSizeRel",
+                        ])}
+                      </>
+                    )}
+                  </div>
+                  <div className="build-options">
+                    {cm &&
+                      field("generator", "生成器", ["Ninja", "Unix Makefiles"])}
+                    {!manual &&
+                      !p.source.length &&
+                      !existing &&
+                      field("language", "新建源码", ["C++", "C"])}
+                    {cm &&
+                      !existing &&
+                      field("type", "产物类型", [
+                        ["Executable", "可执行文件"],
+                        ["Static", "静态库"],
+                        ["Shared", "动态库"],
+                      ])}
+                  </div>
+                  {field(
+                    "name",
+                    "工程名称",
+                    undefined,
+                    "app",
+                    existing || manual,
+                  )}
+                  <div className="build-directory">
+                    {cm || o.mode === "Direct" ? (
+                      field("directory", "构建目录")
+                    ) : (
+                      <label className="field">
+                        <span>构建目录</span>
+                        <input
+                          disabled
+                          value={
+                            manual
+                              ? "自行管理"
+                              : o.mode === "Make"
+                                ? "由 Makefile 决定"
+                                : "当前文件所在目录"
+                          }
+                        />
+                      </label>
+                    )}
+                  </div>
                 </div>
                 {cm &&
                   p.hasPresets &&

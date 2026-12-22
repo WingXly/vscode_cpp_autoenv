@@ -100,7 +100,7 @@
 .tree-zoom button { padding: 3px 5px; font-variant-numeric: tabular-nums; }
 .tree-viewport {
   overflow: auto;
-  height: 420px;
+  height: 480px;
   display: flex;
   overflow-anchor: none;
   border-block: 1px solid var(--line);
@@ -111,7 +111,7 @@
   scrollbar-width: thin;
 }
 .tree-viewport[data-dragging], .tree-viewport[data-dragging] * { cursor: grabbing; }
-.project-modal .tree-viewport { height: 62vh; }
+.project-modal .tree-viewport { height: calc(62vh + 20px); }
 .tree-stage { flex: none; margin: auto; height: max-content; }
 .tree-content {
   padding: 20px 30px;
@@ -178,6 +178,8 @@
 .tree-node:hover, .tree-more:hover { background:var(--hover); }
 .tree-node[aria-pressed=true] { border-color: var(--accent); outline:1px solid var(--accent); }
 .tree-empty { padding: 0 12px; }
+/* Keep the centered overview dialog steady when selection actions appear. */
+.target .tree-inspector:empty { display: none; }
 .tree-inspector {
   padding: 6px var(--inset,0px);
   min-height: 40px;

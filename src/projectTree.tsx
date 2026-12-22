@@ -254,7 +254,7 @@ export function FileTree({
     )
     observer.observe(el)
     function wheel(e: WheelEvent) {
-      if (!e.ctrlKey) return
+      if (e.deltaY === 0) return
       e.preventDefault()
       adjust(e.deltaY > 0 ? -0.1 : 0.1)
     }
@@ -673,7 +673,7 @@ export function FileTree({
         </div>
       </div>
       <div className="row wrap tree-inspector">
-        {selected ? (
+        {selected && (
           <>
             <code title={selected.path}>{selected.path}</code>
             {selected.missing && (
@@ -690,11 +690,6 @@ export function FileTree({
               action={() => select(undefined)}
             />
           </>
-        ) : (
-          <small>
-            {edit ? "选择节点或右键编辑 · " : "只读预览 · "}双击打开文件 ·
-            拖动画布平移 · Ctrl + 滚轮缩放
-          </small>
         )}
       </div>
       {context && (
@@ -778,17 +773,16 @@ export function TargetCard({
         <span className="spacer" />
         {target.compileFeatures.length > 0 && (
           <small className="target-features">
-            标准特性：
             <code>{target.compileFeatures.map((x) => x.value).join(" ")}</code>
           </small>
         )}
         {!section && !closed && (
           <div className="view-switch">
             <button aria-pressed={!showList} onClick={() => switchTo(false)}>
-              {glyph("list-tree")}树形
+              {glyph("list-tree")}
             </button>
             <button aria-pressed={showList} onClick={() => switchTo(true)}>
-              {glyph("list-flat")}列表
+              {glyph("list-flat")}
             </button>
           </div>
         )}
