@@ -14,6 +14,7 @@ import {
   linkMessages,
   mappingFor,
   withoutPort,
+  canRemovePort,
 } from "./linking"
 import { portRequirements } from "./platform"
 import { aptPorts, portForModule, systemMatch } from "./providers"
@@ -1323,11 +1324,7 @@ function App() {
       : []
   const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
   const lockedLinks = !!(p.existing && !p.managed && !p.linkBase)
-  const removable = (name: string) =>
-    !p?.existing ||
-    p.managed ||
-    !p.options.ports.includes(name) ||
-    p.addedPorts?.includes(name)
+  const removable = (name: string) => canRemovePort(p!, name)
   function portChange(name: string, remove: boolean) {
     if (!doc || (remove && !removable(name))) return
     if (remove && !(lockedLinks && !p?.options.ports.includes(name))) {
@@ -1827,9 +1824,9 @@ function App() {
                     {field("mode", "构建方式", [
                       "CMake",
                       "Make",
-                      ["Direct", "直接编译"],
-                      ["Active", "当前文件"],
-                      ["Manual", "自行管理"],
+                      ["Direct", "编译所有main()函数"],
+                      ["Active", "编译正在编辑的单个文件"],
+                      ["Manual", "不管理项目构建"],
                     ])}
                     {!manual && o.mode !== "Make" && (
                       <>
@@ -1875,7 +1872,7 @@ function App() {
                           disabled
                           value={
                             manual
-                              ? "自行管理"
+                              ? "项目的配置不受本插件管控"
                               : o.mode === "Make"
                                 ? "由 Makefile 决定"
                                 : "当前文件所在目录"
@@ -1893,7 +1890,6 @@ function App() {
                       使用 .venv_cxx 请开启「由插件管理 CMake」
                     </p>
                   )}
-                {manual && <p>项目的配置不受本插件管控。</p>}
                 {o.mode === "Make" && (
                   <p>编译参数由 Makefile 控制，使用 Bear 执行完整构建。</p>
                 )}

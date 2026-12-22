@@ -635,32 +635,29 @@ test(
     await run(root, "./" + p.targets[0].program, [])
     const mapping = "localmath localmath::localmath"
     const unlinked = editLinks(p, p.options, p.cmake!, p.cmake!.targets[0].name, [])
-    // An installed but unlinked port no longer contributes include directories.
+    // The removed port no longer contributes include directories.
     const main = join(root, "main.cpp"), part = join(root, "part.c")
     const sources = await Promise.all([fs.readFile(main), fs.readFile(part)])
     await fs.writeFile(main, starter)
     await fs.writeFile(part, "int from_c(void){return 0;}\n")
     await applyConfig(p, unlinked.options, snapshot(root), log, { cmake: unlinked.model })
-    const stillInstalled = await validated(await discover(root, unlinked.options))
-    assert.deepEqual(stillInstalled.options.ports, ["localmath"])
-    assert.ok(
-      stillInstalled.dependencies?.installed.some(
-        (x) => x.name === "localmath",
-      ),
-    )
-    assert.deepEqual(stillInstalled.cmake!.targets[0].links, [])
-    const rows = libraryLists(stillInstalled, stillInstalled.options, stillInstalled.cmake!)
+    const removed = await validated(await discover(root, unlinked.options))
+    assert.deepEqual(removed.options.ports, [])
+    assert.deepEqual(json(removed.manifestSource!).dependencies, [])
+    assert.equal(json(removed.manifestSource!)["$cpp-plus-links"], undefined)
+    assert.deepEqual(removed.cmake!.targets[0].links, [])
+    const rows = libraryLists(removed, removed.options, removed.cmake!)
     assert.deepEqual(rows.project, [])
-    assert.ok(rows.installed.some(x => x.name === "localmath" && !x.targets.length))
-    const relinked = setPackageTargets(stillInstalled.cmake!, "", mapping, [
+    assert.ok(!rows.installed.some(x => x.name === "localmath"))
+    const relinked = setPackageTargets(removed.cmake!, "", mapping, [
       { target: p.cmake!.targets[0].name, scope: "PRIVATE" },
     ])
     await fs.writeFile(main, sources[0])
     await fs.writeFile(part, sources[1])
-    await applyConfig(stillInstalled, p.options, snapshot(root), log, {
+    await applyConfig(removed, p.options, snapshot(root), log, {
       cmake: relinked,
     })
-    await verify(stillInstalled, p.options, log)
+    await verify(removed, p.options, log)
     await fs.rename(join(root, ".venv_cxx"), join(root, ".previous"))
     const empty = await discover(root, p.options)
     assert.equal(empty.dependencies?.exists, false)

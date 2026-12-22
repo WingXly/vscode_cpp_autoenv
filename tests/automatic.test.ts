@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { parseCmakeText } from "../src/cmake"
-import { bindDependency, editLinks, linkMessages, withoutPort } from "../src/linking"
+import { bindDependency, editLinks, linkMessages } from "../src/linking"
 import { libraryLists } from "../src/catalog"
 import { linkBase, withLinkBlock } from "../src/linkBlock"
 import { defaults, Project } from "../src/model"
@@ -39,7 +39,7 @@ const sample = (): Project => ({
 })
 const link = (value: string) => ({ value, scope: "PRIVATE" as const })
 
-test("输入库名自动同步清单、CMake 和安装状态，删除最后一个链接不卸载包", () => {
+test("删除最后一个链接同步移出清单，应用前仍显示已安装的库", () => {
   const p = sample()
   const { model, options } = editLinks(
     p,
@@ -62,9 +62,10 @@ test("输入库名自动同步清单、CMake 和安装状态，删除最后一�
   })
   assert.deepEqual(linkMessages(p, options, model, model.targets[0].links), [])
   const removed = editLinks(p, options, model, "app", [])
-  assert.deepEqual(removed.options.ports, ["fmt"])
+  assert.deepEqual(removed.options.ports, [])
+  assert.deepEqual(removed.options.links, {})
   assert.deepEqual(removed.model.packages, [])
-  assert.deepEqual(removed.options.linkChoices.fmt, [])
+  assert.deepEqual(removed.options.linkChoices, {})
   const rows = libraryLists(p, removed.options, removed.model)
   assert.deepEqual(rows.project, [])
   assert.deepEqual(rows.installed.map(x => [x.name, x.targets]), [["fmt", []]])
@@ -90,9 +91,24 @@ test("删除一个 Boost 组件后只展示仍在使用的组件，保留仅声�
   const removed = editLinks(p, p.options, doc, "app", [])
   const rows = libraryLists(p, removed.options, removed.model)
   assert.deepEqual(rows.project.map(x => x.name), ["boost-filesystem"])
-  assert.deepEqual(rows.manifestOnly, ["boost-system"])
+  assert.deepEqual(removed.options.ports, ["boost-filesystem"])
+  assert.deepEqual(rows.manifestOnly, [])
 })
-test("未安装的清单残留无需重新链接即可移除，未验证时仍保护原有依赖", async t => {
+test("共享 OpenSSL 的最后一个导入目标删除后才移出清单，保留手写和平台依赖", () => {
+  const p = sample()
+  p.options.ports = ["openssl", "zlib"]
+  const doc = parseCmakeText(source +
+    "find_package(OpenSSL REQUIRED)\n" +
+    "target_link_libraries(app PRIVATE OpenSSL::SSL OpenSSL::Crypto)")
+  const first = editLinks(p, p.options, doc, "app", [link("OpenSSL::Crypto")])
+  assert.deepEqual(first.options.ports, ["openssl", "zlib"])
+  const last = editLinks(p, first.options, first.model, "app", [])
+  assert.deepEqual(last.options.ports, ["zlib"])
+  for (const guarded of [{ ...p, managed: false }, { ...p, portRules: [{name: "openssl", platform: "linux"}] }]) {
+    assert.deepEqual(editLinks(guarded, first.options, first.model, "app", []).options.ports, p.options.ports)
+  }
+})
+test("未安装的清单项随最后一个引用移除，未验证时仍保护原有依赖", async t => {
   const root = await mkdtemp(join(tmpdir(), "unlink-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, "vcpkg.json")
@@ -108,10 +124,9 @@ test("未安装的清单残留无需重新链接即可移除，未验证时仍�
   const doc = parseCmakeText(source + "find_package(fmt REQUIRED)\ntarget_link_libraries(app PRIVATE fmt::fmt)")
   const removed = editLinks(p, p.options, doc, "app", [])
   assert.deepEqual(libraryLists(p, removed.options, removed.model).project, [])
-  assert.ok(libraryLists(p, removed.options, removed.model).manifestOnly.includes("fmt"))
-  const next = withoutPort(p, removed.options, "fmt")
+  assert.deepEqual(removed.options.ports, ["zlib"])
   const undo = new Plan(root)
-  await manifest(undo, next, p.manifestSource, true)
+  await manifest(undo, removed.options, p.manifestSource, true)
   assert.deepEqual(json(undo.changes[0].after!), { dependencies: [original] })
 })
 test("两个页面先后操作保留其他目标作用域，避免重复项", () => {

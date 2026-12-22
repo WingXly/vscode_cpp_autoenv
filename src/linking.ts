@@ -19,6 +19,11 @@ export const mappingFor = (p: Project, o: Options, name: string) =>
     p.packageHints[name]) ||
   ""
 
+export function canRemovePort(p: Project, name: string) {
+  return !p.existing || p.managed || !p.options.ports.includes(name) ||
+    !!p.addedPorts?.includes(name)
+}
+
 export function withoutPort(p: Project, o: Options, name: string) {
   const ports = o.ports.filter((n) => n !== name)
   const links = { ...o.links }
@@ -248,11 +253,19 @@ export function editLinks(
       continue
     }
     const port = knownPort(p, o, l.value)
-    if(port&&o.ports.includes(port.name)){
+    if (port && state.options.ports.includes(port.name)) {
       const remaining = linkedTargets(state.model, port.spec.libs)
-      if (!remaining.length)
+      if (!remaining.length) {
         state = bindDependency(p, state, false, port.name, port.text, [])
-      else
+        // Removing the last CMake use also drops the direct manifest request.
+        // Keep handwritten declarations and rules serving other platforms/tools.
+        if (
+          state.options.ports.includes(port.name) &&
+          canRemovePort(p, port.name) &&
+          !declaresPackage(state.model, port.spec) &&
+          !p.portRules?.some(r => r.name === port.name && (r.host || r.platform))
+        ) state.options = withoutPort(p, state.options, port.name)
+      } else
         state.options.linkChoices = {
           ...state.options.linkChoices,
           [port.name]: remaining,
