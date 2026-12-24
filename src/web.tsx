@@ -862,22 +862,23 @@ function App() {
     () => {
       const graph = p?.cmakeGraph
       const multi = !!graph && graph.files.length > 1
-      const entries = multi
-        ? [
-            ...(graph!.selected.build ? [{ path: graph!.selected.build, role: "build" as const }] : []),
-            ...(graph!.selected.test
-              ? [
-                  {
-                    path: graph!.selected.test,
-                    role:
-                      graph!.selected.build === graph!.selected.test
-                        ? ("both" as const)
-                        : ("test" as const),
-                  },
-                ]
-              : []),
-          ]
-        : undefined
+      const entryMap = new Map<
+        string,
+        { path: string; role: "build" | "test" | "both" }
+      >()
+      if (multi && graph!.selected.build)
+        entryMap.set(graph!.selected.build, {
+          path: graph!.selected.build,
+          role: "build",
+        })
+      if (multi && graph!.selected.test) {
+        const previous = entryMap.get(graph!.selected.test)
+        entryMap.set(graph!.selected.test, {
+          path: graph!.selected.test,
+          role: previous ? "both" : "test",
+        })
+      }
+      const entries = multi ? [...entryMap.values()] : undefined
       return {
         root: p?.root ?? "",
         mode: o.mode,
@@ -890,17 +891,7 @@ function App() {
                 includes: t.includes.length,
                 links: t.links.length,
               })),
-        entries: multi
-          ? entries?.map((e) => ({
-              path: e.path,
-              role:
-                graph!.selected.build === e.path && graph!.selected.test === e.path
-                  ? ("both" as const)
-                  : graph!.selected.build === e.path
-                    ? ("build" as const)
-                    : ("test" as const),
-            }))
-          : undefined,
+        entries,
         files: multi ? graph!.files.map((f) => f.path) : undefined,
         dependencies: dependencyCount,
         editable: !!p?.managed,
@@ -1146,9 +1137,18 @@ function App() {
       if (type === "project") {
         edit("")
         omit([])
+        const keepDraft =
+          !!current &&
+          current.root === data.root &&
+          current.cmakeSource === data.cmakeSource &&
+          current.manifestSource === data.manifestSource &&
+          current.managed === data.managed
         set(data)
-        opts(data.options)
-        setDoc(data.cmake ?? null)
+        if (!keepDraft) {
+          opts(data.options)
+          setDoc(data.cmake ?? null)
+        } else if (JSON.stringify(current?.options) !== JSON.stringify(data.options))
+          opts(data.options)
         show(null)
       }
       if (type === "project" || type === "failed") {
@@ -1172,6 +1172,8 @@ function App() {
             ? { ...prev, cmakeGraph: data.graph }
             : prev,
         )
+      if (type === "graphState" && data.root === current?.root)
+        current = { ...current!, cmakeGraph: data.graph }
       if (type === "probe" && data.root === current?.root)
         set((prev) =>
           prev

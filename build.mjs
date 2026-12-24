@@ -1,9 +1,15 @@
 import { build } from "esbuild"
 import { copyFile, readFile, writeFile } from "node:fs/promises"
+import { createRequire } from "node:module"
+const require = createRequire(import.meta.url)
+// web-tree-sitter's ESM entry calls createRequire(import.meta.url), which is
+// lost when bundled as CommonJS. Point esbuild at its CommonJS entry instead.
+const webTreeSitterCjs = require.resolve("web-tree-sitter")
 const common = {
   bundle: true,
   minify: process.argv.includes("--release"),
   logLevel: "info",
+  alias: { "web-tree-sitter": webTreeSitterCjs },
 }
 await build({
   ...common,
@@ -40,6 +46,10 @@ for (const file of [
 ]) {
   attribution.push(file, await readFile("node_modules/" + file, "utf8"))
 }
+attribution.push(
+  "tree-sitter-cmake upstream license (Uy Ha)",
+  await readFile("third_party/tree-sitter-cmake-LICENSE", "utf8"),
+)
 await copyFile(
   "node_modules/web-tree-sitter/tree-sitter.wasm",
   "dist/tree-sitter.wasm",

@@ -4,7 +4,7 @@ import { treeFiles, treePath } from "./treeFiles"
 import type { Route } from "./navigation"
 import { Installer } from "./installer"
 import * as fs from "node:fs/promises"
-import { join, basename, resolve, relative as pathRelative } from "node:path"
+import { join, basename, dirname, resolve, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, commit, exists, restore, read } from "./io"
 import { discardPlan } from "./discard"
@@ -204,10 +204,11 @@ export function activate(ctx: v.ExtensionContext) {
               preferred = sourcePath ? sourcePath + "/CMakeLists.txt" : "CMakeLists.txt"
           }
         }
-        const selection: EntrySelection = {
-          build: ctx.workspaceState.get<string>(key(root) + ".buildEntry") ?? undefined,
-          test: ctx.workspaceState.get<string>(key(root) + ".testEntry") ?? undefined,
-        }
+        const selection: EntrySelection = {}
+        const storedBuild = ctx.workspaceState.get<string>(key(root) + ".buildEntry")
+        const storedTest = ctx.workspaceState.get<string>(key(root) + ".testEntry")
+        if (storedBuild !== undefined) selection.build = storedBuild
+        if (storedTest !== undefined) selection.test = storedTest
         const owned = ctx.workspaceState.get<string[]>(key(root) + ".ownedFiles") ?? []
         p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, preferred, owned)
         // Drop stale selections instead of silently falling back to the root.
@@ -269,8 +270,17 @@ export function activate(ctx: v.ExtensionContext) {
       const source = v.workspace.getConfiguration("cmake", v.Uri.file(p.root)).get<string>("sourceDirectory")
       if (typeof source === "string" && source) {
         const dir = source.replaceAll("${workspaceFolder}", () => p.root)
-        if (!dir.includes("${") && resolve(p.root, dir) !== resolve(p.root))
-          throw Error("cmake.sourceDirectory 指向 " + dir + "，与 cpp-plus 预设所在目录 " + p.root + " 不一致。请打开实际构建的子工程，或将源码目录设为工作区根目录。")
+        const selectedDir = p.cmakeGraph?.selected.build
+          ? resolve(p.root, dirname(p.cmakeGraph.selected.build))
+          : resolve(p.root)
+        if (!dir.includes("${") && resolve(p.root, dir) !== selectedDir)
+          throw Error(
+            "cmake.sourceDirectory 指向 " +
+              dir +
+              "，与当前选择的构建入口源目录 " +
+              selectedDir +
+              " 不一致。请先在 CMake 关系图中选择对应入口。",
+          )
       }
     }
     const previous = ctx.workspaceState.get<Options>(k)
@@ -505,6 +515,8 @@ export function activate(ctx: v.ExtensionContext) {
         break
       }
       case "localEdit": {
+        if ((project.cmakeGraph?.files.length ?? 0) > 1)
+          throw Error("多文件工程的局部写入暂未开放，当前仅只读展示")
         const file = String(m.file ?? "")
         const graphFile = project.cmakeGraph?.files.find((f) => f.path === file)
         if (!graphFile || !normalizeGraphPath(root, file))
@@ -908,8 +920,22 @@ export function activate(ctx: v.ExtensionContext) {
       busy = true
       void send("busy", true)
       try {
-        project = await scan(p.root)
-        void send("project", project)
+        const selection: EntrySelection = {}
+        const storedBuild = ctx.workspaceState.get<string>(key(p.root) + ".buildEntry")
+        const storedTest = ctx.workspaceState.get<string>(key(p.root) + ".testEntry")
+        if (storedBuild !== undefined) selection.build = storedBuild
+        if (storedTest !== undefined) selection.test = storedTest
+        const owned =
+          ctx.workspaceState.get<string[]>(key(p.root) + ".ownedFiles") ?? []
+        const graph = await scanCmakeGraph(
+          p.root,
+          m.options ?? p.options,
+          selection,
+          undefined,
+          owned,
+        )
+        project = { ...p, cmakeGraph: graph }
+        void send("graphState", { root: p.root, graph })
       } catch (e) {
         void v.window.showErrorMessage(e instanceof Error ? e.message : String(e))
       } finally {
@@ -1120,3 +1146,7 @@ export function activate(ctx: v.ExtensionContext) {
   }
   resetSidebar()
 }
+
+// Diagnostic hook used by the packaged-bundle parser smoke test. It is not
+// part of the VS Code extension API surface.
+export { initCmakeSyntax as __initCmakeSyntaxForTest, parseCmakeSyntax as __parseCmakeSyntaxForTest } from "./cmakeSyntax"

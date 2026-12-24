@@ -796,7 +796,13 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
   if (scope === "none") return plan
   if (scope !== "settings") {
     if (o.mode === "CMake" && !o.preset) throw Error("仅识别模式不能修改 CMake 工程")
-    if (o.mode === "CMake" && p.existing && !p.formatted && !p.managed)
+    if (
+      o.mode === "CMake" &&
+      p.existing &&
+      !p.formatted &&
+      !p.managed &&
+      !(p.cmakeGraph && p.cmakeGraph.files.length > 1 && p.cmakeGraph.selected.build)
+    )
       throw Error("请先在 CMake 工程结构页生成格式化 CMakeLists.txt")
     // Never reuse or clear the previous toolchain's cache. Pick the same free
     // sibling for preview and apply, respecting explicit directory choices.

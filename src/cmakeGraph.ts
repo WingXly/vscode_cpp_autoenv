@@ -1,5 +1,6 @@
 import * as fs from "node:fs/promises"
 import { createHash } from "node:crypto"
+import { existsSync } from "node:fs"
 import { dirname, join, posix, relative as rel, resolve, sep } from "node:path"
 import {
   initCmakeSyntax,
@@ -275,19 +276,43 @@ export function evaluateCondition(
 ): Tri {
   const tokens: { value: string; quoted: boolean }[] = []
   for (const a of args) {
-    // Tree-sitter may keep parentheses together with an argument in a few
-    // edge cases; split only tokens that consist solely of parentheses.
-    const m = a.value.match(/^(\(+)(.*?)(\)+)$/)
-    if (m && m[2] && m[2].includes(" ")) {
-      tokens.push({ value: m[1], quoted: false })
-      tokens.push({ value: m[2], quoted: a.quoted })
-      tokens.push({ value: m[3], quoted: false })
-    } else tokens.push({ value: a.value, quoted: a.quoted })
+    tokens.push({ value: a.value, quoted: a.quoted })
+  }
+  const constants = new Set([
+    "1",
+    "ON",
+    "YES",
+    "TRUE",
+    "Y",
+    "0",
+    "OFF",
+    "NO",
+    "FALSE",
+    "N",
+    "IGNORE",
+    "NOTFOUND",
+  ])
+  const expand = (value: string): string | undefined => {
+    let out = value
+    for (let i = 0; i < 8 && /\$\{[A-Za-z0-9_]+\}/.test(out); i++)
+      out = out.replace(/\$\{([A-Za-z0-9_]+)\}/g, (whole, name: string) =>
+        vars.has(name) && vars.get(name) !== undefined ? vars.get(name)! : whole,
+      )
+    return /\$\{|\$</.test(out) ? undefined : out
   }
   const resolve = (t: { value: string; quoted: boolean }): string | undefined => {
-    if (t.quoted) return t.value
-    if (vars.has(t.value)) return vars.get(t.value)
-    return undefined
+    if (!t.quoted) {
+      const upper = t.value.toUpperCase()
+      if (constants.has(upper) || upper.endsWith("-NOTFOUND")) return upper
+    }
+    const variableRef = !t.quoted && /\$\{/.test(t.value)
+    const expanded = expand(t.value)
+    if (expanded === undefined) return undefined
+    if (t.quoted || variableRef) return expanded
+    if (vars.has(expanded)) return vars.get(expanded) ?? ""
+    // A complete top-level context treats an unset unquoted variable as
+    // false (empty). Unsupported dynamic expressions above remain unknown.
+    return ""
   }
   let at = 0
   const peek = (v?: string) => {
@@ -318,6 +343,15 @@ export function evaluateCondition(
       take()
       const t = take()
       return t ? targets.has(t.value) : "unknown"
+    }
+    if (
+      ["EXISTS", "IS_DIRECTORY", "IS_SYMLINK", "IS_ABSOLUTE", "COMMAND", "POLICY", "TEST"].includes(
+        tokens[at]?.value.toUpperCase() ?? "",
+      )
+    ) {
+      take()
+      take()
+      return "unknown"
     }
     const left = take()
     if (!left) return "unknown"
@@ -357,11 +391,7 @@ export function evaluateCondition(
       return "unknown"
     }
     const value = resolve(left)
-    if (value === undefined) {
-      // An unknown variable expands to an empty string in CMake. Variables
-      // that may be set in a branch we could not evaluate are still unknown.
-      return "unknown"
-    }
+    if (value === undefined) return "unknown"
     return truthValue(value)
   }
   function unary(): Tri {
@@ -419,7 +449,7 @@ function worseRole(a: NodeRole | undefined, b: NodeRole): NodeRole {
 }
 
 type WalkState = {
-  files: Map<string, CmakeFileInfo & { raw?: string }>
+  files: Map<string, CmakeFileInfo & { raw?: string; syntax?: CmakeSyntax }>
   nodes: Map<string, CmakeGraphNode>
   edges: Map<string, CmakeGraphEdge>
   role: EntryRole
@@ -444,28 +474,32 @@ function analyzeFile(
   const node = state.nodes.get(path) ?? { path }
   node[state.role] = worseRole(node[state.role], status)
   state.nodes.set(path, node)
-  let syntax: CmakeSyntax
-  try {
-    syntax = parseCmakeSyntax(file.raw ?? "")
-  } catch {
-    syntax = { text: "", nodes: [], diagnostics: [], hasError: true }
-  }
+  const syntax: CmakeSyntax =
+    file.syntax ?? { text: file.raw ?? "", nodes: [], diagnostics: [], hasError: true }
   const walkNodes = (nodes: SyntaxNode[], ctx: Context, st: NodeRole, condition?: string) => {
     for (const item of nodes) {
       if (item.kind === "if") {
         let alreadyTrue = false
+        let priorUnknown = false
         for (const branch of item.branches) {
-          if (alreadyTrue) continue
           const cond = branch.condition
             ? evaluateCondition(branch.condition, ctx.vars, ctx.targets)
             : true
-          const branchStatus = statusWith(st, cond)
+          const branchStatus = alreadyTrue
+            ? "off"
+            : priorUnknown
+              ? "unknown"
+              : statusWith(st, cond)
           const child = cloneContext(ctx)
           walkNodes(branch.nodes, child, branchStatus, conditionText(branch.condition ?? []))
-          if (cond === true) {
+          // Branches after a proven-true branch are still traversed as "off"
+          // so disabled directory calls remain visible in the graph.
+          if (!alreadyTrue && !priorUnknown && cond === true) {
             alreadyTrue = true
             ctx.vars = child.vars
             ctx.targets = child.targets
+          } else if (!alreadyTrue && !priorUnknown && cond === "unknown") {
+            priorUnknown = true
           }
         }
         continue
@@ -548,8 +582,9 @@ export async function findCmakeLists(root: string, options?: Options) {
   const result: string[] = []
   const visited = new Set<string>()
   const skip = new Set(SKIP_DIRS)
-  const configured = slash(options?.directory ?? "build").replace(/^\.\//, "").split("/")[0]
-  if (configured) skip.add(configured)
+  const configured = slash(options?.directory ?? "build")
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "")
   async function walk(relDir: string) {
     if (result.length >= 1000) return
     let real: string
@@ -572,6 +607,10 @@ export async function findCmakeLists(root: string, options?: Options) {
       if (item.isDirectory()) {
         if (skip.has(item.name) || item.name.startsWith(".") || /^cmake-build-/.test(item.name))
           continue
+        // Only exclude the configured build directory itself, not an entire
+        // top-level directory such as examples/ when the build dir is nested.
+        if (child === configured || existsSync(join(root, child, "CMakeCache.txt")))
+          continue
         await walk(child)
       } else if (item.isFile() && item.name === "CMakeLists.txt") {
         result.push(child)
@@ -591,7 +630,10 @@ export async function scanCmakeGraph(
 ): Promise<CmakeGraph> {
   await initCmakeSyntax()
   const paths = await findCmakeLists(root, options)
-  const entries = new Map<string, CmakeFileInfo & { raw?: string }>()
+  const entries = new Map<
+    string,
+    CmakeFileInfo & { raw?: string; syntax?: CmakeSyntax }
+  >()
   const diagnostics: string[] = []
   for (const path of paths) {
     let text = ""
@@ -610,6 +652,7 @@ export async function scanCmakeGraph(
       ...collectInfo(path, syntax),
       revision: createHash("sha256").update(text).digest("hex"),
       raw: text,
+      syntax,
     })
   }
   const hasBuild = Object.prototype.hasOwnProperty.call(selection, "build")
@@ -633,7 +676,7 @@ export async function scanCmakeGraph(
   }
 
   const files: CmakeFileInfo[] = [...entries.values()].map(
-    ({ raw: _raw, ...info }) => info,
+    ({ raw: _raw, syntax: _syntax, ...info }) => info,
   )
   const state: WalkState = {
     files: entries,

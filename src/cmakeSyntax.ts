@@ -56,6 +56,8 @@ function findAsset(names: string[]) {
     join(__dirname, ".."),
     join(__dirname, "..", "node_modules"),
     join(__dirname, "node_modules"),
+    process.cwd(),
+    join(process.cwd(), "node_modules"),
   ]
   for (const name of names)
     for (const root of roots) {
@@ -157,8 +159,17 @@ function argsOf(command: any, text: string): SyntaxArg[] {
   const list = command.children?.find((n: any) => n.type === "argument_list")
   if (!list) return []
   return (list.children ?? [])
-    .filter((n: any) => n.type === "argument")
-    .map((n: any) => argument(n, text))
+    .filter((n: any) => n.type === "argument" || n.type === "(" || n.type === ")")
+    .map((n: any) =>
+      n.type === "argument"
+        ? argument(n, text)
+        : {
+            value: n.text,
+            raw: n.text,
+            quoted: false,
+            range: rangeOf(n) as [number, number],
+          },
+    )
     .filter(Boolean) as SyntaxArg[]
 }
 
@@ -292,22 +303,27 @@ export function parseCmakeSyntax(text: string): CmakeSyntax {
       diagnostics: [{ message: "CMake 解析器未返回语法树", range: [0, 0] }],
       hasError: true,
     }
-  const diagnostics: SyntaxDiagnostic[] = []
-  const visit = (node: any) => {
-    if (node.type === "ERROR" || node.isMissing)
-      diagnostics.push({
-        message: node.isMissing
-          ? "缺少语法节点"
-          : "无法完整解析此处的 CMake 命令",
-        range: rangeOf(node),
-      })
-    for (const child of node.children ?? []) visit(child)
-  }
-  visit(tree.rootNode)
-  return {
-    text,
-    nodes: convert(tree.rootNode, text),
-    diagnostics,
-    hasError: diagnostics.length > 0,
+  try {
+    const diagnostics: SyntaxDiagnostic[] = []
+    const visit = (node: any) => {
+      if (node.type === "ERROR" || node.isMissing)
+        diagnostics.push({
+          message: node.isMissing
+            ? "缺少语法节点"
+            : "无法完整解析此处的 CMake 命令",
+          range: rangeOf(node),
+        })
+      for (const child of node.children ?? []) visit(child)
+    }
+    visit(tree.rootNode)
+    return {
+      text,
+      nodes: convert(tree.rootNode, text),
+      diagnostics,
+      hasError: diagnostics.length > 0,
+    }
+  } finally {
+    // The WASM tree owns native memory; keep repeated scans bounded.
+    tree.delete()
   }
 }

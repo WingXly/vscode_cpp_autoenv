@@ -43,7 +43,6 @@ export function CmakeGraphView({
     ].filter(Boolean)
   }
   if (selectedFile) {
-    const authorized = graph.ownedFiles.includes(selectedFile.path)
     return (
       <section className="cmake-graph">
         <div className="config-heading">
@@ -64,19 +63,11 @@ export function CmakeGraphView({
           {roleLabel(selectedFile.path).map((label) => (
             <span className="badge" key={label}>{label}</span>
           ))}
+          <span className="badge warn">只读 · 多文件局部写入暂未开放</span>
           <span className="spacer" />
-          <button
-            className={authorized ? "warn" : "primary"}
-            disabled={busy}
-            onClick={() => onAuthorize(selectedFile.path, !authorized)}
-          >
-            {authorized ? "取消文件托管授权" : "授权修改此文件"}
-          </button>
         </div>
         <p>
-          {authorized
-            ? "此文件已授权局部修改。只允许对唯一目标命令做不改变其他分支的局部插入/删除。"
-            : "只读查看此文件的本地声明。授权不会自动格式化或重写整份文件。"}
+          当前以只读方式展示此文件的本地声明。多文件局部编辑在条件求值、入口构建与依赖同步稳定前暂不开放写入。
         </p>
         {selectedFile.diagnostics.length > 0 && (
           <p className="warn">{selectedFile.diagnostics.join("；")}</p>
@@ -97,29 +88,8 @@ export function CmakeGraphView({
             <b>{link.target}</b>
             <span>{link.libs.join(" ")}</span>
             {link.condition && <span className="path">{link.condition}</span>}
-            {authorized &&
-              link.libs
-                .filter((lib) => !/\$\{|\$</.test(lib))
-                .map((lib) => (
-                  <button
-                    key={lib}
-                    disabled={busy}
-                    onClick={() =>
-                      onLocalEdit(selectedFile.path, {
-                        op: "removeLink",
-                        target: link.target,
-                        value: lib,
-                      })
-                    }
-                  >
-                    删除 {lib}
-                  </button>
-                ))}
           </div>
         ))}
-        {authorized && selectedFile.targets.length > 0 && (
-          <LocalEditForm busy={busy} file={selectedFile.path} targets={selectedFile.targets.map((t) => t.name)} onEdit={onLocalEdit} />
-        )}
         {selectedFile.conditions.length > 0 && (
           <>
             <h3>条件分支</h3>

@@ -2,7 +2,7 @@ import { portRequirements } from "./platform"
 import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
 import * as fs from "node:fs/promises"
-import { isAbsolute, join, resolve, relative as rel } from "node:path"
+import { dirname, isAbsolute, join, resolve, relative as rel } from "node:path"
 import { run as execute, read, exists, commit, safe, json, patch } from "./io"
 import {
   installedPackages,
@@ -215,8 +215,11 @@ export async function preflight(p: Project, o: Options, isolated = false) {
     const cache = isolated ? null : await read(join(dir, "CMakeCache.txt"))
     const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
     const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.*)$/m)?.[1]
+    const sourceDir = p.cmakeGraph?.selected.build
+      ? resolve(root, dirname(p.cmakeGraph.selected.build))
+      : root
     if (
-      (home && home !== root) ||
+      (home && resolve(home) !== resolve(sourceDir)) ||
       (!custom && generator && generator !== o.generator)
     )
       throw Error("已有缓存属于其他工程或生成器，请换一个构建目录")
@@ -656,6 +659,8 @@ export async function verify(
     for (const t of all)
       if (t.type === "EXECUTABLE" && (!o.target || t.name === o.target))
         bins.push(t.program)
+    if (bins.length && !db.length)
+      throw Error("未找到有效编译数据库")
     if (!bins.length) log("✓ 构建成功 · 无可执行目标，按库工程验证")
   } else if (o.mode === "Make") {
     await run(root, "make", ["-j4"])

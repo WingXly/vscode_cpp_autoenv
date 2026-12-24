@@ -49,15 +49,48 @@ test("条件求值区分成立、不成立与未知", () => {
     ["ON", "TRUE"],
     ["OFF", "FALSE"],
     ["NAME", "demo"],
+    ["X", "ok"],
   ])
   const targets = new Set(["app"])
   assert.equal(evaluateCondition([arg("ON"), arg("AND"), arg("DEFINED"), arg("NAME")], vars, targets), true)
   assert.equal(evaluateCondition([arg("OFF"), arg("OR"), arg("TARGET"), arg("app")], vars, targets), true)
   assert.equal(evaluateCondition([arg("NOT"), arg("OFF")], vars, targets), true)
   assert.equal(evaluateCondition([arg("NAME"), arg("STREQUAL"), arg("other")], vars, targets), false)
-  assert.equal(evaluateCondition([arg("UNKNOWN")], vars, targets), "unknown")
-  assert.equal(evaluateCondition([arg("ON"), arg("AND"), arg("UNKNOWN")], vars, targets), "unknown")
-  assert.equal(evaluateCondition([arg("OFF"), arg("AND"), arg("UNKNOWN")], vars, targets), false)
+  // Constants must not be looked up as unset variables.
+  assert.equal(evaluateCondition([arg("TRUE")], vars, targets), true)
+  assert.equal(evaluateCondition([arg("OFF")], vars, targets), false)
+  // Quoted variable references are expanded before string comparison.
+  assert.equal(
+    evaluateCondition([arg("${X}", true), arg("STREQUAL"), arg("ok", true)], vars, targets),
+    true,
+  )
+  // Parentheses and AND-before-OR precedence.
+  assert.equal(
+    evaluateCondition(
+      [
+        arg("("),
+        arg("A"),
+        arg("OR"),
+        arg("B"),
+        arg(")"),
+        arg("AND"),
+        arg("C"),
+      ],
+      new Map([
+        ["A", "true"],
+        ["B", "false"],
+        ["C", "false"],
+      ]),
+      targets,
+    ),
+    false,
+  )
+  // Unsupported expressions remain unknown; an undefined top-level variable
+  // follows CMake's false semantics instead.
+  assert.equal(evaluateCondition([arg("UNKNOWN")], vars, targets), false)
+  assert.equal(evaluateCondition([arg("EXISTS"), arg("/tmp/x")], vars, targets), "unknown")
+  assert.equal(evaluateCondition([arg("ON"), arg("AND"), arg("EXISTS"), arg("/tmp/x")], vars, targets), "unknown")
+  assert.equal(evaluateCondition([arg("OFF"), arg("AND"), arg("EXISTS"), arg("/tmp/x")], vars, targets), false)
 })
 
 test("多入口共享节点、条件边与失效入口不退回根目录", async () => {
@@ -183,6 +216,62 @@ test("入口通过变量的上级目录调用仍能建立关系", async () => {
     assert.equal(edge?.from, "examples/app/CMakeLists.txt")
     assert.equal(edge?.status, "on")
     assert.equal(graph.nodes.find((n) => n.path === "CMakeLists.txt")?.build, "on")
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("条件常量、引号展开、括号优先级与未知 else 在关系图中生效", async () => {
+  await initCmakeSyntax()
+  const expr = (source: string) => {
+    const block = parseCmakeSyntax(`if(${source})\nendif()`).nodes.find(
+      (n) => n.kind === "if",
+    )
+    assert.ok(block && block.kind === "if")
+    const vars = new Map<string, string | undefined>([["A", "true"], ["B", "false"], ["C", "false"], ["X", "ok"]])
+    return evaluateCondition(block.branches[0].condition ?? [], vars, new Set())
+  }
+  assert.equal(expr("TRUE"), true)
+  assert.equal(expr("OFF"), false)
+  assert.equal(expr('"${X}" STREQUAL "ok"'), true)
+  assert.equal(expr("(A OR B) AND C"), false)
+  assert.equal(expr('EXISTS "/no/such/path"'), "unknown")
+
+  const root = await fs.mkdtemp(join(tmpdir(), "cpp-plus-graph-if-"))
+  try {
+    for (const name of ["lib", "off", "u", "e"])
+      await fs.mkdir(join(root, name), { recursive: true })
+    for (const name of ["lib", "off", "u", "e"])
+      await fs.writeFile(join(root, name, "CMakeLists.txt"), `project(${name} CXX)\n`)
+    await fs.writeFile(
+      join(root, "CMakeLists.txt"),
+      [
+        "project(root CXX)",
+        "if(TRUE)",
+        "  add_subdirectory(lib lib)",
+        "else()",
+        "  add_subdirectory(off off)",
+        "endif()",
+        'if(EXISTS "/no/such/path")',
+        "  add_subdirectory(u u)",
+        "else()",
+        "  add_subdirectory(e e)",
+        "endif()",
+        "",
+      ].join("\n"),
+    )
+    const graph = await scanCmakeGraph(
+      root,
+      { build: "Debug", directory: "build", targetEnv: "native", compiler: "GCC" } as any,
+      {},
+      "CMakeLists.txt",
+    )
+    const status = (to: string) =>
+      graph.edges.find((edge) => edge.to === to + "/CMakeLists.txt")?.status
+    assert.equal(status("lib"), "on")
+    assert.equal(status("off"), "off")
+    assert.equal(status("u"), "unknown")
+    assert.equal(status("e"), "unknown")
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
