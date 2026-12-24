@@ -56,8 +56,6 @@ function findAsset(names: string[]) {
     join(__dirname, ".."),
     join(__dirname, "..", "node_modules"),
     join(__dirname, "node_modules"),
-    process.cwd(),
-    join(process.cwd(), "node_modules"),
   ]
   for (const name of names)
     for (const root of roots) {
@@ -91,8 +89,10 @@ export async function initCmakeSyntax(): Promise<void> {
             }
           : undefined,
       )
-      parser = new Parser()
-      parser.setLanguage(await Language.load(grammar))
+      const language = await Language.load(grammar)
+      const ready = new Parser()
+      ready.setLanguage(language)
+      parser = ready
     } catch (e) {
       initError = e instanceof Error ? e : Error(String(e))
       throw initError

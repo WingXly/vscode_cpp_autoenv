@@ -7,12 +7,13 @@ import * as fs from "node:fs/promises"
 import {
   join,
   basename,
+  posix,
   extname,
   relative as rel,
   isAbsolute,
   resolve,
 } from "node:path"
-import { Options, Project, pack, envFolder, suggestedBuildDirectory } from "./model"
+import { allowsDependencies, Options, Project, pack, envFolder, suggestedBuildDirectory } from "./model"
 import { Change, Plan, patch, json, relative, read, run, safe, exists } from "./io"
 import { isC, compilers, std } from "./inspect"
 import { manifest, list, nativeTriplet } from "./packages"
@@ -30,7 +31,7 @@ const ws = "${workspaceFolder}/",
 const ownedLabel = (label?: string) =>
   label?.startsWith(prefix) || label?.startsWith("C++ Pack++ · ")
 export type Command = { command: string; args: string[]; label: string }
-export type PlanIntent = { cmake?: CmakeModel; format?: boolean; dependenciesOnly?: boolean }
+export type PlanIntent = { cmake?: CmakeModel; dependenciesOnly?: boolean }
 export const call = (
   label: string,
   command: string,
@@ -83,7 +84,7 @@ export function initialSource(p: Project, o: Options) {
 
 /**
  * 根据面板需求得到新建工程的 CMake 模型。
- * 这是“按要求生成格式化 CMakeLists”的唯一入口，不读取旧 CMakeLists。
+ * 仅用于新工程。
  */
 export function buildCmakeModel(
   p: Project,
@@ -174,20 +175,6 @@ export async function assertCmakeUnchanged(p: Project) {
   const current = await read(join(p.root, "CMakeLists.txt"))
   checkSource(p, current)
   return current
-}
-
-/** 格式化接管只生成 CMakeLists.txt（及可选备份），不触发全量配置应用。 */
-export async function formatPlan(p: Project, backup?: string | null) {
-  const before = await assertCmakeUnchanged(p)
-  if (!p.existing || p.formatted || p.managed)
-    throw Error("当前没有需要转换的未托管 CMakeLists.txt")
-  if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
-  if (before === null) throw Error("CMakeLists.txt 不存在")
-  const after = renderCmake(p.cmake)
-  const changes: Change[] = []
-  if (backup) changes.push({ file: backup, before: null, after: before })
-  if (before !== after) changes.push({ file: "CMakeLists.txt", before, after })
-  return changes
 }
 
 /** 供首次打开面板时预览要生成的新工程结构。 */
@@ -315,10 +302,17 @@ export function cmakeVars(p: Project, o: Options) {
   } else if (toolchain) vars.CMAKE_TOOLCHAIN_FILE = toolchainFile
   return vars
 }
+export function sourceDirectory(p: Project) {
+  return posix.dirname(p.cmakeGraph?.selected.build ?? "CMakeLists.txt")
+}
+export function presetPath(p: Project) {
+  return posix.join(sourceDirectory(p), "CMakePresets.json")
+}
+
 export function cmakeArgs(p: Project, o: Options) {
   return [
     "-S",
-    ".",
+    sourceDirectory(p),
     "-B",
     o.directory,
     "-G",
@@ -438,6 +432,18 @@ export function checkPresetMode(p: Project, o: Options) {
 
 export async function selectDirectory(p: Project, o: Options) {
   checkPresetMode(p, o)
+  if (o.mode === "CMake" && p.cmakeGraph?.selected.build) {
+    const base = o.directory
+    for (let i=0; i<100; i++) {
+      const candidate = i ? base+"-entry-"+i : base
+      const cache = await read(join(p.root,relative(candidate),"CMakeCache.txt"))
+      const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
+      if (!cache || (home && resolve(home)===resolve(p.root,sourceDirectory(p)))) {
+        o.directory = candidate
+        break
+      }
+    }
+  }
   if (o.mode !== "CMake" || !(o.useVcpkg || o.ports.length)) return
   const cache = await read(
     join(p.root, relative(o.directory), "CMakeCache.txt"),
@@ -625,7 +631,7 @@ async function planCmake(
   let model: CmakeModel
   if (!p.existing) {
     model = buildCmakeModel(p, o, source, entries)
-  } else if (p.managed || intent.format) {
+  } else if (p.managed) {
     model = intent.cmake ?? p.cmake!
     if (!model) throw Error("无法解析当前 CMakeLists.txt，不能生成受管格式")
   } else {
@@ -635,12 +641,12 @@ async function planCmake(
     const issues = cmakeSemanticIssues(model)
     if (issues.length) throw Error(issues.join("\n"))
   }
-  if (!p.existing || p.managed || intent.format)
+  if (!p.existing || p.managed)
     await plan.put("CMakeLists.txt", (current) => {
       checkSource(p, current)
       return renderCmake(model)
     })
-  else if (p.linkBase && intent.cmake) {
+  else if ((!p.cmakeGraph || allowsDependencies(p)) && p.linkBase && intent.cmake) {
     await plan.put("CMakeLists.txt", (current) => {
       checkSource(p, current)
       if (current === null) throw Error("CMakeLists.txt 已删除")
@@ -649,26 +655,32 @@ async function planCmake(
   }
   const useEnv = o.useVcpkg || o.ports.length > 0
   if (useEnv && !intent.dependenciesOnly && p.dependencies?.warning) throw Error(p.dependencies.warning)
-  const preserveOriginal = p.existing && !p.managed && !intent.format
+  const src = sourceDirectory(p)
+  const preserveOriginal = p.existing && !p.managed
   if (!intent.dependenciesOnly || JSON.stringify(p.options.ports) !== JSON.stringify(o.ports) ||
       JSON.stringify(p.options.links) !== JSON.stringify(o.links))
-    await manifest(plan, o, p.manifestSource, preserveOriginal)
+    if (src === "." && (!p.cmakeGraph || !preserveOriginal || allowsDependencies(p))) await manifest(plan, o, p.manifestSource, preserveOriginal)
 
   // Only the first vcpkg port needs new toolchain / install paths in the preset.
   if (intent.dependenciesOnly && (!useEnv || p.options.useVcpkg || p.options.ports.length))
     return plan
 
   if (o.preset)
-    await plan.put("CMakePresets.json", (s) => {
+    await plan.put(presetPath(p), (s) => {
       const vars = cmakeVars(p, o)
       if (useEnv)
         vars.VCPKG_INSTALLED_DIR =
           "${sourceDir}/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
+      const base = src === "." ? "${sourceDir}" : "${sourceDir}/" + posix.relative(src, ".")
+      if (useEnv && src !== ".") {
+        vars.VCPKG_INSTALLED_DIR = base + "/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
+        vars.VCPKG_MANIFEST_DIR = base
+      }
       const preset = {
         name: "cpp-plus",
         displayName: "vscode-cpp-autoenv",
         generator: o.generator,
-        binaryDir: "${sourceDir}/" + slash(o.directory),
+        binaryDir: base + "/" + slash(o.directory),
         cacheVariables: vars,
         environment: buildEnv(o),
       }
@@ -692,6 +704,8 @@ async function planCmake(
     return plan
   }
   const settings = cmakeSettings(p, o)
+  if (o.preset && p.cmakeGraph?.selected.build)
+    settings["cmake.sourceDirectory"] = src === "." ? "${workspaceFolder}" : ws + src
   const settingsBuild =
     !o.preset && p.hasPresets && p.actualBuild ? p.actualBuild : o.directory
   const settingsDrivers = await compilerDrivers(p.root, o, settingsBuild)
@@ -796,14 +810,10 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
   if (scope === "none") return plan
   if (scope !== "settings") {
     if (o.mode === "CMake" && !o.preset) throw Error("仅识别模式不能修改 CMake 工程")
-    if (
-      o.mode === "CMake" &&
-      p.existing &&
-      !p.formatted &&
-      !p.managed &&
-      !(p.cmakeGraph && p.cmakeGraph.files.length > 1 && p.cmakeGraph.selected.build)
-    )
-      throw Error("请先在 CMake 工程结构页生成格式化 CMakeLists.txt")
+    if (o.mode === "CMake" && p.cmakeGraph && !p.cmakeGraph.files.length && p.cmakeGraph.diagnostics.length)
+      throw Error(p.cmakeGraph.diagnostics.join("；"))
+    if (o.mode === "CMake" && p.cmakeGraph?.files.length && !p.cmakeGraph.selected.build)
+      throw Error("请先在 CMake 工程结构中选择生成入口")
     // Never reuse or clear the previous toolchain's cache. Pick the same free
     // sibling for preview and apply, respecting explicit directory choices.
     if (scope === "full" && o.mode === "CMake" && o.directory === p.options.directory &&
@@ -855,8 +865,8 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
   }
   if (changed("assetMirror") || changed("systemBinaries")) {
     const env = buildEnv(o)
-    if (p.managed && o.preset)
-      await plan.put("CMakePresets.json", raw => {
+    if ((p.managed || p.buildReady) && o.preset)
+      await plan.put(presetPath(p), raw => {
         const presets = json(raw).configurePresets
         if (!presets?.some((v: any) => v.name === "cpp-plus"))
           throw Error("受管 Preset 已变化，请重新检测")

@@ -3,7 +3,7 @@ import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
 import * as fs from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve, relative as rel } from "node:path"
-import { run as execute, read, exists, commit, safe, json, patch } from "./io"
+import { relative as relFile, run as execute, read, exists, commit, safe, json, patch } from "./io"
 import {
   installedPackages,
   dependencyEnvironment,
@@ -20,7 +20,8 @@ import {
   direct,
   MANAGED_CMAKE_VARIABLES,
   cmakeArgs,
-  formatPlan,
+  sourceDirectory,
+  presetPath,
   planFor,
   scopedPlan,
   checkPresetMode,
@@ -375,20 +376,6 @@ export async function syncBuildDirectory(
   }
 }
 
-/** 仅写入格式化后的 CMakeLists.txt 和可选备份，不触发全量配置应用。 */
-export async function formatCmake(
-  p: Project,
-  snapshot: string,
-  log: Log,
-  backup?: string | null,
-) {
-  const changes = await formatPlan(p, backup)
-  if (!changes.length) return changes
-  await commit(p.root, changes, snapshot)
-  log("已写入格式化 CMakeLists.txt" + (backup ? "，并保留备份 " + backup : ""))
-  return changes
-}
-
 export async function applyConfig(
   p: Project,
   o: Options,
@@ -461,7 +448,7 @@ export async function applyConfig(
         o.useVcpkg || o.ports.length ? watchDownloads(o, log) : undefined
       try {
         const modified =
-          o.preset && changes.find((c) => c.file === "CMakePresets.json")
+          o.preset && changes.find((c) => c.file === presetPath(p))
         const refresh = modified
           ? {
               environment: buildEnv(o),
@@ -487,6 +474,12 @@ export async function applyConfig(
       )
       await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))
       actualBuild = join(root, o.directory)
+    }
+    if (p.cmakeGraph?.selected.build) {
+      const cache = await read(join(resolve(root, actualBuild || o.directory), "CMakeCache.txt"))
+      const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
+      if (!home || resolve(home) !== resolve(root,sourceDirectory(p)))
+        throw Error("CMake Tools 尚未加载所选入口，请检查 cmake.sourceDirectory 后重新配置")
     }
     if (actualBuild && !intent.omitted?.has(".vscode/settings.json")) {
       const firstWrite = !changes.length
@@ -561,7 +554,7 @@ export async function applyConfig(
     }
     p.targets = await targets(root, buildDir)
     db = join(buildDir, "compile_commands.json")
-    if (!(await exists(db)))
+    if (!(await exists(db)) && !(await interfaceOnly(buildDir)))
       throw Error("未生成 compile_commands.json，请确认 CMake Tools 已成功配置")
     if (o.target && !p.targets.some((t) => t.name === o.target))
       throw Error("找不到选定目标 " + o.target)
@@ -612,6 +605,25 @@ export async function applyConfig(
   return changes
 }
 
+// Absence of executable artifacts alone says nothing about compilable libraries.
+async function interfaceOnly(dir:string) {
+  const folder = join(dir, ".cmake/api/v1/reply")
+  const idx = (await fs.readdir(folder).catch(()=>[] as string[])).filter(n=>n.startsWith("index-")).sort().pop()
+  if (!idx) return false
+  const index = json(await read(join(folder,idx)))
+  const ref = index.objects?.find((o:any)=>o.kind==="codemodel")?.jsonFile ?? index.reply?.["codemodel-v2"]?.jsonFile
+  if (!ref) return false
+  const model = json(await read(join(folder,relFile(ref))))
+  if (!model.configurations?.length) return false
+  for (const cfg of model.configurations) {
+    for (const t of cfg.targets) {
+      const target = json(await read(join(folder,relFile(t.jsonFile))))
+      if (!["INTERFACE_LIBRARY","UTILITY"].includes(target.type)) return false
+    }
+  }
+  return true
+}
+
 export async function verify(
   p: Project,
   o: Options,
@@ -643,9 +655,14 @@ export async function verify(
   const sources: string[] = db
     .map((x: any) => rel(root, joinOrAbsolute(x.directory, x.file)))
     .filter((n: string) => !n.startsWith("../"))
-  log("✓ 编译数据库 · " + db.length + " 条记录")
+  if (db.length) log("✓ 编译数据库 · " + db.length + " 条记录")
   const bins: string[] = []
   if (o.mode === "CMake") {
+    if (p.cmakeGraph?.selected.build) {
+      const home = (await read(join(dbdir,"CMakeCache.txt")))?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
+      if (!home || resolve(home)!==resolve(root,sourceDirectory(p)))
+        throw Error("所选生成入口尚未配置，请先应用并验证")
+    }
     if (hooks.build) await hooks.build(p, o, log)
     else
       await run(
@@ -659,7 +676,7 @@ export async function verify(
     for (const t of all)
       if (t.type === "EXECUTABLE" && (!o.target || t.name === o.target))
         bins.push(t.program)
-    if (bins.length && !db.length)
+    if (!db.length && !(await interfaceOnly(dbdir)))
       throw Error("未找到有效编译数据库")
     if (!bins.length) log("✓ 构建成功 · 无可执行目标，按库工程验证")
   } else if (o.mode === "Make") {

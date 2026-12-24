@@ -106,6 +106,7 @@ export type DependencyEnvironment = {
   warning?: string
 }
 export type Project = {
+  buildReady?: boolean
   buildPending?: boolean
   needsConfigure?: boolean
   vcpkgCheck?: VcpkgCheck
@@ -141,18 +142,9 @@ export type Project = {
   cmakeRevision?: string
   managed?: boolean
 }
-// Formatting precedes verification, so use the current checkbox, not a saved preset.
-export function canFormatCmake(
-  project: Pick<Project, "existing" | "formatted" | "managed">,
-  options: Pick<Options, "mode" | "preset">,
-) {
-  return (
-    options.mode === "CMake" &&
-    options.preset === true &&
-    project.existing &&
-    !project.formatted &&
-    !project.managed
-  )
+export function allowsDependencies(p:Project) {
+  return !!p.managed || !!(p.buildReady && p.linkBase && p.cmakeGraph?.files.length === 1 &&
+    p.cmakeGraph.ownedFiles.includes("CMakeLists.txt"))
 }
 
 export type Package = {

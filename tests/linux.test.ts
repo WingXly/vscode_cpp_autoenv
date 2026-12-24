@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { discover, probeCompilers, probeVcpkg } from "../src/inspect"
 import { planFor, previewCmakeModel } from "../src/generate"
 import { restore, read, json, exists, run } from "../src/io"
-import { applyConfig, formatCmake, preflight, verify } from "../src/engine"
+import { applyConfig, preflight, verify } from "../src/engine"
 import { search, aptCommand, aptPreview } from "../src/packages"
 import { Options, defaults, pack } from "../src/model"
 import { addPkgConfigDependency, setPackageTargets } from "../src/deps"
@@ -168,7 +168,7 @@ test("已有 CMake 目标和输出路径、保留原文", { skip: !linux }, asyn
   assert.equal(await exists(join(root, ".vscode/launch.json")), false)
 })
 test(
-  "未托管工程生成格式化文件、保留备份并在受管后编辑",
+  "直接配置手写工程，保留原始脚本",
   { skip: !linux },
   async () => {
     const original =
@@ -187,39 +187,9 @@ test(
       ),
       false,
     )
-    await formatCmake(
-      before,
-      snapshot(root),
-      log,
-      "CMakeLists.txt.bak",
-    )
-    assert.equal(await read(join(root, "CMakeLists.txt.bak")), original)
-    assert.ok(
-      (await read(join(root, "CMakeLists.txt")))!.startsWith(
-        CMAKE_MARKER + "\n",
-      ),
-    )
-    const managed = await validateFormatted(root)
-    assert.equal(managed.managed, true)
-    assert.equal(managed.cmake?.targets[0].name, "demo")
-    const edited = structuredClone(managed.cmake!)
-    edited.targets[0].includes.push({
-      scope: "PRIVATE",
-      value: "include",
-    })
-    edited.targets[0].links.push({ scope: "PRIVATE", value: "m" })
-    await fs.mkdir(join(root, "include"), { recursive: true })
-    await applyConfig(managed, managed.options, snapshot(root), log, {
-      cmake: edited,
-    })
-    const text = (await read(join(root, "CMakeLists.txt")))!
-    assert.match(text, /target_include_directories\(demo PRIVATE\s+include/)
-    assert.match(text, /target_link_libraries\(demo PRIVATE\s+m/)
-    assert.equal(await read(join(root, "CMakeLists.txt.bak")), original)
-    await restore(root, snapshot(root))
-    const restored = (await read(join(root, "CMakeLists.txt")))!
-    assert.ok(restored.startsWith(CMAKE_MARKER + "\n"))
-    assert.doesNotMatch(restored, /target_link_libraries\(demo PRIVATE\s+m/)
+    await applyConfig(before,{...before.options,preset:true},snapshot(root),log,{scope:"full"})
+    assert.equal(await read(join(root,"CMakeLists.txt")),original)
+    assert.equal(await read(join(root,"CMakeLists.txt.bak")),null)
   },
 )
 test("库工程", { skip: !linux }, async () => {
@@ -320,7 +290,7 @@ test("手工修改受管文件引入不可无损表达的语义时降级为未�
     ),
   )
 })
-test("格式化保留静态库循环依赖所需的链接顺序与重复项", { skip: !linux }, async () => {
+test("直接配置保留静态库循环依赖所需的链接顺序与重复项", { skip: !linux }, async () => {
   const root = await fixture({
     "CMakeLists.txt": [
       "cmake_minimum_required(VERSION 3.20)",
@@ -342,14 +312,9 @@ test("格式化保留静态库循环依赖所需的链接顺序与重复项", { 
     before.cmake?.targets.find((t) => t.name === "app")?.links.map((x) => x.value),
     ["A", "B", "A"],
   )
-  await formatCmake(before, snapshot(root), log)
-  const text = (await read(join(root, "CMakeLists.txt")))!
-  assert.match(
-    text,
-    /target_link_libraries\(app PRIVATE\n    A\n    B\n    A\n\)/,
-  )
-  const managed = await validateFormatted(root)
-  assert.equal(managed.managed, true)
+  await applyConfig(before,{...before.options,preset:true},snapshot(root),log,{scope:"full"})
+  assert.equal(await read(join(root,"CMakeLists.txt")),before.cmakeSource)
+  await run(root,"cmake",["--build","build"])
   await run(root, "./build/app", [])
 })
 test(

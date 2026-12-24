@@ -29,6 +29,8 @@
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
+      { "command": "cppPlus.pickTest", "title": "选择测试入口" },
+      { "command": "cppPlus.pickBuild", "title": "选择生成入口" },
       { "command": "cppPlus.addSource", "title": "添加源文件" },
       { "command": "cppPlus.addInclude", "title": "添加头文件目录" },
       { "command": "cppPlus.addLink", "title": "添加链接依赖" },
@@ -68,12 +70,16 @@
     ],
     "menus": {
       "view/item/context": [
+        { "command": "cppPlus.pickTest", "when": "view == cppPlus.navigator && viewItem == cmakeGraph", "group": "entry" },
+        { "command": "cppPlus.pickBuild", "when": "view == cppPlus.navigator && viewItem == cmakeGraph", "group": "entry" },
         { "command": "cppPlus.addSource", "when": "view == cppPlus.navigator && viewItem == managedTarget", "group": "edit@1" },
         { "command": "cppPlus.addInclude", "when": "view == cppPlus.navigator && viewItem == managedTarget", "group": "edit@2" },
         { "command": "cppPlus.addLink", "when": "view == cppPlus.navigator && (viewItem == managedTarget || viewItem == linkTarget)", "group": "edit@3" },
         { "command": "cppPlus.addEntry", "when": "view == cppPlus.navigator && viewItem == addEntry", "group": "inline" }
       ],
       "commandPalette": [
+        { "command": "cppPlus.pickTest", "when": "false" },
+        { "command": "cppPlus.pickBuild", "when": "false" },
         { "command": "cppPlus.addSource", "when": "false" },
         { "command": "cppPlus.addInclude", "when": "false" },
         { "command": "cppPlus.addLink", "when": "false" },

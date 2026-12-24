@@ -85,6 +85,7 @@ export function navigationEntries(nav: Navigation): Entry[] {
     }))
     items.push({
       label: "CMake 工程结构",
+      context: nav.files?.length ? "cmakeGraph" : undefined,
       icon: "type-hierarchy",
       route: { tab: "cmake" },
       children: nav.entries

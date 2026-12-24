@@ -9,7 +9,7 @@ export async function discardPlan(
   p: Project,
   snapshot: string,
   failed: boolean,
-  backup = "CMakeLists.txt.bak",
+  backup: string | null = "CMakeLists.txt.bak",
 ) {
   const file = "CMakeLists.txt"
   const formatted = isManagedCmake(p.cmakeSource ?? "")
@@ -41,7 +41,7 @@ export async function discardPlan(
         .map((c) => ({ file: c.file, before: c.after, after: c.before }))
     : []
   let restored = formatOnly
-  if (formatted && p.options.mode === "CMake") {
+  if (backup && formatted && p.options.mode === "CMake") {
     const source = await read(await safe(p.root, backup))
     if (source !== null) {
       const current = await read(join(p.root, file))

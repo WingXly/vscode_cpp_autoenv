@@ -8,7 +8,7 @@ import {
   analysisSettings,
   cmakeVars,
   compileConfigActive,
-  formatPlan,
+  scopedPlan,
   planFor,
   previewCmakeModel,
 } from "../src/generate"
@@ -212,7 +212,7 @@ test("子工程的版本不覆盖根工程，子文件变化后不能用旧结�
   assert.ok(model.unsupported.some((x) => x.command === "project"))
   await writeFile(child, "add_library(lib STATIC b.c)\n")
   await assert.rejects(
-    formatPlan({
+    assertCmakeUnchanged({
       ...p,
       existing: true,
       cmake: model,
@@ -341,7 +341,7 @@ test("默认语言服务、反向切换与变更预览", async (t) => {
   await restore(p.root, snapshot)
   await assert.rejects(readFile(settings))
 })
-test("未托管的手写 CMake 工程不会被自动改写，可显式生成受管格式", async (t) => {
+test("未托管的手写 CMake 工程不会被自动改写，可直接配置", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const plan = await planFor(p, p.options)
@@ -363,15 +363,8 @@ test("未托管的手写 CMake 工程不会被自动改写，可显式生成受�
     false,
   )
   assert.equal(await readFile(join(p.root, "CMakeLists.txt"), "utf8"), custom)
-  const formatted = await planFor(unmanaged, { ...p.options, preset: false }, {
-    cmake: unmanaged.cmake,
-    format: true,
-  })
-  const after = formatted.changes.find(
-    (c) => c.file === "CMakeLists.txt",
-  )!.after!
-  assert.ok(isManagedCmake(after))
-  assert.match(after, /target_sources\(app PRIVATE/)
+  const applied = await scopedPlan(unmanaged,{...p.options,preset:true},"full")
+  assert.ok(!applied.changes.some(c=>c.file.startsWith("CMakeLists.txt")))
 })
 test("CMake 自动链接与含空格的直接编译路径", async (t) => {
   const p = await sample({ ports: ["fmt"], links: { fmt: "fmt fmt::fmt" } })
@@ -403,7 +396,7 @@ test("CMake 自动链接与含空格的直接编译路径", async (t) => {
   assert.ok(db[1].arguments.includes("-std=c++20"))
 })
 
-test("扫描后 CMakeLists 被手工修改时拒绝计划与格式化，避免旧模型覆盖", async (t) => {
+test("扫描后 CMakeLists 被手工修改时拒绝过期计划，避免旧模型覆盖", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const original = [
@@ -433,7 +426,7 @@ test("扫描后 CMakeLists 被手工修改时拒绝计划与格式化，避免�
   )
   await assert.rejects(planFor(scanned, scanned.options), /扫描后已被修改/)
   await assert.rejects(
-    formatPlan({ ...scanned, managed: false }, "CMakeLists.txt.bak"),
+    assertCmakeUnchanged({ ...scanned, managed: false }),
     /扫描后已被修改/,
   )
   assert.equal(
@@ -442,7 +435,7 @@ test("扫描后 CMakeLists 被手工修改时拒绝计划与格式化，避免�
   )
 })
 
-test("格式化计划只包含 CMakeLists 与可选备份", async (t) => {
+test("子目录入口保留原文，Preset 写到入口旁", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const original =
@@ -455,14 +448,15 @@ test("格式化计划只包含 CMakeLists 与可选备份", async (t) => {
     cmake: parseCmakeText(original),
     cmakeSource: original,
   }
-  const changes = await formatPlan(scanned, "CMakeLists.txt.bak")
-  assert.deepEqual(
-    changes.map((c) => c.file),
-    ["CMakeLists.txt.bak", "CMakeLists.txt"],
-  )
-  assert.equal(changes[0].after, original)
-  assert.ok(isManagedCmake(changes[1].after!))
-  assert.ok(changes.every((c) => !c.file.startsWith(".vscode")))
+  await mkdir(join(p.root,"app"))
+  await writeFile(join(p.root,"app","CMakeLists.txt"),original)
+  const {scanCmakeGraph}=await import("../src/cmakeGraph")
+  scanned.cmakeGraph=await scanCmakeGraph(p.root,p.options,{build:"app/CMakeLists.txt"})
+  const {changes}=await scopedPlan(scanned,{...p.options,preset:true},"full")
+  assert.ok(!changes.some(c=>c.file.includes("CMakeLists.txt")))
+  assert.ok(changes.some(c=>c.file==="app/CMakePresets.json"))
+  assert.ok(!changes.some(c=>c.file==="CMakePresets.json"))
+  assert.match(changes.find(c=>c.file===".vscode/settings.json")!.after!,/workspaceFolder\}\/app/)
 })
 
 test("新建工程结构预览会跟随需求变化", async (t) => {

@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtemp, rm } from "node:fs/promises"
+import { copyFile, mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { createRequire } from "node:module"
@@ -23,8 +23,10 @@ test("使用构建配置打包后，Tree-sitter 仍能初始化并解析", async
       logLevel: "silent",
       alias: { "web-tree-sitter": require.resolve("web-tree-sitter") },
     })
+    await copyFile(require.resolve("web-tree-sitter/tree-sitter.wasm"),join(dir,"tree-sitter.wasm"))
+    await copyFile("node_modules/@lumis-sh/wasm-cmake/tree-sitter-cmake.wasm",join(dir,"tree-sitter-cmake.wasm"))
     const output = execFileSync(process.execPath, [outfile], {
-      cwd: process.cwd(),
+      cwd: dir,
       encoding: "utf8",
     })
     assert.match(output, /BUNDLE_PARSER_OK/)

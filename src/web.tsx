@@ -1,3 +1,4 @@
+import { allowsDependencies } from "./model"
 import { Modal, Picker } from "./controls"
 import { management, scopeFor } from "./scope"
 import {
@@ -35,7 +36,6 @@ import {
   defaults,
   mappings,
   compilerBins,
-  canFormatCmake,
   suggestedBuildDirectory,
   cVersions,
   cppVersions,
@@ -269,7 +269,6 @@ function CmakeStructure({
   doc,
   editable,
   onEdit,
-  onFormat,
   options,
   onLinks,
   response,
@@ -283,10 +282,8 @@ function CmakeStructure({
   doc: CmakeModel
   editable: boolean
   onEdit: (doc: CmakeModel) => void
-  onFormat: () => void
 }) {
   const linkEditable = editable
-  const canFormat = canFormatCmake(project, options)
   const store = useWorkspaceTree(project.root, treePost)
   const [overlay, showOverlay] = useState<"global" | "create">()
   const newTarget = React.useRef<string>("")
@@ -344,15 +341,9 @@ function CmakeStructure({
         <button onClick={() => showOverlay("global")}>
           {icon("type-hierarchy")}全局树状图
         </button>
-        {canFormat && (
-          <button type="button" onClick={onFormat}>
-            {icon("file-code")} 生成格式化 CMakeLists
-          </button>
-        )}
       </div>
       {!editable && options.preset && (
         <p>
-          {canFormat && "先生成格式化 CMakeLists.txt，再"}
           点击「应用并验证」，成功后即可托管。
         </p>
       )}
@@ -362,13 +353,13 @@ function CmakeStructure({
           {bad.length > 0 &&
             "未识别 " +
               bad.length +
-              (canFormat ? " 条命令或写法，转换时不会写入新文件：" : " 条命令或写法：") +
+              " 条命令或写法：" +
               [...new Set(bad.map((x) => x.command))].slice(0, 8).join("、") +
               (new Set(bad.map((x) => x.command)).size > 8 ? "…" : "")}
           {bad.length > 0 && dynamicCount > 0 && "；"}
           {dynamicCount > 0 &&
             "包含 " + dynamicCount + " 个变量/生成表达式条目" +
-              (canFormat ? "，转换时不会写入，需在受管文件中改为具体值。" : "。")}
+              "。"}
         </p>
       )}
       {overlay === "global" && (
@@ -396,7 +387,6 @@ function CmakeStructure({
       {!doc.targets.length && !editable && (
         <p>
           未识别到 add_executable / add_library 目标。
-          {canFormat && "可生成格式化文件后补充。"}
         </p>
       )}
       {doc.targets.map((target, index) =>
@@ -861,7 +851,7 @@ function App() {
   const nav = React.useMemo<Navigation>(
     () => {
       const graph = p?.cmakeGraph
-      const multi = !!graph && graph.files.length > 1
+      const multi = !!graph && graph.files.length > 0 && (!p?.formatted || graph.files.length > 1)
       const entryMap = new Map<
         string,
         { path: string; role: "build" | "test" | "both" }
@@ -965,7 +955,7 @@ function App() {
     })
   }
   const scope = p ? scopeFor(p, o, doc) : "none"
-  const pendingConfigure = !!p?.managed && !!p?.needsConfigure
+  const pendingConfigure = !!(p?.managed || p?.buildReady) && !!p?.needsConfigure
   const dirty = scope !== "none" || pendingConfigure
   useEffect(() => {
     if (!p || p.existing || o.mode !== "CMake" || !o.preset) return
@@ -1073,6 +1063,14 @@ function App() {
   useEffect(() => {
     let current: Project | undefined
     function receive({ data: { type, data } }: MessageEvent) {
+      if(type==="localResult" && data.root===current?.root) {
+        current=data
+        set(data)
+        setDoc(data.cmake??null)
+        show(null)
+        countPreview(0)
+        omit([])
+      }
       if (type === "project") {
         if (current?.root !== data.root) {
           if (current) visit({ tab: "project" })
@@ -1137,18 +1135,10 @@ function App() {
       if (type === "project") {
         edit("")
         omit([])
-        const keepDraft =
-          !!current &&
-          current.root === data.root &&
-          current.cmakeSource === data.cmakeSource &&
-          current.manifestSource === data.manifestSource &&
-          current.managed === data.managed
         set(data)
-        if (!keepDraft) {
-          opts(data.options)
-          setDoc(data.cmake ?? null)
-        } else if (JSON.stringify(current?.options) !== JSON.stringify(data.options))
-          opts(data.options)
+        countPreview(0)
+        opts(data.options)
+        setDoc(data.cmake ?? null)
         show(null)
       }
       if (type === "project" || type === "failed") {
@@ -1169,7 +1159,7 @@ function App() {
       if (type === "graphState" && data.root === current?.root)
         set((prev) =>
           prev && prev.cmakeGraph
-            ? { ...prev, cmakeGraph: data.graph }
+            ? { ...prev, cmakeGraph: data.graph, ...(data.changed ? {buildReady:false, actualBuild:undefined} : {}) }
             : prev,
         )
       if (type === "graphState" && data.root === current?.root)
@@ -1308,8 +1298,6 @@ function App() {
   const state = management(p, o)
   const browse = o.mode === "CMake" && state === "browse"
   const manual = o.mode === "Manual" || browse
-  const needsFormat = canFormatCmake(p, o)
-  const formatCmake = () => send("format")
   const cm = o.mode === "CMake",
     existing = cm && p.existing,
     locked =
@@ -1378,7 +1366,7 @@ function App() {
         ]
       : []
   const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
-  const lockedLinks = state !== "managed"
+  const lockedLinks = state !== "managed" || !allowsDependencies(p)
   const removable = (name: string) => canRemovePort(p!, name)
   function portChange(name: string, remove: boolean) {
     if (!doc || (remove && !removable(name))) return
@@ -1826,7 +1814,7 @@ function App() {
         )}
         {tab === "cmake" &&
           cm &&
-          (p.cmakeGraph && (p.cmakeGraph.files.length > 1 || !!route.file) ? (
+          (p.cmakeGraph && (p.cmakeGraph.files.length > 1 || (!p.formatted && p.cmakeGraph.files.length > 0) || !!route.file) ? (
             <CmakeGraphView
               project={p}
               route={route}
@@ -1845,7 +1833,10 @@ function App() {
               onOpen={(file) =>
                 visit(file ? { tab: "cmake", file } : { tab: "cmake" })
               }
+              onTest={()=>send("runTests")}
+              onSource={file=>send("openScript",{file})}
               onLocalEdit={(file, edit) =>
+                doc && JSON.stringify(doc)!==JSON.stringify(p.cmake) ? fail("请先应用或放弃依赖修改") :
                 send("localEdit", { root: p.root, file, edit })
               }
             />
@@ -1865,7 +1856,6 @@ function App() {
               onLinks={(target, links, raw) =>
                 send("editLinks", { target, links, raw })
               }
-              onFormat={formatCmake}
             />
           ) : (
             <p>正在生成 CMake 工程结构…</p>
@@ -1902,7 +1892,7 @@ function App() {
                 <div className="config-heading">
                   <h2>{icon("symbol-structure")} 构建配置</h2>
                   {cm && (
-                    <div title="按统一格式生成 CMakeLists.txt，并管理工程依赖">
+                    <div title="管理配置和构建，保留已有 CMakeLists.txt">
                       {toggle("preset", "由插件管理 CMake")}
                     </div>
                   )}
@@ -1970,18 +1960,12 @@ function App() {
                     )}
                   </div>
                 </div>
+                {cm && p.cmakeGraph?.diagnostics.length && !p.cmakeGraph.files.length ? <p className="warn">{p.cmakeGraph.diagnostics.join("；")}</p>:null}
                 {browse && <p>仅识别 · 可浏览工程结构和依赖，不修改构建文件。</p>}
-                {needsFormat && (
-                  <p>待托管 · 请先在
-                    <button className="link" onClick={() => visit({ tab: "cmake" })}>
-                      CMake 工程结构
-                    </button>中生成格式化 CMakeLists.txt。
-                  </p>
-                )}
                 {o.mode === "Make" && (
                   <p>编译参数由 Makefile 控制，使用 Bear 执行完整构建。</p>
                 )}
-                {cm && state === "pending" && !needsFormat && (
+                {cm && state === "pending" && (
                   <p>待托管 · 首次应用将配置并验证工程。</p>
                 )}
                 {p.entries.length > 1 && cm && !browse && !existing && (
@@ -2446,7 +2430,7 @@ function App() {
               </Modal>
             )}
             {cm && lockedLinks ? (
-              <p className="manual-note">{browse ? "仅识别" : "待托管"} · 完成托管后可编辑项目依赖。</p>
+              <p className="manual-note">{browse ? "仅识别 · 可查看已安装的包" : p.buildReady ? "请在工程结构中编辑目标。自动同步依赖需要可安全追加声明的单文件工程及编辑权限。" : "请先应用并验证构建配置。"}</p>
             ) : cm && environment ? (
               <>
                 {environment.warning && (
@@ -2550,13 +2534,9 @@ function App() {
       </fieldset>
       <footer className="row wrap actions">
         <span role="status" className={dirty ? "pending" : "muted"}>
-          {busy ? "执行中…" : needsFormat ? (
-            <button type="button" className="link" onClick={formatCmake}>
-              待生成格式化 CMakeLists.txt
-            </button>
-          ) : omitted.length ? `已放弃 ${omitted.length} 个文件的更改` :
+          {busy ? "执行中…" : omitted.length ? `已放弃 ${omitted.length} 个文件的更改` :
             scope === "dependencies" ? "仅检查新增依赖" :
-            pendingConfigure ? "依赖已检查，工程待重新配置" :
+            pendingConfigure ? (p.managed ? "依赖已检查，工程待重新配置" : "工程待重新配置") :
             scope === "configure" ? "将重新配置 CMake" :
             dirty ? "● 有未应用的更改" : "无待应用的更改"}
           {cm && !lockedLinks &&
@@ -2566,7 +2546,7 @@ function App() {
         <span className="spacer" />
         <button
           disabled={busy || (!dirty && o.mode === p.options.mode && !omitted.length && !p.canDiscard)}
-          title="放弃全部更改，恢复接管前的 CMakeLists.txt 备份（如有）"
+          title="放弃未应用的修改"
           onClick={() => send("discard")}
         >
           {icon("discard")} 放弃更改
@@ -2576,12 +2556,12 @@ function App() {
             {icon("arrow-left")} 返回
           </button>
         ) : (
-          <button disabled={busy || !dirty || needsFormat} onClick={() => send("preview")}>
+          <button disabled={busy || !dirty} onClick={() => send("preview")}>
             {icon("diff")} 变更预览
           </button>
         )}
         <button
-          disabled={busy || !dirty || needsFormat || (previewCount > 0 && omitted.length === previewCount)}
+          disabled={busy || !dirty || (previewCount > 0 && omitted.length === previewCount)}
           className="primary"
           onClick={() => send("validate")}
         >

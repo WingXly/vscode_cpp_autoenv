@@ -1,3 +1,4 @@
+import { allowsDependencies } from "./model"
 import type { CmakeModel } from "./cmake"
 import type { Options, Project } from "./model"
 import { nativeLibs } from "./linking"
@@ -5,7 +6,7 @@ import { nativeLibs } from "./linking"
 export type Scope = "none" | "settings" | "dependencies" | "configure" | "full"
 export function management(p: Project, o: Options) {
   if (o.mode !== "CMake" || !o.preset) return "browse"
-  return p.managed && p.options.preset ? "managed" : "pending"
+  return (p.managed || p.buildReady) && p.options.preset ? "managed" : "pending"
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -120,7 +121,7 @@ export function scopeFor(
     if (toolchainChanged(p, o)) return "full"
     // For an existing managed project the model owns target choices. Empty
     // selection metadata left by an add/undo pair isn't a project change.
-    const modelChanged = !!doc && !same(doc, p.cmake)
+    const modelChanged = allowsDependencies(p) && !!doc && !same(doc, p.cmake)
     const effective = changed.filter((k) => k !== "linkChoices" || modelChanged)
     if (!modelChanged && !effective.length) return p.needsConfigure ? "configure" : "none"
     if (
@@ -128,7 +129,7 @@ export function scopeFor(
       effective.some((k) => !localKeys.includes(k) && k !== "vcpkg")
     ) {
       if (
-        doc &&
+        p.managed && doc &&
         changed.every((k) => dependencyKeys.includes(k)) &&
         additions(p, o, doc)
       )

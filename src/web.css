@@ -895,3 +895,11 @@ body:has(.project-modal[open]) { overflow: hidden; }
 .cmake-graph code.block { display: block; white-space: pre-wrap; margin: 2px 0; }
 .cmake-graph .local-edit { border-top: 1px solid var(--vscode-panel-border); padding-top: 6px; }
 .cmake-graph .local-edit input { min-width: 220px; }
+
+.directory-graph {overflow:auto;max-height:52vh;margin:14px 0 20px;border:1px solid var(--vscode-panel-border);border-radius:8px;background:radial-gradient(var(--vscode-panel-border) .8px,transparent 1px) 0 0/16px 16px}
+.directory-graph .graph-node {position:absolute;display:grid;gap:6px;width:200px;height:74px;text-align:left;justify-content:stretch;color:var(--vscode-foreground);background:var(--vscode-editor-background);border:1px solid var(--vscode-panel-border);border-radius:7px;padding:10px}
+.directory-graph .graph-node:hover {background:var(--vscode-list-hoverBackground)}
+.graph-node b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.graph-node small {color:var(--vscode-descriptionForeground)}
+.graph-values {width:100%;overflow-wrap:anywhere}
+.graph-values summary {cursor:pointer}

@@ -1,3 +1,4 @@
+import { allowsDependencies } from "./model"
 import * as v from "vscode"
 import { createSidebar } from "./sidebar"
 import { treeFiles, treePath } from "./treeFiles"
@@ -6,7 +7,7 @@ import { Installer } from "./installer"
 import * as fs from "node:fs/promises"
 import { join, basename, dirname, resolve, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
-import { Change, commit, exists, restore, read } from "./io"
+import { Change, commit, exists, restore, read, safe, run } from "./io"
 import { discardPlan } from "./discard"
 import {
   cmakeRevisionOf,
@@ -19,13 +20,12 @@ import {
 import {
   assertCmakeUnchanged,
   scopedPlan,
+  sourceDirectory,
   previewCmakeModel,
 } from "./generate"
 import { management, scopeFor, preferenceKeys, type Scope } from "./scope"
-import { applyConfig, formatCmake, verify } from "./engine"
+import { applyConfig, verify } from "./engine"
 import type { ApplyIntent, EngineHooks } from "./engine"
-import { isManagedCmake, renderCmake } from "./cmake"
-import type { CmakeModel } from "./cmake"
 import {
   buildWithCMakeTools,
   configuredBuildDirectory,
@@ -40,7 +40,7 @@ import {
   usageFor,
   packageCatalog,
 } from "./packages"
-import { Project, Options, pack, tools, envFolder, canFormatCmake } from "./model"
+import { Project, Options, pack, tools, envFolder } from "./model"
 import {
   scanCmakeGraph,
   normalizeGraphPath,
@@ -161,8 +161,7 @@ export function activate(ctx: v.ExtensionContext) {
     )
     p.buildPending = saved?.mode !== p.options.mode
     p.needsConfigure = !!ctx.workspaceState.get(key(root) + ".needsConfigure")
-    if (p.options.mode === "CMake" && p.options.preset && !p.cmake)
-      p.cmake = previewCmakeModel(p, p.options)
+
     if (!afterFailure && p.options.mode === "CMake" && p.existing) {
       const config = v.workspace.getConfiguration("cmake", v.Uri.file(root))
       const setting = config.get<string>("buildDirectory")?.replaceAll("${workspaceFolder}", () => root)
@@ -185,10 +184,10 @@ export function activate(ctx: v.ExtensionContext) {
         await initCmakeSyntax()
         const config = v.workspace.getConfiguration("cmake", v.Uri.file(root))
         let preferred: string | undefined
-        const sourceSetting = config
-          .get<string>("sourceDirectory")
-          ?.replaceAll("${workspaceFolder}", () => root)
+        const setting = config.get<string|string[]>("sourceDirectory")
+        const sourceSetting = typeof setting==="string" ? setting.replaceAll("${workspaceFolder}", () => root) : undefined
         if (sourceSetting) {
+          if(resolve(root,sourceSetting)===resolve(root) && config.inspect("sourceDirectory")?.workspaceValue) preferred="CMakeLists.txt"
           const sourcePath = normalizeGraphPath(root, sourceSetting)
           if (sourcePath)
             preferred = (await exists(join(root, sourcePath, "CMakeLists.txt")))
@@ -199,6 +198,7 @@ export function activate(ctx: v.ExtensionContext) {
           const cache = await read(join(p.actualBuild, "CMakeCache.txt")).catch(() => null)
           const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
           if (home) {
+            if (resolve(home)===resolve(root)) preferred="CMakeLists.txt"
             const sourcePath = normalizeGraphPath(root, home)
             if (sourcePath)
               preferred = sourcePath ? sourcePath + "/CMakeLists.txt" : "CMakeLists.txt"
@@ -210,10 +210,30 @@ export function activate(ctx: v.ExtensionContext) {
         if (storedBuild !== undefined) selection.build = storedBuild
         if (storedTest !== undefined) selection.test = storedTest
         const owned = ctx.workspaceState.get<string[]>(key(root) + ".ownedFiles") ?? []
-        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, preferred, owned)
+        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, preferred, owned, p.needsConfigure ? undefined : p.actualBuild)
+        const entry = p.cmakeGraph.selected.build
+        if (p.cmakeGraph.files.length) {
+          if (p.cmakeGraph.files.length > 1) p.linkBase=undefined
+          p.existing = true
+          if (entry !== "CMakeLists.txt" || p.cmakeGraph.files.length > 1) {
+            p.managed = false
+            p.cmakeRevision = undefined
+            p.formatted = false
+          }
+          if (entry && entry !== "CMakeLists.txt") {
+            p.cmake = undefined
+            p.linkBase = undefined
+          }
+          p.buildReady = !!entry && p.options.preset && ctx.workspaceState.get(key(root) + ".builtEntry") === entry
+          if (p.buildReady && !p.needsConfigure) {
+            const cache = await read(join(p.actualBuild ?? resolve(root,p.options.directory),"CMakeCache.txt"))
+            const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
+            p.buildReady = !!home && resolve(home) === resolve(root,sourceDirectory(p))
+          }
+        }
         // Drop stale selections instead of silently falling back to the root.
         if (selection.build && !p.cmakeGraph.selected.build)
-          await ctx.workspaceState.update(key(root) + ".buildEntry", undefined)
+          await ctx.workspaceState.update(key(root) + ".buildEntry", "")
         if (selection.test && !p.cmakeGraph.selected.test)
           await ctx.workspaceState.update(key(root) + ".testEntry", undefined)
         if (owned.some((file) => !p.cmakeGraph!.ownedFiles.includes(file)))
@@ -222,6 +242,7 @@ export function activate(ctx: v.ExtensionContext) {
             p.cmakeGraph.ownedFiles,
           )
       } catch (e) {
+        p.managed = false
         p.cmakeGraph = {
           files: [],
           nodes: [],
@@ -235,10 +256,11 @@ export function activate(ctx: v.ExtensionContext) {
         }
       }
     }
+    if (p.options.mode === "CMake" && p.options.preset && !p.existing && !p.cmake)
+      p.cmake = previewCmakeModel(p, p.options)
     p.snap = await exists(snapshot(root))
     p.canDiscard = !!ctx.workspaceState.get(key(root) + ".failedWrite") ||
-      (p.options.mode === "CMake" && !p.managed && isManagedCmake(p.cmakeSource ?? "") &&
-        await exists(join(root, ctx.workspaceState.get<string>(key(root) + ".backup") ?? "CMakeLists.txt.bak")))
+      !!ctx.workspaceState.get(key(root) + ".backup")
     p.env =
       (v.env.remoteName ? v.env.remoteName + " · " : "") +
       "Linux " +
@@ -266,22 +288,14 @@ export function activate(ctx: v.ExtensionContext) {
         "请先将子工程作为独立的工作区文件夹打开，以免 CMake Tools 配置父工程",
       )
     const k = key(p.root)
-    if (configure && o.mode === "CMake" && o.preset) {
-      const source = v.workspace.getConfiguration("cmake", v.Uri.file(p.root)).get<string>("sourceDirectory")
-      if (typeof source === "string" && source) {
-        const dir = source.replaceAll("${workspaceFolder}", () => p.root)
-        const selectedDir = p.cmakeGraph?.selected.build
-          ? resolve(p.root, dirname(p.cmakeGraph.selected.build))
-          : resolve(p.root)
-        if (!dir.includes("${") && resolve(p.root, dir) !== selectedDir)
-          throw Error(
-            "cmake.sourceDirectory 指向 " +
-              dir +
-              "，与当前选择的构建入口源目录 " +
-              selectedDir +
-              " 不一致。请先在 CMake 关系图中选择对应入口。",
-          )
-      }
+    if (configure && o.mode === "CMake" && p.cmakeGraph?.selected.build) {
+      if (intent.omitted?.has(join(sourceDirectory(p),"CMakePresets.json")))
+        throw Error("配置入口需要同步 Preset")
+      if (intent.omitted?.has(".vscode/settings.json"))
+        throw Error("配置入口需要同步工作区设置")
+      const selected = p.cmakeGraph.files.find(f => f.path === p.cmakeGraph?.selected.build)
+      if (!selected || createHash("sha256").update(await fs.readFile(join(p.root, selected.path))).digest("hex") !== selected.revision)
+        throw Error("生成入口已变化，请重新检测")
     }
     const previous = ctx.workspaceState.get<Options>(k)
     const presetFiles = ["CMakePresets.json", "CMakeUserPresets.json"]
@@ -300,6 +314,10 @@ export function activate(ctx: v.ExtensionContext) {
     if (intent.omitted?.has(".vscode/settings.json")) {
       const {clangd, tidy, format, args} = p.options
       o = { ...o, clangd, tidy, format, args }
+    }
+    if (!o.preset || o.mode !== "CMake") {
+      await ctx.workspaceState.update(k+".builtEntry",undefined)
+      p.buildReady=false
     }
     if (scope === "full") await ctx.workspaceState.update(k + ".verified", undefined)
     if (o.mode === "CMake" && scope !== "settings")
@@ -334,6 +352,10 @@ export function activate(ctx: v.ExtensionContext) {
         throw Error("应用期间 CMake 工程已变化，请重新检测")
       await ctx.workspaceState.update(k + ".verified", latest.cmakeRevision)
       latest.managed = true
+    }
+    if (configure && o.mode === "CMake" && o.preset && latest.cmakeGraph?.selected.build) {
+      await ctx.workspaceState.update(k + ".builtEntry", latest.cmakeGraph.selected.build)
+      latest.buildReady = true
     }
     await ctx.workspaceState.update(k + ".failedWrite", undefined)
     latest.canDiscard = false
@@ -391,34 +413,6 @@ export function activate(ctx: v.ExtensionContext) {
     }
     t.show()
   }
-  async function backupName(root: string) {
-    let name = "CMakeLists.txt.bak"
-    if (await exists(join(root, name))) {
-      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14)
-      name = "CMakeLists.txt.bak-" + stamp
-      let n = 1
-      while (await exists(join(root, name)))
-        name = "CMakeLists.txt.bak-" + stamp + "-" + n++
-    }
-    return name
-  }
-  function cmakeDynamics(model: CmakeModel) {
-    let count = 0
-    for (const target of model.targets)
-      for (const list of [
-        target.sources,
-        target.includes,
-        target.compileFeatures,
-        target.defines,
-        target.compileOptions,
-        target.linkOptions,
-        target.links,
-      ])
-        count += list.filter((x) => x.dynamic).length
-    for (const entry of model.pkgConfig)
-      count += entry.modules.filter((x) => x.dynamic).length
-    return count
-  }
   async function action(m: any) {
     let root = project?.root ?? roots()[0]
     if (m.type === "scan" && roots().includes(m.root)) root = m.root
@@ -439,7 +433,7 @@ export function activate(ctx: v.ExtensionContext) {
         ? { ...project, managed: false }
         : project
     const state = management(p, o)
-    if (state !== "managed" &&
+    if ((state !== "managed" || !allowsDependencies(p)) &&
         (m.type === "editLinks" || (m.type === "apt" && m.link) || m.type === "apply"))
       throw Error("请先完成 CMake 托管，再管理项目依赖")
     if ((m.type === "preview" || m.type === "validate") && (o.mode === "CMake" || o.mode === "Manual") && state === "browse") {
@@ -453,12 +447,12 @@ export function activate(ctx: v.ExtensionContext) {
         const k = key(root)
         const {plan, restored, rollback} = await discardPlan(
           originalProject, snapshot(root), !!ctx.workspaceState.get(k + ".failedWrite"),
-          ctx.workspaceState.get<string>(k + ".backup"),
+          ctx.workspaceState.get<string>(k + ".backup") ?? null,
         )
         checkEditors(root, plan.map(c => c.file))
         await commit(root, plan)
         const cancelTakeover = originalProject.options.mode === "CMake" &&
-          originalProject.options.preset && !originalProject.managed
+          originalProject.options.preset && !originalProject.managed && !originalProject.buildReady
         if (rollback || restored || cancelTakeover) {
           const previous = rollback
             ? ctx.workspaceState.get<Options>(k + ".before")
@@ -473,6 +467,7 @@ export function activate(ctx: v.ExtensionContext) {
           if (rollback) await fs.rm(snapshot(root), { force: true })
         }
         await ctx.workspaceState.update(k + ".mode", undefined)
+        if(rollback) await ctx.workspaceState.update(k+".builtEntry",undefined)
         preview = []
         project = await scan(root)
         void send("project", project)
@@ -514,9 +509,32 @@ export function activate(ctx: v.ExtensionContext) {
         }
         break
       }
+      case "openScript": {
+        if(!p.cmakeGraph?.files.some(f=>f.path===m.file)) throw Error("此文件不在当前工程内")
+        await v.window.showTextDocument(v.Uri.file(await safe(root,m.file)),{viewColumn:v.ViewColumn.Beside})
+        break
+      }
+      case "runTests": {
+        const entry = p.cmakeGraph?.selected.test
+        if (!entry || p.options.targetEnv && p.options.targetEnv !== "native" || o.targetEnv && o.targetEnv !== "native")
+          throw Error("请选择已配置的本机测试入口")
+        const source = resolve(root,dirname(entry))
+        const preset = await firstConfigurePreset(source,"cpp-plus")
+        const choices = new Set([p.actualBuild,preset?.binaryDir,resolve(root,o.directory),join(source,"build")])
+        for (const dir of choices) {
+          if (!dir) continue
+          const cache = await read(join(dir,"CMakeCache.txt"))
+          const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
+          if (!home || resolve(home) !== source) continue
+          if (!(await exists(join(dir,"CTestTestfile.cmake")))) throw Error("此入口没有注册 CTest 测试")
+          if (!(await dialog("运行该工程注册的测试？","运行测试",dir))) return
+          await run(dir,"ctest",["-C",o.build,"--output-on-failure","--no-tests=error"],600000,{},log.write)
+          return
+        }
+        throw Error("请先将测试入口用作生成入口并配置，再运行测试")
+      }
       case "localEdit": {
-        if ((project.cmakeGraph?.files.length ?? 0) > 1)
-          throw Error("多文件工程的局部写入暂未开放，当前仅只读展示")
+        if (m.root !== root || project.managed) throw Error("工程已切换，请重新选择文件")
         const file = String(m.file ?? "")
         const graphFile = project.cmakeGraph?.files.find((f) => f.path === file)
         if (!graphFile || !normalizeGraphPath(root, file))
@@ -526,12 +544,30 @@ export function activate(ctx: v.ExtensionContext) {
         if (!owned.includes(file))
           throw Error("尚未授权修改此文件，请先勾选托管该文件")
         checkEditors(root, [file])
-        const current = (await read(join(root, ...file.split("/")))) ?? ""
+        const current = (await read(await safe(root, file))) ?? ""
         if (createHash("sha256").update(current).digest("hex") !== graphFile.revision)
           throw Error("文件在扫描后已被修改，请重新检测")
+        if (current.includes("# cpp-plus dependencies begin") && m.edit?.op?.endsWith("Link"))
+          throw Error("请在项目依赖页管理依赖区块中的链接")
         const next = await applyLocalEdit(current, m.edit as LocalEdit)
         if (next !== current) {
+          const node = project.cmakeGraph?.nodes.find(n => n.path === file)
+          const shared = node?.build && node.test ? "生成和测试共享此文件。 " : ""
+          const id = randomBytes(8).toString("hex")
+          const uri = (name: string, text:string) => {
+            const u = v.Uri.from({scheme:"cppplus",path:"/"+id+"/"+name+"/"+file})
+            docs.set(u.toString(), text)
+            return u
+          }
+          await v.commands.executeCommand("vscode.diff",uri("before", current),uri("after", next),
+            file + " · 变更预览",{viewColumn:v.ViewColumn.Beside,preview:true})
+          const choice = await v.window.showInformationMessage(shared + "应用 " + file + " 的变更？","应用更改","取消")
+          if (choice !== "应用更改") return
           const k = key(root)
+          if (!v.workspace.isTrusted || !roots().includes(root) ||
+              !ctx.workspaceState.get<string[]>(k+".ownedFiles")?.includes(file))
+            throw Error("文件授权已变化")
+          checkEditors(root,[file])
           const previous = ctx.workspaceState.get<Options>(k)
           await commit(
             root,
@@ -541,8 +577,10 @@ export function activate(ctx: v.ExtensionContext) {
           await ctx.workspaceState.update(k + ".before", previous ?? null)
         }
         log("已局部修改 " + file)
+        preview = []
+        await ctx.workspaceState.update(key(root)+".needsConfigure",true)
         project = await scan(root)
-        void send("project", project)
+        void send("localResult", project)
         break
       }
       case "preview": {
@@ -556,90 +594,6 @@ export function activate(ctx: v.ExtensionContext) {
             after: c.after?.slice(0, 9000),
           })),
         )
-        break
-      }
-      case "format": {
-        if (!canFormatCmake(p, o))
-          throw Error("请先选择 CMake 并勾选「由插件管理 CMake」，仅未格式化的现有工程可转换。")
-        checkEditors(root)
-        if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
-        await assertCmakeUnchanged(p)
-        let generated: string
-        try {
-          generated = renderCmake(p.cmake)
-        } catch (e) {
-          throw Error(
-            "生成 CMakeLists.txt 失败：" +
-              (e instanceof Error ? e.message : String(e)),
-          )
-        }
-        const unsupported = p.cmake.unsupported ?? []
-        const dynamic = cmakeDynamics(p.cmake)
-        const detail = [
-          "将按受管规范格式重新生成 CMakeLists.txt（" +
-            generated.split("\n").length +
-            " 行），并在首行加入受管标记。",
-          "新文件包含 " +
-            p.cmake.targets.length +
-            " 个目标、" +
-            p.cmake.packages.length +
-            " 个 find_package 声明。",
-          unsupported.length
-            ? "以下 " +
-              unsupported.length +
-              " 条命令/写法未识别，不会写入新文件：\n" +
-              [
-                ...new Set(
-                  unsupported.map(
-                    (x) => x.command + (x.reason ? "（" + x.reason + "）" : ""),
-                  ),
-                ),
-              ]
-                .slice(0, 12)
-                .join("、")
-            : "未发现未识别的 CMake 命令。",
-          dynamic > 0
-            ? "另有 " +
-              dynamic +
-              " 个变量/生成表达式条目无法静态确定，不会写入新文件。"
-            : "",
-          p.cmake.targets.length
-            ? ""
-            : "没有识别到 add_executable / add_library 目标；生成后的文件暂无构建目标，请确认后再接管。",
-          "保留备份后可在工程根目录找回原文件。格式化后还需通过「应用并验证」才能托管。",
-        ]
-          .filter(Boolean)
-          .join("\n\n")
-        const choice = await v.window.showWarningMessage(
-          "生成格式化 CMakeLists.txt？",
-          { modal: true, detail },
-          "保留备份并生成",
-          "直接生成",
-        )
-        if (!choice) return
-        const backup =
-          choice === "保留备份并生成" ? await backupName(root) : null
-        preview = []
-        try {
-          checkEditors(root)
-          const k = key(root)
-          const previous = ctx.workspaceState.get<Options>(k)
-          await ctx.workspaceState.update(k + ".verified", undefined)
-          const changes = await formatCmake(p, snapshot(root), log, backup)
-          await ctx.workspaceState.update(k + ".backup", backup ?? undefined)
-          await ctx.workspaceState.update(k + ".failedWrite", undefined)
-          if (changes.length) {
-            await ctx.workspaceState.update(k + ".before", previous ?? null)
-          }
-          await ctx.workspaceState.update(k, { ...p.options, mode: o.mode, preset: o.preset })
-          project = await scan(root)
-          log("已格式化 CMakeLists.txt，尚未托管 · " + root)
-        } catch (e) {
-          project = await scan(root)
-          void send("failed", project)
-          throw e
-        }
-        void send("project", project)
         break
       }
       case "diff": {
@@ -711,7 +665,7 @@ export function activate(ctx: v.ExtensionContext) {
       }
       case "verify": {
         const latest = await scan(root, false, undefined, true)
-        if (latest.managed && latest.needsConfigure) {
+        if ((latest.managed || latest.buildReady) && latest.needsConfigure) {
           project = await apply(latest, latest.options, "full")
           void send("project", project)
           break
@@ -744,6 +698,7 @@ export function activate(ctx: v.ExtensionContext) {
           return
         checkEditors(root)
         await restore(root, snapshot(root))
+        await ctx.workspaceState.update(key(root)+".builtEntry",undefined)
         await ctx.workspaceState.update(key(root) + ".failedWrite", undefined)
         await ctx.workspaceState.update(key(root) + ".verified", undefined)
         await ctx.workspaceState.update(key(root) + ".mode", undefined)
@@ -902,6 +857,7 @@ export function activate(ctx: v.ExtensionContext) {
   let latestCatalog = 0
   async function dispatch(m: any) {
     if (m.type === "selectEntry") {
+      if (busy) return
       const p = project
       if (!p || p.root !== m.root || !roots().includes(m.root) || !v.workspace.isTrusted)
         return
@@ -915,8 +871,6 @@ export function activate(ctx: v.ExtensionContext) {
       const k = key(p.root) + (m.role === "build" ? ".buildEntry" : ".testEntry")
       // An explicit empty string records "user cleared this entry" and must
       // prevent auto-preselection from bringing it back on the next scan.
-      await ctx.workspaceState.update(k, m.file ?? "")
-      if (busy) return
       busy = true
       void send("busy", true)
       try {
@@ -927,15 +881,23 @@ export function activate(ctx: v.ExtensionContext) {
         if (storedTest !== undefined) selection.test = storedTest
         const owned =
           ctx.workspaceState.get<string[]>(key(p.root) + ".ownedFiles") ?? []
+        selection[m.role as EntryRole] = m.file ?? ""
         const graph = await scanCmakeGraph(
           p.root,
           m.options ?? p.options,
           selection,
-          undefined,
+          m.role === "test" ? p.cmakeGraph?.selected.build : undefined,
           owned,
+          m.role==="test" && !p.needsConfigure ? p.actualBuild : undefined,
         )
-        project = { ...p, cmakeGraph: graph }
-        void send("graphState", { root: p.root, graph })
+        await ctx.workspaceState.update(k, m.file ?? "")
+        const changed = p.cmakeGraph?.selected.build !== graph.selected.build
+        if (changed) {
+          preview = []
+          await ctx.workspaceState.update(key(p.root) + ".builtEntry", undefined)
+        }
+        project = { ...p, cmakeGraph: graph, ...(changed ? { buildReady: false, actualBuild: undefined } : {}) }
+        void send("graphState", { root: p.root, graph, changed })
       } catch (e) {
         void v.window.showErrorMessage(e instanceof Error ? e.message : String(e))
       } finally {
@@ -966,6 +928,14 @@ export function activate(ctx: v.ExtensionContext) {
         await ctx.workspaceState.update(key(m.root) + ".mode", m.mode)
         updateMode(m.mode)
         preview = []
+        if (m.mode==="CMake" && !project.cmakeGraph && !busy) {
+          const p=project
+          const fresh=await scan(p.root)
+          if (project===p && selectedMode(p.root)==="CMake") {
+            project=fresh
+            void send("localResult",fresh)
+          }
+        }
       }
       return
     }
@@ -1127,6 +1097,16 @@ export function activate(ctx: v.ExtensionContext) {
     web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; font-src ${web.cspSource}; script-src 'nonce-${nonce}'"><link rel="stylesheet" href="${uri("web.css")}"></head><body><div id="root"></div><script nonce="${nonce}" src="${uri("web.js")}"></script></body></html>`
   }
   register("open", () => open())
+  for (const role of ["build","test"] as const)
+    register(role === "build" ? "pickBuild" : "pickTest",async()=>{
+      const p=project
+      if (!p?.cmakeGraph || busy) return
+      const choice=await v.window.showQuickPick([
+        ...p.cmakeGraph.files.map(f=>({label:f.path,description:f.hasProject?"入口候选":"子目录",file:f.path})),
+        {label:"取消选择",description:"",file:""},
+      ],{title:role==="build"?"选择生成入口":"选择测试入口"})
+      if (choice && p===project) await dispatch({type:"selectEntry",root:p.root,role,file:choice.file||null})
+    })
   register("tools", () => open("tools"))
   register("extensions", () => open("extensions"))
   for (const cmd of ["verify", "undo", "batch"])

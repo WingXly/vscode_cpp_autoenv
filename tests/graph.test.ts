@@ -23,7 +23,7 @@ test("WASM 解析保留嵌套 if 分支、注释与非 ASCII 范围", async () =
     "if(A AND B)",
     '  add_executable(app "a b.cpp")',
     "elseif(NOT A)",
-    "  message(\"中文\")",
+    '  message("中文")',
     "else()",
     "  add_library(lib STATIC lib.cpp)",
     "endif()",
@@ -34,14 +34,21 @@ test("WASM 解析保留嵌套 if 分支、注释与非 ASCII 范围", async () =
   const block = syntax.nodes.find((n) => n.kind === "if")
   assert.ok(block && block.kind === "if")
   assert.equal(block.branches.length, 3)
-  assert.deepEqual(block.branches.map((b) => b.condition?.map((a) => a.value)), [
-    ["A", "AND", "B"],
-    ["NOT", "A"],
-    undefined,
-  ])
+  assert.deepEqual(
+    block.branches.map((b) => b.condition?.map((a) => a.value)),
+    [["A", "AND", "B"], ["NOT", "A"], undefined],
+  )
   assert.equal(block.branches[2].nodes[0].kind, "command")
-  assert.equal(text.slice(block.range[0], block.range[1]).endsWith("endif()"), true)
-  assert.equal(text.slice(block.branches[1].range[0], block.branches[1].range[1]).includes("中文"), true)
+  assert.equal(
+    text.slice(block.range[0], block.range[1]).endsWith("endif()"),
+    true,
+  )
+  assert.equal(
+    text
+      .slice(block.branches[1].range[0], block.branches[1].range[1])
+      .includes("中文"),
+    true,
+  )
 })
 
 test("条件求值区分成立、不成立与未知", () => {
@@ -52,30 +59,47 @@ test("条件求值区分成立、不成立与未知", () => {
     ["X", "ok"],
   ])
   const targets = new Set(["app"])
-  assert.equal(evaluateCondition([arg("ON"), arg("AND"), arg("DEFINED"), arg("NAME")], vars, targets), true)
-  assert.equal(evaluateCondition([arg("OFF"), arg("OR"), arg("TARGET"), arg("app")], vars, targets), true)
+  assert.equal(
+    evaluateCondition(
+      [arg("ON"), arg("AND"), arg("DEFINED"), arg("NAME")],
+      vars,
+      targets,
+    ),
+    true,
+  )
+  assert.equal(
+    evaluateCondition(
+      [arg("OFF"), arg("OR"), arg("TARGET"), arg("app")],
+      vars,
+      targets,
+    ),
+    true,
+  )
   assert.equal(evaluateCondition([arg("NOT"), arg("OFF")], vars, targets), true)
-  assert.equal(evaluateCondition([arg("NAME"), arg("STREQUAL"), arg("other")], vars, targets), false)
+  assert.equal(
+    evaluateCondition(
+      [arg("NAME"), arg("STREQUAL"), arg("other")],
+      vars,
+      targets,
+    ),
+    false,
+  )
   // Constants must not be looked up as unset variables.
   assert.equal(evaluateCondition([arg("TRUE")], vars, targets), true)
   assert.equal(evaluateCondition([arg("OFF")], vars, targets), false)
   // Quoted variable references are expanded before string comparison.
   assert.equal(
-    evaluateCondition([arg("${X}", true), arg("STREQUAL"), arg("ok", true)], vars, targets),
+    evaluateCondition(
+      [arg("${X}", true), arg("STREQUAL"), arg("ok", true)],
+      vars,
+      targets,
+    ),
     true,
   )
   // Parentheses and AND-before-OR precedence.
   assert.equal(
     evaluateCondition(
-      [
-        arg("("),
-        arg("A"),
-        arg("OR"),
-        arg("B"),
-        arg(")"),
-        arg("AND"),
-        arg("C"),
-      ],
+      [arg("("), arg("A"), arg("OR"), arg("B"), arg(")"), arg("AND"), arg("C")],
       new Map([
         ["A", "true"],
         ["B", "false"],
@@ -88,9 +112,26 @@ test("条件求值区分成立、不成立与未知", () => {
   // Unsupported expressions remain unknown; an undefined top-level variable
   // follows CMake's false semantics instead.
   assert.equal(evaluateCondition([arg("UNKNOWN")], vars, targets), false)
-  assert.equal(evaluateCondition([arg("EXISTS"), arg("/tmp/x")], vars, targets), "unknown")
-  assert.equal(evaluateCondition([arg("ON"), arg("AND"), arg("EXISTS"), arg("/tmp/x")], vars, targets), "unknown")
-  assert.equal(evaluateCondition([arg("OFF"), arg("AND"), arg("EXISTS"), arg("/tmp/x")], vars, targets), false)
+  assert.equal(
+    evaluateCondition([arg("EXISTS"), arg("/tmp/x")], vars, targets),
+    "unknown",
+  )
+  assert.equal(
+    evaluateCondition(
+      [arg("ON"), arg("AND"), arg("EXISTS"), arg("/tmp/x")],
+      vars,
+      targets,
+    ),
+    "unknown",
+  )
+  assert.equal(
+    evaluateCondition(
+      [arg("OFF"), arg("AND"), arg("EXISTS"), arg("/tmp/x")],
+      vars,
+      targets,
+    ),
+    false,
+  )
 })
 
 test("多入口共享节点、条件边与失效入口不退回根目录", async () => {
@@ -129,17 +170,26 @@ test("多入口共享节点、条件边与失效入口不退回根目录", async
       targetEnv: "native",
       compiler: "GCC",
     } as any
-    const graph = await scanCmakeGraph(root, options, {}, "examples/app/CMakeLists.txt")
+    const graph = await scanCmakeGraph(
+      root,
+      options,
+      {},
+      "examples/app/CMakeLists.txt",
+    )
     assert.equal(graph.selected.build, "examples/app/CMakeLists.txt")
     assert.equal(graph.files.length, 3)
     const lib = graph.nodes.find((n) => n.path === "lib/CMakeLists.txt")
     assert.equal(lib?.build, "on")
     const edge = graph.edges.find((e) => e.to === "lib/CMakeLists.txt")
     assert.equal(edge?.status, "on")
-    const offEdge = graph.edges.find((e) => e.to === "examples/off/CMakeLists.txt")
+    const offEdge = graph.edges.find(
+      (e) => e.to === "examples/off/CMakeLists.txt",
+    )
     assert.ok(!offEdge || offEdge.status === "off")
 
-    const bad = await scanCmakeGraph(root, options, { build: "deleted/CMakeLists.txt" })
+    const bad = await scanCmakeGraph(root, options, {
+      build: "deleted/CMakeLists.txt",
+    })
     assert.equal(bad.selected.build, undefined)
     assert.ok(bad.diagnostics.some((d) => d.includes("已失效")))
   } finally {
@@ -150,8 +200,9 @@ test("多入口共享节点、条件边与失效入口不退回根目录", async
 test("局部编辑只改目标范围，保留其他分支与注释", async () => {
   const text = [
     "project(app CXX)",
-    "if(DEBUG)",
     "  add_executable(app main.cpp)",
+    "if(DEBUG)",
+    "  # keep this comment",
     "else()",
     "  add_executable(other release.cpp)",
     "endif()",
@@ -184,7 +235,10 @@ test("局部编辑只改目标范围，保留其他分支与注释", async () =>
     target: "app",
     value: "fmt::fmt",
   })
-  assert.equal(removed, text.replace("target_link_libraries(app PRIVATE fmt::fmt)\n", ""))
+  assert.equal(
+    removed,
+    text.replace("target_link_libraries(app PRIVATE fmt::fmt)\n", ""),
+  )
 })
 
 test("入口通过变量的上级目录调用仍能建立关系", async () => {
@@ -208,14 +262,22 @@ test("入口通过变量的上级目录调用仍能建立关系", async () => {
     )
     const graph = await scanCmakeGraph(
       root,
-      { build: "Debug", directory: "build", targetEnv: "native", compiler: "GCC" } as any,
+      {
+        build: "Debug",
+        directory: "build",
+        targetEnv: "native",
+        compiler: "GCC",
+      } as any,
       {},
       "examples/app/CMakeLists.txt",
     )
     const edge = graph.edges.find((e) => e.to === "CMakeLists.txt")
     assert.equal(edge?.from, "examples/app/CMakeLists.txt")
     assert.equal(edge?.status, "on")
-    assert.equal(graph.nodes.find((n) => n.path === "CMakeLists.txt")?.build, "on")
+    assert.equal(
+      graph.nodes.find((n) => n.path === "CMakeLists.txt")?.build,
+      "on",
+    )
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
@@ -228,7 +290,12 @@ test("条件常量、引号展开、括号优先级与未知 else 在关系图�
       (n) => n.kind === "if",
     )
     assert.ok(block && block.kind === "if")
-    const vars = new Map<string, string | undefined>([["A", "true"], ["B", "false"], ["C", "false"], ["X", "ok"]])
+    const vars = new Map<string, string | undefined>([
+      ["A", "true"],
+      ["B", "false"],
+      ["C", "false"],
+      ["X", "ok"],
+    ])
     return evaluateCondition(block.branches[0].condition ?? [], vars, new Set())
   }
   assert.equal(expr("TRUE"), true)
@@ -242,7 +309,10 @@ test("条件常量、引号展开、括号优先级与未知 else 在关系图�
     for (const name of ["lib", "off", "u", "e"])
       await fs.mkdir(join(root, name), { recursive: true })
     for (const name of ["lib", "off", "u", "e"])
-      await fs.writeFile(join(root, name, "CMakeLists.txt"), `project(${name} CXX)\n`)
+      await fs.writeFile(
+        join(root, name, "CMakeLists.txt"),
+        `project(${name} CXX)\n`,
+      )
     await fs.writeFile(
       join(root, "CMakeLists.txt"),
       [
@@ -262,7 +332,12 @@ test("条件常量、引号展开、括号优先级与未知 else 在关系图�
     )
     const graph = await scanCmakeGraph(
       root,
-      { build: "Debug", directory: "build", targetEnv: "native", compiler: "GCC" } as any,
+      {
+        build: "Debug",
+        directory: "build",
+        targetEnv: "native",
+        compiler: "GCC",
+      } as any,
       {},
       "CMakeLists.txt",
     )
@@ -275,4 +350,127 @@ test("条件常量、引号展开、括号优先级与未知 else 在关系图�
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
+})
+
+test("比较字面量、数字和逻辑运算遵循 CMake 语义", async () => {
+  await initCmakeSyntax()
+  for (const [expr, want] of [
+    ["GCC STREQUAL Clang", false],
+    ["PORT STREQUAL TEMPLATE", true],
+    ["TRUE OR FALSE AND FALSE", false],
+    ['"abc"', false],
+    ["2", true],
+    ["(TRUE OR FALSE) AND FALSE", false],
+  ] as const) {
+    const node = parseCmakeSyntax("if(" + expr + ")\nendif()\n").nodes[0]
+    assert.ok(node.kind === "if")
+    assert.equal(
+      evaluateCondition(node.args, new Map([["PORT", "TEMPLATE"]])),
+      want,
+      expr,
+    )
+  }
+})
+test("局部编辑保护条件、别名、接口、注释及旧式链接", async () => {
+  const edit = { op: "addLink" as const, target: "app", value: "m" }
+  await assert.rejects(
+    applyLocalEdit("if(X)\nadd_library(app STATIC a.c)\nendif()\n", edit),
+  )
+  await assert.rejects(applyLocalEdit("add_library(app ALIAS vendor)\n", edit))
+  assert.equal(
+    await applyLocalEdit("add_library(app INTERFACE) # header\r\n", edit),
+    "add_library(app INTERFACE) # header\r\ntarget_link_libraries(app INTERFACE m)\r\n",
+  )
+  assert.match(
+    await applyLocalEdit(
+      "add_executable(app a.c)\ntarget_link_libraries(app dl)\n",
+      edit,
+    ),
+    /target_link_libraries\(app m\)/,
+  )
+})
+
+test("未知分支合并与不同入口的共享目录", async (t) => {
+  const root = await fs.mkdtemp(join(tmpdir(), "graph-roles-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  for (const dir of ["app", "lib", "tests", "other", "app/build"]) {
+    await fs.mkdir(join(root, dir), { recursive: true })
+    await fs.writeFile(join(root, dir, "CMakeLists.txt"), "")
+  }
+  await fs.writeFile(
+    join(root, "app", "CMakeLists.txt"),
+    [
+      "project(app)",
+      "if(EXISTS x)",
+      "set(A ON)",
+      "set(B ON)",
+      "elseif(FALSE)",
+      "set(A OFF)",
+      "else()",
+      "set(A ON)",
+      "endif()",
+      "if(A)",
+      "add_subdirectory(../lib lib)",
+      "endif()",
+      "if(B)",
+      "add_subdirectory(../other other)",
+      "endif()",
+    ].join("\n") + "\n",
+  )
+  await fs.writeFile(
+    join(root, "tests", "CMakeLists.txt"),
+    "project(tests)\nadd_subdirectory(../lib lib)\n",
+  )
+  const graph = await scanCmakeGraph(
+    root,
+    { directory: "app/build" } as any,
+    { test: "tests/CMakeLists.txt" },
+    "app/CMakeLists.txt",
+  )
+  assert.equal(graph.files.length, 4)
+  const lib = graph.nodes.filter((n) => n.path === "lib/CMakeLists.txt")
+  assert.equal(lib.length, 1)
+  assert.equal(lib[0].build, "on")
+  assert.equal(lib[0].test, "on")
+  assert.equal(
+    graph.nodes.find((n) => n.path === "other/CMakeLists.txt")?.build,
+    "unknown",
+  )
+})
+test("源文件和头文件路径局部修改后可回滚，拒绝写入过期版本", async (t) => {
+  const { commit, restore } = await import("../src/io")
+  const root = await fs.mkdtemp(join(tmpdir(), "graph-edit-"))
+  t.after(() => fs.rm(root, { recursive: true, force: true }))
+  const file = "CMakeLists.txt",
+    snapshot = join(root, "snapshot.json")
+  const before = "# 项目 🛠\r\nadd_library(core STATIC a.c) # note\r\n"
+  await fs.writeFile(join(root, file), before)
+  const src = await applyLocalEdit(before, {
+    op: "addSource",
+    target: "core",
+    value: "lib/b.c",
+  })
+  const after = await applyLocalEdit(src, {
+    op: "addInclude",
+    target: "core",
+    value: "include dir",
+  })
+  assert.ok(
+    after.includes(
+      'a.c "lib/b.c") # note\r\ntarget_include_directories(core PRIVATE "include dir")',
+    ),
+  )
+  assert.equal(
+    await applyLocalEdit(after, {
+      op: "removeInclude",
+      target: "core",
+      value: "include dir",
+    }),
+    src,
+  )
+  const changes = [{ file, before, after }]
+  await commit(root, changes, snapshot)
+  await assert.rejects(commit(root, changes, snapshot))
+  await restore(root, snapshot)
+  assert.equal(await fs.readFile(join(root, file), "utf8"), before)
 })
