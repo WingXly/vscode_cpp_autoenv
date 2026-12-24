@@ -107,7 +107,7 @@ export type EngineHooks = {
   ) => Promise<string | void>
   build?: (p: Project, o: Options, log: Log) => Promise<void>
 }
-export type ApplyIntent = PlanIntent & { scope?: Scope }
+export type ApplyIntent = PlanIntent & { scope?: Scope; omitted?: ReadonlySet<string> }
 
 const ELF_MACHINE_NAMES: Record<number, string> = {
   3: "x86",
@@ -396,8 +396,10 @@ export async function applyConfig(
 ) {
   const run = runner(log)
   if (intent.scope === "none") return []
+  const include = (c: {file: string}) => !intent.omitted?.has(c.file)
   if (intent.scope === "settings") {
     const plan = await scopedPlan(p, o, intent.scope, intent)
+    plan.changes = plan.changes.filter(include)
     hooks.beforeCommit?.(plan.changes.map(c => c.file))
     await commit(p.root, plan.changes, snapshot)
     if (plan.changes.length) await hooks.onCommitted?.()
@@ -412,6 +414,7 @@ export async function applyConfig(
   const systemOnly = delta && !delta.ports.length && delta.libs.every(lib => lib.startsWith("PkgConfig::"))
   await preflight(p, systemOnly ? { ...o, useVcpkg: false, ports: [] } : o, !!delta)
   const plan = scoped || await planFor(p, o, intent)
+  plan.changes = plan.changes.filter(include)
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
@@ -482,7 +485,7 @@ export async function applyConfig(
       await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))
       actualBuild = join(root, o.directory)
     }
-    if (actualBuild) {
+    if (actualBuild && !intent.omitted?.has(".vscode/settings.json")) {
       const firstWrite = !changes.length
       await syncBuildDirectory(
         root,
@@ -560,7 +563,7 @@ export async function applyConfig(
     if (o.target && !p.targets.some((t) => t.name === o.target))
       throw Error("找不到选定目标 " + o.target)
   } else if (o.mode === "Make") {
-    if (p.versions.bear) {
+    if (p.versions.bear && !intent.omitted?.has("compile_commands.json")) {
       log("Bear 正在捕获 make -B 的完整编译命令…")
       await safe(root, "compile_commands.json")
       const staging = ".vscode/bear-" + Date.now() + ".json"
@@ -595,7 +598,7 @@ export async function applyConfig(
       }
       const latest = await planFor(p, o)
       const launch = latest.changes.filter(
-        (c) => c.file === ".vscode/launch.json",
+        (c) => c.file === ".vscode/launch.json" && include(c),
       )
       await commit(root, launch, snapshot, changes)
     } else if (!(await exists(db)))

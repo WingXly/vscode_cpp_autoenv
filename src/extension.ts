@@ -6,7 +6,8 @@ import { Installer } from "./installer"
 import * as fs from "node:fs/promises"
 import { join, basename, resolve, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
-import { Change, exists, restore, read } from "./io"
+import { Change, commit, exists, restore, read } from "./io"
+import { discardPlan } from "./discard"
 import {
   cmakeRevisionOf,
   discover,
@@ -23,7 +24,7 @@ import {
 import { management, scopeFor, preferenceKeys, type Scope } from "./scope"
 import { applyConfig, formatCmake, verify } from "./engine"
 import type { ApplyIntent, EngineHooks } from "./engine"
-import { renderCmake } from "./cmake"
+import { isManagedCmake, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
   buildWithCMakeTools,
@@ -172,6 +173,9 @@ export function activate(ctx: v.ExtensionContext) {
       }
     }
     p.snap = await exists(snapshot(root))
+    p.canDiscard = !!ctx.workspaceState.get(key(root) + ".failedWrite") ||
+      (p.options.mode === "CMake" && !p.managed && isManagedCmake(p.cmakeSource ?? "") &&
+        await exists(join(root, ctx.workspaceState.get<string>(key(root) + ".backup") ?? "CMakeLists.txt.bak")))
     p.env =
       (v.env.remoteName ? v.env.remoteName + " · " : "") +
       "Linux " +
@@ -199,6 +203,14 @@ export function activate(ctx: v.ExtensionContext) {
         "请先将子工程作为独立的工作区文件夹打开，以免 CMake Tools 配置父工程",
       )
     const k = key(p.root)
+    if (configure && o.mode === "CMake" && o.preset) {
+      const source = v.workspace.getConfiguration("cmake", v.Uri.file(p.root)).get<string>("sourceDirectory")
+      if (typeof source === "string" && source) {
+        const dir = source.replaceAll("${workspaceFolder}", () => p.root)
+        if (!dir.includes("${") && resolve(p.root, dir) !== resolve(p.root))
+          throw Error("cmake.sourceDirectory 指向 " + dir + "，与 cpp-plus 预设所在目录 " + p.root + " 不一致。请打开实际构建的子工程，或将源码目录设为工作区根目录。")
+      }
+    }
     const previous = ctx.workspaceState.get<Options>(k)
     const presetFiles = ["CMakePresets.json", "CMakeUserPresets.json"]
     const readPresets = () => Promise.all(presetFiles.map(file => read(join(p.root, file))))
@@ -208,9 +220,15 @@ export function activate(ctx: v.ExtensionContext) {
     const changes = await applyConfig(p, o, snapshot(p.root), log, { ...intent, scope }, {
       ...hooks,
       beforeCommit: files => checkEditors(p.root, files),
-      onCommitted: () =>
-        ctx.workspaceState.update(k + ".before", previous ?? null),
+      onCommitted: async () => {
+        await ctx.workspaceState.update(k + ".before", previous ?? null)
+        await ctx.workspaceState.update(k + ".failedWrite", true)
+      },
     })
+    if (intent.omitted?.has(".vscode/settings.json")) {
+      const {clangd, tidy, format, args} = p.options
+      o = { ...o, clangd, tidy, format, args }
+    }
     if (scope === "full") await ctx.workspaceState.update(k + ".verified", undefined)
     if (o.mode === "CMake" && scope !== "settings")
       await ctx.workspaceState.update(k + ".needsConfigure", scope === "dependencies")
@@ -245,6 +263,8 @@ export function activate(ctx: v.ExtensionContext) {
       await ctx.workspaceState.update(k + ".verified", latest.cmakeRevision)
       latest.managed = true
     }
+    await ctx.workspaceState.update(k + ".failedWrite", undefined)
+    latest.canDiscard = false
     return latest
   }
   async function dialog(message: string, label: string, detail?: string) {
@@ -357,6 +377,35 @@ export function activate(ctx: v.ExtensionContext) {
     }
     const scope = () => scopeFor(p, o, m.cmake)
     switch (m.type) {
+      case "discard": {
+        const k = key(root)
+        const {plan, restored, rollback} = await discardPlan(
+          originalProject, snapshot(root), !!ctx.workspaceState.get(k + ".failedWrite"),
+          ctx.workspaceState.get<string>(k + ".backup"),
+        )
+        checkEditors(root, plan.map(c => c.file))
+        await commit(root, plan)
+        const cancelTakeover = originalProject.options.mode === "CMake" &&
+          originalProject.options.preset && !originalProject.managed
+        if (rollback || restored || cancelTakeover) {
+          const previous = rollback
+            ? ctx.workspaceState.get<Options>(k + ".before")
+            : ctx.workspaceState.get<Options>(k)
+          await ctx.workspaceState.update(k, restored || cancelTakeover
+            ? { ...(previous ?? originalProject.options), preset: false }
+            : previous ?? undefined)
+          await ctx.workspaceState.update(k + ".verified", undefined)
+          await ctx.workspaceState.update(k + ".needsConfigure", undefined)
+          await ctx.workspaceState.update(k + ".failedWrite", undefined)
+          if (restored) await ctx.workspaceState.update(k + ".backup", undefined)
+          if (rollback) await fs.rm(snapshot(root), { force: true })
+        }
+        await ctx.workspaceState.update(k + ".mode", undefined)
+        preview = []
+        project = await scan(root)
+        void send("project", project)
+        break
+      }
       case "editLinks": {
         if (p.existing && !p.managed && !p.linkBase)
           throw Error("此手写工程不能安全地自动改写链接")
@@ -474,6 +523,8 @@ export function activate(ctx: v.ExtensionContext) {
           const previous = ctx.workspaceState.get<Options>(k)
           await ctx.workspaceState.update(k + ".verified", undefined)
           const changes = await formatCmake(p, snapshot(root), log, backup)
+          await ctx.workspaceState.update(k + ".backup", backup ?? undefined)
+          await ctx.workspaceState.update(k + ".failedWrite", undefined)
           if (changes.length) {
             await ctx.workspaceState.update(k + ".before", previous ?? null)
           }
@@ -510,12 +561,15 @@ export function activate(ctx: v.ExtensionContext) {
       }
       case "apply":
       case "validate": {
+        const omitted = new Set<string>(m.omitted ?? [])
+        if (omitted.size && !preview.some(c => !omitted.has(c.file)))
+          throw Error("请重新预览并至少保留一项更改")
         const requested = scope()
         // An explicit environment restore can run without any option edits.
         const execution = m.type === "apply" && (requested === "none" || requested === "settings")
           ? "configure" : requested
         if (execution === "none") return
-        for (const c of preview)
+        for (const c of preview.filter(c => !omitted.has(c.file)))
           if ((await read(join(root, c.file))) !== c.before) {
             preview = []
             throw Error("预览后文件发生变化，请重新检测并预览 " + c.file)
@@ -526,7 +580,7 @@ export function activate(ctx: v.ExtensionContext) {
             p,
             o,
             execution,
-            m.cmake ? { cmake: m.cmake } : {},
+            { cmake: m.cmake, omitted },
           )
           log("配置已应用 · " + root)
         } catch (e) {
@@ -578,6 +632,7 @@ export function activate(ctx: v.ExtensionContext) {
           return
         checkEditors(root)
         await restore(root, snapshot(root))
+        await ctx.workspaceState.update(key(root) + ".failedWrite", undefined)
         await ctx.workspaceState.update(key(root) + ".verified", undefined)
         await ctx.workspaceState.update(key(root) + ".mode", undefined)
         await ctx.workspaceState.update(key(root) + ".needsConfigure", undefined)

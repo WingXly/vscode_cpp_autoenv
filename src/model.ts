@@ -123,6 +123,7 @@ export type Project = {
   standards: Record<string, string[]>
   folders: string[]
   snap: boolean
+  canDiscard?: boolean
   env: string
   cmake?: CmakeModel
   /** CMakeLists.txt content captured at scan time; undefined in synthetic tests. */

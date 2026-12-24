@@ -818,6 +818,8 @@ function App() {
     [busy, wait] = useState(true),
     [error, startupError] = useState(""),
     [files, show] = useState<{ file: string; created: boolean }[] | null>(null)
+  const [omitted, omit] = useState<string[]>([])
+  const [previewCount, countPreview] = useState(0)
   const p = React.useMemo(
     () =>
       scanned?.managed && (!o.preset || o.mode !== "CMake")
@@ -933,6 +935,7 @@ function App() {
     host.postMessage({
       type,
       options: o,
+      omitted,
       ...(doc ? { cmake: doc } : {}),
       ...data,
     })
@@ -957,6 +960,7 @@ function App() {
     }
   }, [files])
   const update = (part: Partial<Options>) => {
+    countPreview(0)
     const next = { ...o, ...part }
     if (p && part.mode && part.mode !== o.mode) {
       host.postMessage({ type: "selectMode", root: p.root, mode: part.mode })
@@ -1001,6 +1005,7 @@ function App() {
     show(null)
   }
   const editDoc = (next: CmakeModel) => {
+    countPreview(0)
     setDoc(next)
     show(null)
   }
@@ -1107,6 +1112,7 @@ function App() {
         )
       if (type === "project") {
         edit("")
+        omit([])
         set(data)
         opts(data.options)
         setDoc(data.cmake ?? null)
@@ -1119,6 +1125,7 @@ function App() {
       if (type === "linkEdit" && data.root === current?.root) {
         respond({ target: data.target, error: data.error })
         if (!data.error) {
+          countPreview(0)
           opts(data.options)
           setDoc(data.model)
           show(null)
@@ -1159,6 +1166,8 @@ function App() {
       }
       if (type === "preview") {
         returnScroll.current = window.scrollY
+        countPreview(data.length)
+        omit(prev => prev.filter(file => data.some((c: {file: string}) => c.file === file)))
         show(data)
       }
       if (type === "results") found(data)
@@ -1745,15 +1754,23 @@ function App() {
             </span>
           </div>
           <section>
-            <h2>配置变更 · {files.length}</h2>
+            <h2>配置变更 · {files.length - omitted.length}</h2>
             {!files.length && <p>没有需要写入的文件变更。</p>}
             {files.map(({ file, created }) => (
-              <div className="item" key={file}>
+              <div className="item wrap" key={file}>
                 <b>{file}</b>
-                <span className={created ? "good" : "muted"}>
-                  {created ? "新增" : "修改"}
+                <span className={created && !omitted.includes(file) ? "good" : "muted"}>
+                  {omitted.includes(file) ? "已放弃" : created ? "新增" : "修改"}
                 </span>
                 <button onClick={() => send("diff", { file })}>查看差异</button>
+                <button
+                  type="button"
+                  onClick={() => omit(prev => prev.includes(file)
+                    ? prev.filter(name => name !== file)
+                    : [...prev, file])}
+                >
+                  {omitted.includes(file) ? "恢复更改" : "放弃更改"}
+                </button>
               </div>
             ))}
           </section>
@@ -2461,7 +2478,7 @@ function App() {
             <button type="button" className="link" onClick={formatCmake}>
               待生成格式化 CMakeLists.txt
             </button>
-          ) :
+          ) : omitted.length ? `已放弃 ${omitted.length} 个文件的更改` :
             scope === "dependencies" ? "仅检查新增依赖" :
             pendingConfigure ? "依赖已检查，工程待重新配置" :
             scope === "configure" ? "将重新配置 CMake" :
@@ -2471,6 +2488,13 @@ function App() {
             `　${missingPorts.length} 个依赖待安装`}
         </span>
         <span className="spacer" />
+        <button
+          disabled={busy || (!dirty && o.mode === p.options.mode && !omitted.length && !p.canDiscard)}
+          title="放弃全部更改，恢复接管前的 CMakeLists.txt 备份（如有）"
+          onClick={() => send("discard")}
+        >
+          {icon("discard")} 放弃更改
+        </button>
         {files ? (
           <button disabled={busy} onClick={() => show(null)}>
             {icon("arrow-left")} 返回
@@ -2481,7 +2505,7 @@ function App() {
           </button>
         )}
         <button
-          disabled={busy || !dirty || needsFormat}
+          disabled={busy || !dirty || needsFormat || (previewCount > 0 && omitted.length === previewCount)}
           className="primary"
           onClick={() => send("validate")}
         >
