@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { CMAKE_MARKER } from "../src/cmake"
 import { defaults, type Project } from "../src/model"
 import { commit, read } from "../src/io"
-import { discardPlan } from "../src/discard"
+import { discardPlan, legacyBackup } from "../src/discard"
 import { applyConfig } from "../src/engine"
 
 async function fixture(t: import("node:test").TestContext) {
@@ -79,4 +79,17 @@ test("逐项放弃只过滤选中的文件，其他预览项仍写入", async (t
   )
   assert.equal(await read(join(root, ".vscode/settings.json")), null)
   assert.ok(await read(join(root, ".clang-format")))
+})
+
+test("旧备份只对尚未接管的格式化工程有效", async t => {
+  const { p, file, snapshot } = await fixture(t)
+  const backup = "CMakeLists.txt.bak"
+  assert.equal(await legacyBackup(p, backup), null)
+  await writeFile(file + ".bak", "project(old)")
+  assert.equal(await legacyBackup(p, backup), "project(old)")
+  for (const change of [{managed:true}, {buildReady:true}, {formatted:false}, {cmakeSource:"project(manual)"}]) {
+    const project = { ...p, ...change }
+    assert.equal(await legacyBackup(project, backup), null)
+    assert.deepEqual((await discardPlan(project, snapshot, false, backup)).plan, [])
+  }
 })

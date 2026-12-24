@@ -94,12 +94,13 @@ export async function configureWithCMakeTools(
   o: Options,
   log: Log,
   refresh?: PresetRefresh,
+  source = root,
 ): Promise<string | undefined> {
   const { project, folder, isActive } = await projectApi(root)
   const name = o.preset
     ? "cpp-plus"
     : !project.configurePreset
-      ? (await firstConfigurePreset(root))?.name
+      ? (await firstConfigurePreset(source))?.name
       : undefined
   if (name)
     await selectPreset(

@@ -675,15 +675,11 @@ function defaultVars(o?: Options): Map<string, string | undefined> {
   m.set("CMAKE_BUILD_TYPE", o?.build ?? "Debug")
   if (o?.targetTriple)
     m.set("CMAKE_SYSTEM_PROCESSOR", o.targetTriple.split("-")[0])
-  if (o?.targetEnv && o.targetEnv !== "native") {
-    m.set("CMAKE_SYSTEM_NAME", o.targetEnv === "cross" ? "Linux" : undefined)
-    m.set("CMAKE_CROSSCOMPILING", "TRUE")
-  } else {
-    m.set("CMAKE_CROSSCOMPILING", "FALSE")
-    m.set("CMAKE_SYSTEM_NAME", "Linux")
-    m.set("UNIX", "TRUE")
-    m.set("LINUX", "TRUE")
-  }
+  const linux = o?.targetEnv !== "toolchain"
+  m.set("CMAKE_CROSSCOMPILING", linux ? (o?.targetEnv === "cross" ? "TRUE" : "FALSE") : undefined)
+  m.set("CMAKE_SYSTEM_NAME", linux ? "Linux" : undefined)
+  m.set("UNIX", linux ? "TRUE" : undefined)
+  m.set("LINUX", linux ? "TRUE" : undefined)
   if (o?.compiler && o.targetEnv !== "toolchain")
     for (const lang of ["C", "CXX"])
       m.set(

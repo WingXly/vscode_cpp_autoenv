@@ -309,6 +309,7 @@ export async function discover(
   saved: Partial<Options> = {},
   folderList = [root],
   verifiedRevision?: string,
+  presetRoot = root,
 ): Promise<Project> {
   const source: string[] = [],
     entries: string[] = []
@@ -361,8 +362,8 @@ export async function discover(
       })
   }
   const presetFiles = [
-    await read(join(root, "CMakePresets.json")),
-    await read(join(root, "CMakeUserPresets.json")),
+    await read(join(presetRoot, "CMakePresets.json")),
+    await read(join(presetRoot, "CMakeUserPresets.json")),
   ]
   const hasPresets = presetFiles.some((x) => x !== null)
   const hasCppPlus = presetFiles.some((x) =>
@@ -422,7 +423,7 @@ export async function discover(
       }
     o.useVcpkg = true
   }
-  const presetVars = hasCppPlus ? await managedPresetVariables(root) : undefined
+  const presetVars = hasCppPlus ? await managedPresetVariables(presetRoot) : undefined
   if (presetVars) restoreCompileFromPreset(presetVars, o, saved)
   if (parsed)
     o.system = [
@@ -491,7 +492,7 @@ export async function discover(
   const formatted = !!parsed?.managed && cmakeEditable(parsed.model)
   // A format marker identifies a safe round trip, not a successful build.
   const cmakeRevision =
-    formatted && o.mode === "CMake" && o.preset && presetVars
+    presetRoot === root && formatted && o.mode === "CMake" && o.preset && presetVars
       ? cmakeRevisionOf(cmake, presetFiles)
       : undefined
   return {

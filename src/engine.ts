@@ -606,7 +606,7 @@ export async function applyConfig(
 }
 
 // Absence of executable artifacts alone says nothing about compilable libraries.
-async function interfaceOnly(dir:string) {
+export async function interfaceOnly(dir:string) {
   const folder = join(dir, ".cmake/api/v1/reply")
   const idx = (await fs.readdir(folder).catch(()=>[] as string[])).filter(n=>n.startsWith("index-")).sort().pop()
   if (!idx) return false
@@ -616,9 +616,12 @@ async function interfaceOnly(dir:string) {
   const model = json(await read(join(folder,relFile(ref))))
   if (!model.configurations?.length) return false
   for (const cfg of model.configurations) {
-    for (const t of cfg.targets) {
+    const declared = [...(cfg.targets ?? []), ...(cfg.abstractTargets ?? [])]
+    if (!declared.length) return false
+    for (const t of declared) {
+      if (!t.jsonFile) return false
       const target = json(await read(join(folder,relFile(t.jsonFile))))
-      if (!["INTERFACE_LIBRARY","UTILITY"].includes(target.type)) return false
+      if (target.type !== "INTERFACE_LIBRARY") return false
     }
   }
   return true

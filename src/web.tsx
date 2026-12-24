@@ -949,6 +949,9 @@ function App() {
     host.postMessage({
       type,
       options: o,
+      keepDraft: type === "scan" && !!p && (!data.root || data.root === p.root) &&
+        (!!files || !!omitted.length || JSON.stringify(o) !== JSON.stringify(p.options) ||
+         JSON.stringify(doc) !== JSON.stringify(p.cmake ?? null)),
       omitted,
       ...(doc ? { cmake: doc } : {}),
       ...data,
@@ -1063,6 +1066,21 @@ function App() {
   useEffect(() => {
     let current: Project | undefined
     function receive({ data: { type, data } }: MessageEvent) {
+      if ((type === "rescanned" || type === "entryChanged") && current && current.root === data.root) {
+        if (type === "entryChanged") {
+          const previous = current
+          opts(draft => JSON.stringify(draft) === JSON.stringify(previous.options) ? data.options : draft)
+          setDoc(draft => JSON.stringify(draft) === JSON.stringify(previous.cmake ?? null) ? data.cmake ?? null : draft)
+          show(null)
+          countPreview(0)
+          omit([])
+        }
+        current = data
+        set(data)
+        setCatalog(undefined)
+        refresh(n => n + 1)
+        return
+      }
       if(type==="localResult" && data.root===current?.root) {
         current=data
         set(data)
@@ -1159,7 +1177,7 @@ function App() {
       if (type === "graphState" && data.root === current?.root)
         set((prev) =>
           prev && prev.cmakeGraph
-            ? { ...prev, cmakeGraph: data.graph, ...(data.changed ? {buildReady:false, actualBuild:undefined} : {}) }
+            ? { ...prev, cmakeGraph: data.graph }
             : prev,
         )
       if (type === "graphState" && data.root === current?.root)

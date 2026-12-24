@@ -3,6 +3,16 @@ import { isManagedCmake } from "./cmake"
 import { type Change, read, safe } from "./io"
 import type { Project } from "./model"
 
+function pendingTakeover(p: Project) {
+  return p.options.mode === "CMake" && !p.managed && !p.buildReady &&
+    p.formatted !== false && isManagedCmake(p.cmakeSource ?? "")
+}
+
+export async function legacyBackup(p: Project, backup?: string | null) {
+  if (!pendingTakeover(p) || !backup || !/^CMakeLists\.txt\.bak(?:-[\w-]+)?$/.test(backup)) return null
+  return read(await safe(p.root, backup))
+}
+
 // A failed apply may have replaced the formatting snapshot with a settings
 // snapshot. Only reverse that write, never an unrelated successful apply.
 export async function discardPlan(
@@ -12,8 +22,7 @@ export async function discardPlan(
   backup: string | null = "CMakeLists.txt.bak",
 ) {
   const file = "CMakeLists.txt"
-  const formatted = isManagedCmake(p.cmakeSource ?? "")
-  const pending = formatted && !p.managed && p.options.mode === "CMake"
+  const pending = pendingTakeover(p)
   const data = JSON.parse((await read(snapshot)) ?? "null")
   const changes: Change[] = data?.root === p.root ? data.changes : []
   const formatOnly =
@@ -41,8 +50,8 @@ export async function discardPlan(
         .map((c) => ({ file: c.file, before: c.after, after: c.before }))
     : []
   let restored = formatOnly
-  if (backup && formatted && p.options.mode === "CMake") {
-    const source = await read(await safe(p.root, backup))
+  if (pending) {
+    const source = await legacyBackup(p, backup)
     if (source !== null) {
       const current = await read(join(p.root, file))
       if (current !== p.cmakeSource)

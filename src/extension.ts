@@ -8,7 +8,8 @@ import * as fs from "node:fs/promises"
 import { join, basename, dirname, resolve, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, commit, exists, restore, read, safe, run } from "./io"
-import { discardPlan } from "./discard"
+import { runRegisteredTests, testRegistration } from "./ctest"
+import { discardPlan, legacyBackup } from "./discard"
 import {
   cmakeRevisionOf,
   discover,
@@ -147,10 +148,15 @@ export function activate(ctx: v.ExtensionContext) {
   const log = Object.assign((line: string) => write(line + "\n"), { write })
   const hooks: EngineHooks = {
     configure: (p, o, write, refresh) =>
-      configureWithCMakeTools(p.root, o, write, refresh),
+      configureWithCMakeTools(p.root, o, write, refresh, resolve(p.root, sourceDirectory(p))),
     build: (p, o, write) => buildWithCMakeTools(p.root, o, write),
   }
-  async function scan(root: string, afterFailure = false, configured?: string, diagnose = false) {
+  async function scan(root: string, afterFailure = false, configured?: string, diagnose = false, detectedEntry?: string): Promise<Project> {
+    const storedBuild = ctx.workspaceState.get<string>(key(root) + ".buildEntry")
+    const entryPath = detectedEntry ?? storedBuild
+    const source = entryPath && normalizeGraphPath(root, entryPath)
+      ? dirname(await safe(root, entryPath))
+      : root
     const saved = ctx.workspaceState.get<Options>(key(root))
     const mode = selectedMode(root)
     const p = await discover(
@@ -158,18 +164,23 @@ export function activate(ctx: v.ExtensionContext) {
       mode && mode !== saved?.mode ? { ...saved, mode, preset: false } : saved,
       roots(),
       ctx.workspaceState.get<string>(key(root) + ".verified"),
+      source,
     )
     p.buildPending = saved?.mode !== p.options.mode
     p.needsConfigure = !!ctx.workspaceState.get(key(root) + ".needsConfigure")
 
-    if (!afterFailure && p.options.mode === "CMake" && p.existing) {
+    if (!afterFailure && p.options.mode === "CMake" && (p.existing || source !== root)) {
       const config = v.workspace.getConfiguration("cmake", v.Uri.file(root))
       const setting = config.get<string>("buildDirectory")?.replaceAll("${workspaceFolder}", () => root)
       const usePresets = config.get<string>("useCMakePresets") !== "never"
-      const build =
-        configured ??
-        (await configuredBuildDirectory(root, diagnose || !!p.managed && !p.needsConfigure)) ??
-        (usePresets ? (await firstConfigurePreset(root, p.options.preset ? "cpp-plus" : undefined))?.binaryDir : undefined) ??
+      let active = configured ?? await configuredBuildDirectory(root, diagnose || !!p.managed && !p.needsConfigure)
+      if (active && entryPath) {
+        const cache = await read(join(active, "CMakeCache.txt"))
+        const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
+        if (home ? resolve(home) !== source : !configured) active = undefined
+      }
+      const build = active ??
+        (usePresets ? (await firstConfigurePreset(source, p.options.preset ? "cpp-plus" : undefined))?.binaryDir : undefined) ??
         (setting && !setting.includes("${") ? resolve(root, setting) : undefined)
       if (build) {
         p.actualBuild = resolve(root, build)
@@ -205,13 +216,15 @@ export function activate(ctx: v.ExtensionContext) {
           }
         }
         const selection: EntrySelection = {}
-        const storedBuild = ctx.workspaceState.get<string>(key(root) + ".buildEntry")
         const storedTest = ctx.workspaceState.get<string>(key(root) + ".testEntry")
         if (storedBuild !== undefined) selection.build = storedBuild
         if (storedTest !== undefined) selection.test = storedTest
         const owned = ctx.workspaceState.get<string[]>(key(root) + ".ownedFiles") ?? []
-        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, preferred, owned, p.needsConfigure ? undefined : p.actualBuild)
+        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, detectedEntry ?? preferred, owned, p.needsConfigure ? undefined : p.actualBuild)
         const entry = p.cmakeGraph.selected.build
+        // Auto-discovery can select a nested source before a choice is persisted.
+        if (!detectedEntry && entry && resolve(root, dirname(entry)) !== source)
+          return scan(root, afterFailure, configured, diagnose, entry)
         if (p.cmakeGraph.files.length) {
           if (p.cmakeGraph.files.length > 1) p.linkBase=undefined
           p.existing = true
@@ -259,8 +272,13 @@ export function activate(ctx: v.ExtensionContext) {
     if (p.options.mode === "CMake" && p.options.preset && !p.existing && !p.cmake)
       p.cmake = previewCmakeModel(p, p.options)
     p.snap = await exists(snapshot(root))
-    p.canDiscard = !!ctx.workspaceState.get(key(root) + ".failedWrite") ||
-      !!ctx.workspaceState.get(key(root) + ".backup")
+    const k = key(root)
+    const backup = ctx.workspaceState.get<string>(k + ".backup")
+    // Retire legacy recovery pointers once verified, even if a later edit invalidated the revision.
+    if (backup && (p.managed || p.buildReady || ctx.workspaceState.get(k + ".verified") || ctx.workspaceState.get(k + ".builtEntry")))
+      await ctx.workspaceState.update(k + ".backup", undefined)
+    p.canDiscard = !!ctx.workspaceState.get(k + ".failedWrite") ||
+      (await legacyBackup(p, ctx.workspaceState.get<string>(k + ".backup"))) !== null
     p.env =
       (v.env.remoteName ? v.env.remoteName + " · " : "") +
       "Linux " +
@@ -298,7 +316,7 @@ export function activate(ctx: v.ExtensionContext) {
         throw Error("生成入口已变化，请重新检测")
     }
     const previous = ctx.workspaceState.get<Options>(k)
-    const presetFiles = ["CMakePresets.json", "CMakeUserPresets.json"]
+    const presetFiles = ["CMakePresets.json", "CMakeUserPresets.json"].map(file => join(sourceDirectory(p), file))
     const readPresets = () => Promise.all(presetFiles.map(file => read(join(p.root, file))))
     const before = p.managed ? await readPresets() : []
     if (p.managed && cmakeRevisionOf(await assertCmakeUnchanged(p), before) !== p.cmakeRevision)
@@ -358,6 +376,8 @@ export function activate(ctx: v.ExtensionContext) {
       latest.buildReady = true
     }
     await ctx.workspaceState.update(k + ".failedWrite", undefined)
+    if (latest.managed || latest.buildReady)
+      await ctx.workspaceState.update(k + ".backup", undefined)
     latest.canDiscard = false
     return latest
   }
@@ -421,7 +441,19 @@ export function activate(ctx: v.ExtensionContext) {
     if (!v.workspace.isTrusted || process.platform !== "linux")
       throw Error("请在受信任的 Linux 工作区或 Remote SSH 窗口运行")
     if (m.type === "scan" || !project || project.root !== root) {
-      project = await scan(root)
+      const fresh = await scan(root)
+      if (m.type === "scan" && m.keepDraft && project?.root === root) {
+        const base = (p: Project) => JSON.stringify([
+          p.cmakeSource, p.cmakeChildren, p.manifestSource, p.cmakeRevision,
+          p.managed, p.cmakeGraph?.selected.build, p.cmakeGraph?.files.map(f => [f.path, f.revision]),
+        ])
+        if (base(project) !== base(fresh))
+          throw Error("工程文件已变化。已保留草稿，请先核对外部修改或放弃草稿后重新检测。")
+        project = fresh
+        void send("rescanned", fresh)
+        return
+      }
+      project = fresh
       preview = []
       void send("project", project)
       if (m.type === "scan") return
@@ -519,19 +551,20 @@ export function activate(ctx: v.ExtensionContext) {
         if (!entry || p.options.targetEnv && p.options.targetEnv !== "native" || o.targetEnv && o.targetEnv !== "native")
           throw Error("请选择已配置的本机测试入口")
         const source = resolve(root,dirname(entry))
-        const preset = await firstConfigurePreset(source,"cpp-plus")
-        const choices = new Set([p.actualBuild,preset?.binaryDir,resolve(root,o.directory),join(source,"build")])
-        for (const dir of choices) {
-          if (!dir) continue
-          const cache = await read(join(dir,"CMakeCache.txt"))
-          const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
-          if (!home || resolve(home) !== source) continue
-          if (!(await exists(join(dir,"CTestTestfile.cmake")))) throw Error("此入口没有注册 CTest 测试")
-          if (!(await dialog("运行该工程注册的测试？","运行测试",dir))) return
-          await run(dir,"ctest",["-C",o.build,"--output-on-failure","--no-tests=error"],600000,{},log.write)
-          return
-        }
-        throw Error("请先将测试入口用作生成入口并配置，再运行测试")
+        const { dir, configs } = await testRegistration(source, [
+          p.actualBuild,
+          (await firstConfigurePreset(resolve(root, sourceDirectory(p)), "cpp-plus"))?.binaryDir,
+          resolve(root, p.options.directory),
+          (await firstConfigurePreset(source, "cpp-plus"))?.binaryDir,
+          join(source, "build"),
+        ])
+        const config = configs.length > 1
+          ? await v.window.showQuickPick(configs, { placeHolder: "选择已配置的测试构建类型" })
+          : configs[0]
+        if (configs.length > 1 && !config) return
+        if (!(await dialog("运行该工程注册的测试？", "运行测试", dir))) return
+        await runRegisteredTests(dir, config, log.write)
+        return
       }
       case "localEdit": {
         if (m.root !== root || project.managed) throw Error("工程已切换，请重新选择文件")
@@ -896,8 +929,9 @@ export function activate(ctx: v.ExtensionContext) {
           preview = []
           await ctx.workspaceState.update(key(p.root) + ".builtEntry", undefined)
         }
-        project = { ...p, cmakeGraph: graph, ...(changed ? { buildReady: false, actualBuild: undefined } : {}) }
-        void send("graphState", { root: p.root, graph, changed })
+        project = changed ? await scan(p.root) : { ...p, cmakeGraph: graph }
+        if (changed) void send("entryChanged", project)
+        else void send("graphState", { root: p.root, graph })
       } catch (e) {
         void v.window.showErrorMessage(e instanceof Error ? e.message : String(e))
       } finally {
