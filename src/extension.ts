@@ -24,7 +24,7 @@ import {
   sourceDirectory,
   previewCmakeModel,
 } from "./generate"
-import { management, scopeFor, preferenceKeys, type Scope } from "./scope"
+import { scopeFor, preferenceKeys, type Scope } from "./scope"
 import { applyConfig, verify } from "./engine"
 import type { ApplyIntent, EngineHooks } from "./engine"
 import {
@@ -147,8 +147,8 @@ export function activate(ctx: v.ExtensionContext) {
   ctx.subscriptions.push(v.extensions.onDidChange(() => installer.refresh()))
   const log = Object.assign((line: string) => write(line + "\n"), { write })
   const hooks: EngineHooks = {
-    configure: (p, o, write, refresh) =>
-      configureWithCMakeTools(p.root, o, write, refresh, resolve(p.root, sourceDirectory(p))),
+    configure: (p, _o, write, refresh) =>
+      configureWithCMakeTools(p.root, write, refresh),
     build: (p, o, write) => buildWithCMakeTools(p.root, o, write),
   }
   async function scan(root: string, afterFailure = false, configured?: string, diagnose = false, detectedEntry?: string): Promise<Project> {
@@ -161,7 +161,7 @@ export function activate(ctx: v.ExtensionContext) {
     const mode = selectedMode(root)
     const p = await discover(
       root,
-      mode && mode !== saved?.mode ? { ...saved, mode, preset: false } : saved,
+      mode && mode !== saved?.mode ? { ...saved, mode } : saved,
       roots(),
       ctx.workspaceState.get<string>(key(root) + ".verified"),
       source,
@@ -180,7 +180,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (home ? resolve(home) !== source : !configured) active = undefined
       }
       const build = active ??
-        (usePresets ? (await firstConfigurePreset(source, p.options.preset ? "cpp-plus" : undefined))?.binaryDir : undefined) ??
+        (usePresets ? (await firstConfigurePreset(source, "cpp-plus"))?.binaryDir : undefined) ??
         (setting && !setting.includes("${") ? resolve(root, setting) : undefined)
       if (build) {
         p.actualBuild = resolve(root, build)
@@ -237,7 +237,7 @@ export function activate(ctx: v.ExtensionContext) {
             p.cmake = undefined
             p.linkBase = undefined
           }
-          p.buildReady = !!entry && p.options.preset && ctx.workspaceState.get(key(root) + ".builtEntry") === entry
+          p.buildReady = !!entry && ctx.workspaceState.get(key(root) + ".builtEntry") === entry
           if (p.buildReady && !p.needsConfigure) {
             const cache = await read(join(p.actualBuild ?? resolve(root,p.options.directory),"CMakeCache.txt"))
             const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
@@ -269,7 +269,7 @@ export function activate(ctx: v.ExtensionContext) {
         }
       }
     }
-    if (p.options.mode === "CMake" && p.options.preset && !p.existing && !p.cmake)
+    if (p.options.mode === "CMake" && !p.existing && !p.cmake)
       p.cmake = previewCmakeModel(p, p.options)
     p.snap = await exists(snapshot(root))
     const k = key(root)
@@ -333,7 +333,7 @@ export function activate(ctx: v.ExtensionContext) {
       const {clangd, tidy, format, args} = p.options
       o = { ...o, clangd, tidy, format, args }
     }
-    if (!o.preset || o.mode !== "CMake") {
+    if (o.mode !== "CMake") {
       await ctx.workspaceState.update(k+".builtEntry",undefined)
       p.buildReady=false
     }
@@ -371,7 +371,7 @@ export function activate(ctx: v.ExtensionContext) {
       await ctx.workspaceState.update(k + ".verified", latest.cmakeRevision)
       latest.managed = true
     }
-    if (configure && o.mode === "CMake" && o.preset && latest.cmakeGraph?.selected.build) {
+    if (configure && o.mode === "CMake" && latest.cmakeGraph?.selected.build) {
       await ctx.workspaceState.update(k + ".builtEntry", latest.cmakeGraph.selected.build)
       latest.buildReady = true
     }
@@ -461,17 +461,16 @@ export function activate(ctx: v.ExtensionContext) {
     let o: Options = m.options ?? project.options
     const originalProject = project
     const p =
-      project.managed && (!o.preset || o.mode !== "CMake")
+      project.managed && o.mode !== "CMake"
         ? { ...project, managed: false }
         : project
-    const state = management(p, o)
-    if ((state !== "managed" || !allowsDependencies(p)) &&
+    if ((o.mode !== "CMake" || !allowsDependencies(p)) &&
         (m.type === "editLinks" || (m.type === "apt" && m.link) || m.type === "apply"))
-      throw Error("请先完成 CMake 托管，再管理项目依赖")
-    if ((m.type === "preview" || m.type === "validate") && (o.mode === "CMake" || o.mode === "Manual") && state === "browse") {
+      throw Error("请先应用并验证 CMake 配置，并确认目标文件可编辑")
+    if ((m.type === "preview" || m.type === "validate") && o.mode === "Manual") {
       // Never persist a stale build or dependency draft when disabling management.
       const preferences = Object.fromEntries(preferenceKeys.map(k => [k, o[k]]))
-      o = { ...p.options, ...preferences, mode: o.mode, preset: false }
+      o = { ...p.options, ...preferences, mode: o.mode }
     }
     const scope = () => scopeFor(p, o, m.cmake)
     switch (m.type) {
@@ -483,15 +482,8 @@ export function activate(ctx: v.ExtensionContext) {
         )
         checkEditors(root, plan.map(c => c.file))
         await commit(root, plan)
-        const cancelTakeover = originalProject.options.mode === "CMake" &&
-          originalProject.options.preset && !originalProject.managed && !originalProject.buildReady
-        if (rollback || restored || cancelTakeover) {
-          const previous = rollback
-            ? ctx.workspaceState.get<Options>(k + ".before")
-            : ctx.workspaceState.get<Options>(k)
-          await ctx.workspaceState.update(k, restored || cancelTakeover
-            ? { ...(previous ?? originalProject.options), preset: false }
-            : previous ?? undefined)
+        if (rollback || restored) {
+          if (rollback) await ctx.workspaceState.update(k, ctx.workspaceState.get<Options>(k + ".before") ?? undefined)
           await ctx.workspaceState.update(k + ".verified", undefined)
           await ctx.workspaceState.update(k + ".needsConfigure", undefined)
           await ctx.workspaceState.update(k + ".failedWrite", undefined)
@@ -873,8 +865,8 @@ export function activate(ctx: v.ExtensionContext) {
         for (const f of selected) {
           try {
             const sub = await scan(f.dir)
-            if (sub.options.mode === "CMake" && !sub.managed) {
-              log("跳过未托管的 CMake 工程 · " + f.label)
+            if (sub.options.mode === "CMake" && !sub.managed && !sub.buildReady) {
+              log("跳过未验证的 CMake 工程 · " + f.label)
               continue
             }
             await apply(sub, sub.options, "configure")
@@ -1034,7 +1026,6 @@ export function activate(ctx: v.ExtensionContext) {
       if (
         project &&
         !project.existing &&
-        m.options?.preset &&
         (m.options ?? project.options).mode === "CMake" &&
         m.root === project.root
       ) {

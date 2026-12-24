@@ -75,7 +75,6 @@ export const defaults = {
   includes: "",
   args: "",
   flags: "",
-  preset: false,
   extras: false,
   standardOverride: false,
   vcpkg: "",

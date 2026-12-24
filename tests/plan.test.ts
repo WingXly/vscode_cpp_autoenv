@@ -66,7 +66,7 @@ test("自行管理仅更新编辑器，保留外部构建文件与编译数据�
   assert.equal(after["C_Cpp.default.compileCommands"],"/ros/build/compile_commands.json")
 })
 test("高校镜像使用只读 vcpkg 资产缓存",async t=>{
-  const p=await sample({preset:true,useVcpkg:true})
+  const p=await sample({useVcpkg:true})
   t.after(()=>rm(p.root,{recursive:true,force:true}))
   for(const assetMirror of ["https://mirrors.tuna.tsinghua.edu.cn/vcpkg-ce/cache/","https://mirrors.ustc.edu.cn/vcpkg/assets/"]){
     const plan=await planFor(p,{...p.options,assetMirror})
@@ -74,21 +74,20 @@ test("高校镜像使用只读 vcpkg 资产缓存",async t=>{
     assert.equal(preset.environment.X_VCPKG_ASSET_SOURCES,"x-azurl,"+assetMirror+",,read")
   }
 })
-test("项目镜像写入受管预设或 CMake Tools 环境，切回默认源保留其他变量", async (t) => {
-  const p = await sample({preset:true,useVcpkg:true, assetMirror:"https://cache.example/vcpkg"})
+test("项目镜像写入预设，不修改用户的 CMake Tools 环境", async (t) => {
+  const p = await sample({useVcpkg:true, assetMirror:"https://cache.example/vcpkg"})
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const plan = await planFor(p, p.options)
   const preset = json(plan.changes.find(x=>x.file==="CMakePresets.json")!.after).configurePresets[0]
   const source = "x-azurl,https://cache.example/vcpkg/,,read"
   assert.equal(preset.environment.X_VCPKG_ASSET_SOURCES,source)
-  p.options.preset=false
   await mkdir(join(p.root,".vscode"))
   await writeFile(join(p.root,".vscode/settings.json"), JSON.stringify({
     "cmake.environment":{KEEP:"yes",X_VCPKG_ASSET_SOURCES:source},
   }))
   const clear = await planFor(p, {...p.options,assetMirror:""})
   const settings = json(clear.changes.find(x=>x.file===".vscode/settings.json")!.after)
-  assert.deepEqual(settings["cmake.environment"],{KEEP:"yes"})
+  assert.deepEqual(settings["cmake.environment"],{KEEP:"yes",X_VCPKG_ASSET_SOURCES:source})
 })
 test("共享项目环境按需启用，预览不落盘，保留原有忽略规则", async (t) => {
   const p = await sample()
@@ -98,7 +97,7 @@ test("共享项目环境按需启用，预览不落盘，保留原有忽略规�
   assert.ok(
     !plain.changes.some((c) => [".gitignore", "vcpkg.json"].includes(c.file)),
   )
-  const o = { ...p.options, preset: true, useVcpkg: true }
+  const o = { ...p.options, useVcpkg: true }
   const plan = await planFor(p, o)
   const content = (file: string) =>
     plan.changes.find((c) => c.file === file)!.after!
@@ -111,14 +110,8 @@ test("共享项目环境按需启用，预览不落盘，保留原有忽略规�
     "${sourceDir}/.venv_cxx/" + nativeTriplet,
   )
   assert.equal((await dependencyEnvironment(p.root)).exists, false)
-  const direct = await planFor(p, { ...o, preset: false })
-  const settings = json(
-    direct.changes.find((c) => c.file === ".vscode/settings.json")!.after,
-  )
-  assert.equal(
-    settings["cmake.configureSettings"].VCPKG_INSTALLED_DIR,
-    join(p.root, ".venv_cxx", nativeTriplet).replaceAll("\\", "/"),
-  )
+  assert.equal(json(content(".vscode/settings.json"))["cmake.useCMakePresets"], "always")
+  assert.equal(json(content(".vscode/settings.json"))["cmake.configureSettings"], undefined)
   await assert.rejects(
     planFor(p, {
       ...o,
@@ -363,7 +356,7 @@ test("未托管的手写 CMake 工程不会被自动改写，可直接配置", a
     false,
   )
   assert.equal(await readFile(join(p.root, "CMakeLists.txt"), "utf8"), custom)
-  const applied = await scopedPlan(unmanaged,{...p.options,preset:true},"full")
+  const applied = await scopedPlan(unmanaged,{...p.options},"full")
   assert.ok(!applied.changes.some(c=>c.file.startsWith("CMakeLists.txt")))
 })
 test("CMake 自动链接与含空格的直接编译路径", async (t) => {
@@ -452,7 +445,7 @@ test("子目录入口保留原文，Preset 写到入口旁", async (t) => {
   await writeFile(join(p.root,"app","CMakeLists.txt"),original)
   const {scanCmakeGraph}=await import("../src/cmakeGraph")
   scanned.cmakeGraph=await scanCmakeGraph(p.root,p.options,{build:"app/CMakeLists.txt"})
-  const {changes}=await scopedPlan(scanned,{...p.options,preset:true},"full")
+  const {changes}=await scopedPlan(scanned,{...p.options},"full")
   assert.ok(!changes.some(c=>c.file.includes("CMakeLists.txt")))
   assert.ok(changes.some(c=>c.file==="app/CMakePresets.json"))
   assert.ok(!changes.some(c=>c.file==="CMakePresets.json"))
@@ -509,7 +502,7 @@ test("配置失败时写入的快照仍对应本次应用", async (t) => {
 test("改名后仍识别旧版受管标记，扫描不改写工程", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
-  const o = { ...p.options, preset: true }
+  const o = { ...p.options }
   await commit(p.root, (await planFor(p, o)).changes)
   const file = join(p.root, "CMakeLists.txt")
   const raw = await readFile(file, "utf8")
@@ -520,11 +513,11 @@ test("改名后仍识别旧版受管标记，扫描不改写工程", async (t) =
   assert.equal(await readFile(file, "utf8"), old)
 })
 
-test("受管状态要求开启 Presets 并匹配验证通过的工程文件", async (t) => {
+test("旧开关不再影响验证通过的工程，外部修改仍会锁定编辑", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
-  assert.equal(p.options.preset, false)
-  const o = { ...p.options, preset: true }
+  assert.ok(!Object.hasOwn(p.options, "preset"))
+  const o = { ...p.options }
   await commit(p.root, (await planFor(p, o)).changes)
   const pending = await discover(p.root, o)
   assert.equal(pending.formatted, true)
@@ -532,7 +525,12 @@ test("受管状态要求开启 Presets 并匹配验证通过的工程文件", as
   assert.ok(pending.cmakeRevision)
   const scan = (options: Partial<Options>) =>
     discover(p.root, options, [p.root], pending.cmakeRevision)
-  assert.equal((await scan({})).managed, false)
+  assert.equal((await scan({})).managed, true)
+  for (const preset of [false, true]) {
+    const restored = await scan({ ...o, preset } as Options)
+    assert.equal(restored.managed, true)
+    assert.ok(!Object.hasOwn(restored.options, "preset"))
+  }
   assert.equal((await scan(o)).managed, true)
   for (const file of ["CMakePresets.json", "CMakeLists.txt"]) {
     const path = join(p.root, file)
@@ -543,7 +541,7 @@ test("受管状态要求开启 Presets 并匹配验证通过的工程文件", as
   }
 })
 test("受管工程拒绝静默丢弃动态条目，手工注释不会被自动覆盖", async (t) => {
-  const p = await sample({ preset: true })
+  const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const file = join(p.root, "CMakeLists.txt")
   const model = previewCmakeModel(p, p.options)
@@ -579,7 +577,7 @@ test("实际构建目录与设置同步", async (t) => {
       "cmake.buildDirectory": "${workspaceFolder}/build",
     }),
   )
-  const o = { ...p.options, directory: "build", preset: false }
+  const o = { ...p.options, directory: "build" }
   const snapshot = join(p.root, "snapshot")
   await syncBuildDirectory(
     p.root,
@@ -597,7 +595,7 @@ test("实际构建目录与设置同步", async (t) => {
     settings["C_Cpp.default.compileCommands"],
     "${workspaceFolder}/out/dev/compile_commands.json",
   )
-  assert.equal(settings["cmake.buildDirectory"], "${workspaceFolder}/out/dev")
+  assert.equal(settings["cmake.buildDirectory"], "${workspaceFolder}/build")
   assert.ok(
     settings["clangd.arguments"].includes(
       "--compile-commands-dir=" + join(p.root, "out", "dev"),
@@ -667,7 +665,7 @@ test("clangd query-driver 仅保留当前编译器且重复应用会替换", asy
   assert.ok(args.includes("--query-driver=/usr/bin/arm-linux-gnueabihf-gcc,/usr/bin/arm-linux-gnueabihf-g++"))
 })
 
-test("关闭受管 Preset 时清理当前模式不再使用的托管 CMake 变量", async (t) => {
+test("自动使用 Preset，保留用户工作区中的其他 CMake 设置", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))
   const file = join(p.root, ".vscode", "settings.json")
@@ -688,13 +686,14 @@ test("关闭受管 Preset 时清理当前模式不再使用的托管 CMake 变�
       },
     }),
   )
-  const o = { ...p.options, preset: false, targetEnv: "native" as const }
+  const o = { ...p.options, targetEnv: "native" as const }
   const plan = await planFor(p, o)
   const settings = json(
     plan.changes.find((c) => c.file === ".vscode/settings.json")!.after,
   )
-  const vars = settings["cmake.configureSettings"]
-  assert.equal(vars.USER_FLAG, "keep")
+  assert.equal(settings["cmake.configureSettings"].USER_FLAG, "keep")
+  assert.equal(settings["cmake.configureSettings"].CMAKE_C_COMPILER, "old-gcc")
+  const vars = json(plan.changes.find(c => c.file === "CMakePresets.json")!.after).configurePresets[0].cacheVariables
   for (const key of [
     "CMAKE_SYSTEM_PROCESSOR",
     "CMAKE_CXX_COMPILER_TARGET",
@@ -755,15 +754,13 @@ test("受管 Preset 恢复旧格式交叉编译配置，且托管标记与写入
   assert.equal(
     compileConfigActive(managed, {
       ...restored.options,
-      preset: true,
       standardOverride: false,
     }),
     true,
   )
   assert.equal(
-    compileConfigActive(managed, {
+    compileConfigActive({ ...managed, managed: false, formatted: false }, {
       ...restored.options,
-      preset: false,
       standardOverride: false,
     }),
     false,

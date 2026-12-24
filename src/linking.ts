@@ -197,9 +197,7 @@ export function linkMessages(
             s,
             p.vcpkgCheck?.root === o.vcpkg && p.vcpkgCheck.state !== "ready"
               ? "尚未安装，请先检查 vcpkg 工具链"
-              : p.hasPresets && !o.preset
-                ? "尚未安装，请先启用受管预设"
-                : "尚未安装，应用时自动安装",
+              : "尚未安装，应用时自动安装",
           )
       } else if (
         !installed.has(port.name) &&

@@ -2,7 +2,6 @@ import * as v from "vscode"
 import { resolve } from "node:path"
 import {
   selectPreset,
-  firstConfigurePreset,
   configureOnce,
   type ConfigureResult,
   type PresetRefresh,
@@ -91,38 +90,27 @@ async function projectApi(root: string): Promise<{
 
 export async function configureWithCMakeTools(
   root: string,
-  o: Options,
   log: Log,
   refresh?: PresetRefresh,
-  source = root,
 ): Promise<string | undefined> {
   const { project, folder, isActive } = await projectApi(root)
-  const name = o.preset
-    ? "cpp-plus"
-    : !project.configurePreset
-      ? (await firstConfigurePreset(source))?.name
-      : undefined
-  if (name)
-    await selectPreset(
-      name,
-      root,
-      project,
-      log,
-      isActive,
-      () =>
-        Promise.resolve(
-          v.commands.executeCommand("cmake.setConfigurePreset", name, folder),
-        ).catch((e) => {
-          log(String(e))
-          throw new ConfigurationFailed(e)
-        }),
-      refresh,
-    )
-  log(
-    o.preset
-      ? "正在通过 CMake Tools 配置并生成编译数据库…"
-      : "正在通过 CMake Tools 按现有配置生成编译数据库…",
+  const name = "cpp-plus"
+  await selectPreset(
+    name,
+    root,
+    project,
+    log,
+    isActive,
+    () =>
+      Promise.resolve(
+        v.commands.executeCommand("cmake.setConfigurePreset", name, folder),
+      ).catch((e) => {
+        log(String(e))
+        throw new ConfigurationFailed(e)
+      }),
+    refresh,
   )
+  log("正在通过 CMake Tools 配置并生成编译数据库…")
   await configureOnce(project, log)
   const build = await project.getBuildDirectory()
   if (build) log("CMake Tools 构建目录 · " + build)

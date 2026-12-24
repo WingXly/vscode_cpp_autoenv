@@ -60,7 +60,7 @@ async function fixture(input: Record<string, string>) {
 }
 async function setup(root: string, config: Partial<Options> = {}) {
   const p = await discover(root)
-  const o = { ...p.options, preset: true, ...config }
+  const o = { ...p.options, ...config }
   const plan = await planFor(p, o)
   assert.ok(!(await exists(snapshot(root))))
   assert.ok(plan.changes.length)
@@ -75,7 +75,7 @@ async function validated(project: Awaited<ReturnType<typeof discover>>) {
 }
 async function validateFormatted(root: string) {
   assert.equal((await discover(root)).managed, false)
-  const pending = await discover(root, { preset: true })
+  const pending = await discover(root)
   await applyConfig(pending, pending.options, snapshot(root), log)
   return validated(await discover(root, pending.options))
 }
@@ -187,7 +187,7 @@ test(
       ),
       false,
     )
-    await applyConfig(before,{...before.options,preset:true},snapshot(root),log,{scope:"full"})
+    await applyConfig(before,{...before.options},snapshot(root),log,{scope:"full"})
     assert.equal(await read(join(root,"CMakeLists.txt")),original)
     assert.equal(await read(join(root,"CMakeLists.txt.bak")),null)
   },
@@ -230,7 +230,6 @@ test(
     const out = await fixture({ ".cmake/api/v1/query/codemodel-v2": "" })
     const p = await discover(root)
     const o = { ...p.options, generator: "Ninja" }
-    assert.equal(o.preset, false)
     const hooks = {
       configure: async () => {
         await run(root, "cmake", [
@@ -312,7 +311,7 @@ test("直接配置保留静态库循环依赖所需的链接顺序与重复项",
     before.cmake?.targets.find((t) => t.name === "app")?.links.map((x) => x.value),
     ["A", "B", "A"],
   )
-  await applyConfig(before,{...before.options,preset:true},snapshot(root),log,{scope:"full"})
+  await applyConfig(before,{...before.options},snapshot(root),log,{scope:"full"})
   assert.equal(await read(join(root,"CMakeLists.txt")),before.cmakeSource)
   await run(root,"cmake",["--build","build"])
   await run(root, "./build/app", [])

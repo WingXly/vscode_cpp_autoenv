@@ -24,7 +24,6 @@ import {
   presetPath,
   planFor,
   scopedPlan,
-  checkPresetMode,
   selectDirectory,
   buildEnv,
   PlanIntent,
@@ -206,13 +205,10 @@ async function executables(
 }
 export async function preflight(p: Project, o: Options, isolated = false) {
   if (o.mode === "Manual") return
-  checkPresetMode(p, o)
   const root = p.root
   await safe(root, o.directory)
   if (o.mode === "CMake") {
-    const custom = !o.preset && p.hasPresets
-    const dir =
-      custom && p.actualBuild ? p.actualBuild : join(root, o.directory)
+    const dir = join(root, o.directory)
     const cache = isolated ? null : await read(join(dir, "CMakeCache.txt"))
     const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
     const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.*)$/m)?.[1]
@@ -221,10 +217,10 @@ export async function preflight(p: Project, o: Options, isolated = false) {
       : root
     if (
       (home && resolve(home) !== resolve(sourceDir)) ||
-      (!custom && generator && generator !== o.generator)
+      (generator && generator !== o.generator)
     )
       throw Error("已有缓存属于其他工程或生成器，请换一个构建目录")
-    if (cache && !custom && compileConfigActive(p, o)) {
+    if (cache && compileConfigActive(p, o)) {
       const vars = cmakeVars(p, o)
       const configured = await configuredCompilers(root, dir)
       const cacheValues = new Map<string, string>()
@@ -344,7 +340,6 @@ export async function syncBuildDirectory(
   log: Log,
   changes: { file: string; before: string | null; after: string | null }[],
   actualBuild: string,
-  customPresets = false,
 ) {
   actualBuild = resolve(root, actualBuild)
   const relativeBuild = rel(root, actualBuild).replace(/\\/g, "/")
@@ -364,8 +359,6 @@ export async function syncBuildDirectory(
     json(before),
     await compilerDrivers(root, o, actualBuild),
   )
-  if (inside && !o.preset && !customPresets)
-    updates["cmake.buildDirectory"] = "${workspaceFolder}/" + relativeBuild
   const after = patch(before, updates)
   if (after !== before) {
     log(
@@ -447,8 +440,7 @@ export async function applyConfig(
       const stop =
         o.useVcpkg || o.ports.length ? watchDownloads(o, log) : undefined
       try {
-        const modified =
-          o.preset && changes.find((c) => c.file === presetPath(p))
+        const modified = changes.find((c) => c.file === presetPath(p))
         const refresh = modified
           ? {
               environment: buildEnv(o),
@@ -459,8 +451,7 @@ export async function applyConfig(
               ),
             }
           : undefined
-        actualBuild = (await hooks.configure(p, o, log, refresh)) ||
-          (!o.preset && o.directory === p.options.directory ? p.actualBuild : undefined)
+        actualBuild = (await hooks.configure(p, o, log, refresh)) || undefined
       } finally {
         stop?.()
       }
@@ -490,7 +481,6 @@ export async function applyConfig(
         log,
         changes,
         actualBuild,
-        !o.preset && p.hasPresets,
       )
       if (firstWrite && changes.length) await hooks.onCommitted?.()
     }
@@ -638,9 +628,9 @@ export async function verify(
     dbdir =
       o.mode === "CMake" ? (p.actualBuild ?? join(root, o.directory)) : root
   const settings = json(await read(join(root, ".vscode/settings.json")))
-  if (o.mode === "CMake" && !o.preset &&
+  if (o.mode === "CMake" && !p.managed && !p.buildReady &&
       settings["clangd.enable"] === undefined && settings["C_Cpp.intelliSenseEngine"] === undefined)
-    log("未托管工程沿用工作区语言服务设置")
+    log("沿用工作区语言服务设置")
   else if (
     settings["clangd.enable"] !== o.clangd ||
     settings["C_Cpp.intelliSenseEngine"] !== (o.clangd ? "disabled" : "default")

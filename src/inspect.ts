@@ -384,6 +384,8 @@ export async function discover(
     ...saved,
   }
   const settings = json(await read(join(root, ".vscode/settings.json")))
+  // Ignore the obsolete workspace switch when loading saved options.
+  Reflect.deleteProperty(o, "preset")
   if (typeof settings["clangd.enable"] === "boolean")
     o.clangd = settings["clangd.enable"]
   if (existing && !saved.standardOverride) {
@@ -492,7 +494,7 @@ export async function discover(
   const formatted = !!parsed?.managed && cmakeEditable(parsed.model)
   // A format marker identifies a safe round trip, not a successful build.
   const cmakeRevision =
-    presetRoot === root && formatted && o.mode === "CMake" && o.preset && presetVars
+    presetRoot === root && formatted && o.mode === "CMake" && presetVars
       ? cmakeRevisionOf(cmake, presetFiles)
       : undefined
   return {

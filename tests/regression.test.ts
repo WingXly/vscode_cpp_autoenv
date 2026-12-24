@@ -211,7 +211,7 @@ test("平台条件跟随目标 triplet，主机依赖独立校验", () => {
   assert.deepEqual(portRequirements(p, "tool", cross, host).required, [host])
   assert.deepEqual(portRequirements(p, "win", cross, host).required, [])
 })
-test("自定义预设提前拦截，确认后保留手写文件和现有清单", async (t) => {
+test("自动添加插件预设，保留自定义预设、手写文件和现有清单", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "cpp-review-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const dep = { name: "zlib", platform: "linux", features: ["test"] }
@@ -229,8 +229,7 @@ test("自定义预设提前拦截，确认后保留手写文件和现有清单",
   )
   const p = await discover(root)
   const options = { ...p.options, ports: ["zlib", "fmt"] }
-  await assert.rejects(planFor(p, options), /将 CMake 纳入插件管控/)
-  const plan = await planFor(p, { ...options, preset: true })
+  const plan = await planFor(p, options)
   assert.ok(!plan.changes.some((c) => c.file === "CMakeLists.txt"))
   const after = (file: string) =>
     json(plan.changes.find((c) => c.file === file)!.after)

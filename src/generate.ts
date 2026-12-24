@@ -185,7 +185,7 @@ export function previewCmakeModel(p: Project, o: Options) {
 
 export function compileConfigActive(p: Project, o: Options) {
   // 首次验证就使用相同的编译参数，避免解锁编辑后改变 CMakeCache。
-  return !p.existing || o.standardOverride || (!!(p.formatted || p.managed) && o.preset)
+  return !p.existing || o.standardOverride || !!(p.formatted || p.managed)
 }
 
 /** 插件负责管理的 CMake cache 配置；切换模式时必须整体增删，不能与旧值合并。 */
@@ -418,20 +418,7 @@ async function clearManaged(plan: Plan, file: string, key: string, id: string) {
   })
 }
 
-export function checkPresetMode(p: Project, o: Options) {
-  if (
-    o.mode === "CMake" &&
-    p.hasPresets &&
-    !o.preset &&
-    (o.useVcpkg || o.ports.length)
-  )
-    throw Error(
-      "需要受管的 Preset 才能使用 .venv_cxx。请在工程配置开启「将 CMake 纳入插件管控」",
-    )
-}
-
 export async function selectDirectory(p: Project, o: Options) {
-  checkPresetMode(p, o)
   if (o.mode === "CMake" && p.cmakeGraph?.selected.build) {
     const base = o.directory
     for (let i=0; i<100; i++) {
@@ -598,25 +585,14 @@ function cmakeSettings(p: Project, o: Options) {
     "clangd.enable": o.clangd,
     "C_Cpp.intelliSenseEngine": o.clangd ? "disabled" : "default",
   }
-  if (o.preset) {
-    // 受管 Preset 是唯一配置来源，避免 CMake Tools 在 kit 模式与 preset 模式之间
-    // 根据文件出现时机摇摆。切换该设置也会触发 CMake Tools 重新扫描 Presets。
-    settings["cmake.useCMakePresets"] = "always"
-    if (p.managed || !p.existing)
-      settings["cmake.debugConfig"] = {
-        args: list(o.args),
-        cwd: "${workspaceFolder}",
-        MIMode: "gdb",
-        miDebuggerPath: "gdb",
-      }
-  } else {
-    const vars = cmakeVars(p, o)
-    if (!p.hasPresets) {
-      settings["cmake.buildDirectory"] = ws + slash(o.directory)
-      settings["cmake.generator"] = o.generator
+  settings["cmake.useCMakePresets"] = "always"
+  if (p.managed || !p.existing)
+    settings["cmake.debugConfig"] = {
+      args: list(o.args),
+      cwd: "${workspaceFolder}",
+      MIMode: "gdb",
+      miDebuggerPath: "gdb",
     }
-    settings["cmake.configureSettings"] = vars
-  }
   return settings
 }
 
@@ -665,49 +641,51 @@ async function planCmake(
   if (intent.dependenciesOnly && (!useEnv || p.options.useVcpkg || p.options.ports.length))
     return plan
 
-  if (o.preset)
-    await plan.put(presetPath(p), (s) => {
-      const vars = cmakeVars(p, o)
-      if (useEnv)
-        vars.VCPKG_INSTALLED_DIR =
-          "${sourceDir}/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
-      const base = src === "." ? "${sourceDir}" : "${sourceDir}/" + posix.relative(src, ".")
-      if (useEnv && src !== ".") {
-        vars.VCPKG_INSTALLED_DIR = base + "/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
-        vars.VCPKG_MANIFEST_DIR = base
-      }
-      const preset = {
+  await plan.put(presetPath(p), (s) => {
+    const vars = cmakeVars(p, o)
+    if (useEnv)
+      vars.VCPKG_INSTALLED_DIR =
+        "${sourceDir}/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
+    const base = src === "." ? "${sourceDir}" : "${sourceDir}/" + posix.relative(src, ".")
+    if (useEnv && src !== ".") {
+      vars.VCPKG_INSTALLED_DIR = base + "/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
+      vars.VCPKG_MANIFEST_DIR = base
+    }
+    const preset = {
+      name: "cpp-plus",
+      displayName: "vscode-cpp-autoenv",
+      generator: o.generator,
+      binaryDir: base + "/" + slash(o.directory),
+      cacheVariables: vars,
+      environment: buildEnv(o),
+    }
+    const data = json(s)
+    const replace = (items: any[] = [], item: any) => [
+      ...items.filter((v) => v.name !== "cpp-plus"),
+      item,
+    ]
+    return patch(s, {
+      version: Math.max(data.version ?? 2, 2),
+      configurePresets: replace(data.configurePresets, preset),
+      buildPresets: replace(data.buildPresets, {
         name: "cpp-plus",
-        displayName: "vscode-cpp-autoenv",
-        generator: o.generator,
-        binaryDir: base + "/" + slash(o.directory),
-        cacheVariables: vars,
-        environment: buildEnv(o),
-      }
-      const data = json(s)
-      const replace = (items: any[] = [], item: any) => [
-        ...items.filter((v) => v.name !== "cpp-plus"),
-        item,
-      ]
-      return patch(s, {
-        version: Math.max(data.version ?? 2, 2),
-        configurePresets: replace(data.configurePresets, preset),
-        buildPresets: replace(data.buildPresets, {
-          name: "cpp-plus",
-          configurePreset: "cpp-plus",
-        }),
-      })
+        configurePreset: "cpp-plus",
+      }),
     })
+  })
 
   if (intent.dependenciesOnly) {
     await ignoreEnvironment(plan, o)
     return plan
   }
   const settings = cmakeSettings(p, o)
-  if (o.preset && p.cmakeGraph?.selected.build)
+  if (p.cmakeGraph?.selected.build)
     settings["cmake.sourceDirectory"] = src === "." ? "${workspaceFolder}" : ws + src
-  const settingsBuild =
-    !o.preset && p.hasPresets && p.actualBuild ? p.actualBuild : o.directory
+  // CMake Tools may report an external build directory. Keep clangd aligned
+  // until the user explicitly selects another directory.
+  const settingsBuild = p.actualBuild && o.directory === p.options.directory
+    ? p.actualBuild
+    : o.directory
   const settingsDrivers = await compilerDrivers(p.root, o, settingsBuild)
   await plan.put(".vscode/settings.json", (s) => {
     const old = json(s)
@@ -726,30 +704,7 @@ async function planCmake(
             : "ms-vscode.cpptools",
       }
     }
-    if (o.preset) {
-      // Preset 文件是配置来源，不要再写一份会被 CMake Tools 忽略的重复设置。
-    } else {
-      const previousVars = old["cmake.configureSettings"] ?? {}
-      const keptVars = Object.fromEntries(
-        Object.entries(previousVars).filter(
-          ([key]) =>
-            !(MANAGED_CMAKE_VARIABLES as readonly string[]).includes(key),
-        ),
-      )
-      settings["cmake.configureSettings"] = {
-        ...keptVars,
-        ...settings["cmake.configureSettings"],
-      }
-    }
-    const env = { ...old["cmake.environment"] }
-    // Only remove values previously written by this workspace.
-    if (!p.options.preset)
-      for (const [key, value] of Object.entries(buildEnv(p.options)))
-        if (env[key] === value) delete env[key]
-    if (!o.preset) Object.assign(env, buildEnv(o))
-    if (Object.keys(env).length || old["cmake.environment"])
-      settings["cmake.environment"] = env
-    if (o.preset && (p.managed || !p.existing))
+    if (p.managed || !p.existing)
       settings["cmake.debugConfig"] = {
         ...old["cmake.debugConfig"],
         ...settings["cmake.debugConfig"],
@@ -809,7 +764,7 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
   const plan = new Plan(p.root)
   if (scope === "none") return plan
   if (scope !== "settings") {
-    if (o.mode === "CMake" && !o.preset) throw Error("仅识别模式不能修改 CMake 工程")
+
     if (o.mode === "CMake" && p.cmakeGraph && !p.cmakeGraph.files.length && p.cmakeGraph.diagnostics.length)
       throw Error(p.cmakeGraph.diagnostics.join("；"))
     if (o.mode === "CMake" && p.cmakeGraph?.files.length && !p.cmakeGraph.selected.build)
@@ -830,7 +785,7 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
   // A change to editor preferences must not regenerate the project, or
   // replace a user's compile database path / query drivers.
   const changed = (key: keyof Options) => o[key] !== p.options[key]
-  if (editorKeys.some(changed) || (p.managed && o.preset && changed("args"))) {
+  if (editorKeys.some(changed) || (p.managed && changed("args"))) {
     await plan.put(".vscode/settings.json", raw => {
       const old = json(raw)
       const settings: Record<string, unknown> = {}
@@ -851,7 +806,7 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
             "editor.defaultFormatter": o.format ? "xaver.clang-format" :
               o.clangd ? "llvm-vs-code-extensions.vscode-clangd" : "ms-vscode.cpptools",
           }
-      if (p.managed && o.preset && changed("args"))
+      if (p.managed && changed("args"))
         settings["cmake.debugConfig"] = { ...old["cmake.debugConfig"], args: list(o.args) }
       return Object.keys(settings).length ? patch(raw, settings) : raw
     })
@@ -865,7 +820,7 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
   }
   if (changed("assetMirror") || changed("systemBinaries")) {
     const env = buildEnv(o)
-    if ((p.managed || p.buildReady) && o.preset)
+    if (o.mode === "CMake" && (p.managed || p.buildReady))
       await plan.put(presetPath(p), raw => {
         const presets = json(raw).configurePresets
         if (!presets?.some((v: any) => v.name === "cpp-plus"))
@@ -882,11 +837,9 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
 }
 
 export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
-  if (p.managed && !o.preset) p = { ...p, managed: false }
   if (o.mode === "Manual") return planEditor(p, o, new Plan(p.root))
   if (o.mode === "CMake") {
     await assertCmakeUnchanged(p)
-    checkPresetMode(p, o)
     assertSources(p.options, o)
   }
   if (!/^[\w-]+$/.test(o.name) || !(/^\d+$/.test(o.c) && /^\d+$/.test(o.cpp)))

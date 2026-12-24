@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { management, scopeFor } from "../src/scope"
+import { scopeFor } from "../src/scope"
 import { parseCmakeText, renderCmake } from "../src/cmake"
 import { defaults, type Project } from "../src/model"
 import { applyConfig } from "../src/engine"
@@ -23,7 +23,7 @@ function project(): Project {
     existing: true,
     managed: true,
     formatted: true,
-    options: { ...structuredClone(defaults), preset: true },
+    options: { ...structuredClone(defaults) },
     make: false,
     cmake,
     versions: {},
@@ -38,11 +38,10 @@ const stop = async (): Promise<never> => {
   throw Error("不应调用项目构建或配置")
 }
 const hooks = { configure: stop, build: stop }
-test("仅识别不生成文件，首次托管和工具链变更完整验证，标准变更仅配置", async () => {
+test("自行管理不生成文件，首次配置和工具链变更完整验证，标准变更仅配置", async () => {
   const p = project(),
     o = p.options
-  const view = { ...o, preset: false }
-  assert.equal(management(p, view), "browse")
+  const view = { ...o, mode: "Manual" }
   assert.deepEqual((await scopedPlan(p, view, scopeFor(p, view))).changes, [])
   assert.equal(scopeFor({ ...p, managed: false }, o), "full")
   assert.equal(scopeFor(p, o, p.cmake), "none")
@@ -135,7 +134,7 @@ test(
     t.after(() => fs.rm(root, { recursive: true, force: true }))
     await fs.writeFile(join(root, "main.cpp"), "#error should not build")
     const snapshot = join(root, "snapshot")
-    const start = await discover(root, { preset: true, cpp: "20" })
+    const start = await discover(root, { cpp: "20" })
     await applyConfig(start, start.options, snapshot, () => {}, {
       scope: "full",
     })
@@ -259,7 +258,7 @@ for (const kind of ["pkg-config", "vcpkg"])
           ].join("\n"),
         )
       }
-      const p = await discover(root, { preset: true, systemBinaries: true })
+      const p = await discover(root, { systemBinaries: true })
       p.managed = true
       const tryAdd = async (bad: boolean) => {
         const a = bindDependency(

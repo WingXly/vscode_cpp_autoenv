@@ -18,7 +18,7 @@ async function fixture(t: import("node:test").TestContext) {
     formatted: true,
     managed: false,
     cmakeSource: CMAKE_MARKER + "\nproject(app)\n",
-    options: { ...defaults, mode: "CMake", preset: true },
+    options: { ...defaults, mode: "CMake" },
   } as Project
   const snapshot = join(root, "snapshot.json")
   const file = join(root, "CMakeLists.txt")

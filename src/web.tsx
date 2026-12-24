@@ -1,6 +1,6 @@
 import { allowsDependencies } from "./model"
 import { Modal, Picker } from "./controls"
-import { management, scopeFor } from "./scope"
+import { scopeFor } from "./scope"
 import {
   FileTree,
   NewTarget,
@@ -335,19 +335,14 @@ function CmakeStructure({
           data-managed={editable ? "true" : "false"}
         >
           {icon(editable ? "unlock" : "lock")}{" "}
-          {editable ? "已托管" : options.preset ? "待托管" : "仅识别 · 只读"}
+          {editable ? "可编辑" : "只读"}
         </span>
         <span className="spacer" />
         <button onClick={() => showOverlay("global")}>
           {icon("type-hierarchy")}全局树状图
         </button>
       </div>
-      {!editable && options.preset && (
-        <p>
-          点击「应用并验证」，成功后即可托管。
-        </p>
-      )}
-      {options.preset && (bad.length > 0 || dynamicCount > 0) && (
+      {(bad.length > 0 || dynamicCount > 0) && (
         <p className="warn cmake-warning">
           {icon("warning")}{" "}
           {bad.length > 0 &&
@@ -487,11 +482,11 @@ function CmakeStructure({
           </TargetCard>
         ) : null,
       )}
-      {options.preset && !route.section && (
+      {!route.section && (
         <button
           className="add-executable"
           disabled={!editable}
-          title={editable ? "新增可执行文件" : "仅受管工程可新增目标"}
+          title={editable ? "新增可执行文件" : "请先应用并验证工程"}
           onClick={() => showOverlay("create")}
         >
           {icon("add")}新增可执行文件
@@ -813,10 +808,10 @@ function App() {
   const [previewCount, countPreview] = useState(0)
   const p = React.useMemo(
     () =>
-      scanned?.managed && (!o.preset || o.mode !== "CMake")
+      scanned?.managed && o.mode !== "CMake"
         ? { ...scanned, managed: false }
         : scanned,
-    [scanned, o.preset, o.mode],
+    [scanned, o.mode],
   )
   const fail = (message: string) =>
     host.postMessage({ type: "notice", message })
@@ -873,7 +868,7 @@ function App() {
         root: p?.root ?? "",
         mode: o.mode,
         targets:
-          o.mode !== "CMake" || (!p?.existing && !o.preset)
+          o.mode !== "CMake"
             ? []
             : (doc?.targets ?? []).map((t) => ({
                 name: t.name,
@@ -888,7 +883,7 @@ function App() {
         linkEditable: !!p?.managed,
       }
     },
-    [p, o.mode, o.preset, doc, dependencyCount],
+    [p, o.mode, doc, dependencyCount],
   )
   const route = React.useMemo(() => resolveRoute(page, nav), [page, nav])
   const { tab } = route
@@ -961,7 +956,7 @@ function App() {
   const pendingConfigure = !!(p?.managed || p?.buildReady) && !!p?.needsConfigure
   const dirty = scope !== "none" || pendingConfigure
   useEffect(() => {
-    if (!p || p.existing || o.mode !== "CMake" || !o.preset) return
+    if (!p || p.existing || o.mode !== "CMake") return
     const timer = setTimeout(
       () => host.postMessage({ type: "model", root: p.root, options: o }),
       120,
@@ -981,7 +976,6 @@ function App() {
     const next = { ...o, ...part }
     if (p && part.mode && part.mode !== o.mode) {
       host.postMessage({ type: "selectMode", root: p.root, mode: part.mode })
-      next.preset = part.mode === "CMake" && p.options.mode === "CMake" && p.options.preset
       setEnvironmentOpen(false)
     }
     if (
@@ -1313,15 +1307,13 @@ function App() {
         )}
       </main>
     )
-  const state = management(p, o)
-  const browse = o.mode === "CMake" && state === "browse"
-  const manual = o.mode === "Manual" || browse
+  const manual = o.mode === "Manual"
   const cm = o.mode === "CMake",
     existing = cm && p.existing,
     locked =
       existing &&
       !o.standardOverride &&
-      !((p.formatted || p.managed) && o.preset)
+      !(p.formatted || p.managed)
   const bins = compilerBins(o)
   function versions(values: string[], i: number) {
     const result = values.map((n) => [
@@ -1384,7 +1376,7 @@ function App() {
         ]
       : []
   const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
-  const lockedLinks = state !== "managed" || !allowsDependencies(p)
+  const lockedLinks = !cm || !allowsDependencies(p)
   const removable = (name: string) => canRemovePort(p!, name)
   function portChange(name: string, remove: boolean) {
     if (!doc || (remove && !removable(name))) return
@@ -1858,8 +1850,6 @@ function App() {
                 send("localEdit", { root: p.root, file, edit })
               }
             />
-          ) : browse && !p.existing ? (
-            <p>未找到 CMakeLists.txt。当前仅识别工程，不生成文件。</p>
           ) : doc ? (
             <CmakeStructure
               key={p.root}
@@ -1909,11 +1899,6 @@ function App() {
               <section className="build-config" aria-label="构建配置">
                 <div className="config-heading">
                   <h2>{icon("symbol-structure")} 构建配置</h2>
-                  {cm && (
-                    <div title="管理配置和构建，保留已有 CMakeLists.txt">
-                      {toggle("preset", "由插件管理 CMake")}
-                    </div>
-                  )}
                 </div>
                 <div className="build-fields">
                   <div className="build-focus">
@@ -1937,13 +1922,13 @@ function App() {
                     )}
                   </div>
                   <div className="build-options">
-                    {cm && !browse &&
+                    {cm &&
                       field("generator", "生成器", ["Ninja", "Unix Makefiles"])}
                     {!manual &&
                       !p.source.length &&
                       !existing &&
                       field("language", "新建源码", ["C++", "C"])}
-                    {cm && !browse &&
+                    {cm &&
                       !existing &&
                       field("type", "产物类型", [
                         ["Executable", "可执行文件"],
@@ -1959,7 +1944,7 @@ function App() {
                     existing || manual,
                   )}
                   <div className="build-directory">
-                    {(cm && !browse) || o.mode === "Direct" ? (
+                    {cm || o.mode === "Direct" ? (
                       field("directory", "构建目录")
                     ) : (
                       <label className="field">
@@ -1967,7 +1952,7 @@ function App() {
                         <input
                           disabled
                           value={
-                            browse ? "由现有 CMake 工程决定" : manual
+                            manual
                               ? "项目的配置不受本插件管控"
                               : o.mode === "Make"
                                 ? "由 Makefile 决定"
@@ -1979,14 +1964,11 @@ function App() {
                   </div>
                 </div>
                 {cm && p.cmakeGraph?.diagnostics.length && !p.cmakeGraph.files.length ? <p className="warn">{p.cmakeGraph.diagnostics.join("；")}</p>:null}
-                {browse && <p>仅识别 · 可浏览工程结构和依赖，不修改构建文件。</p>}
+
                 {o.mode === "Make" && (
                   <p>编译参数由 Makefile 控制，使用 Bear 执行完整构建。</p>
                 )}
-                {cm && state === "pending" && (
-                  <p>待托管 · 首次应用将配置并验证工程。</p>
-                )}
-                {p.entries.length > 1 && cm && !browse && !existing && (
+                {p.entries.length > 1 && cm && !existing && (
                   <p>将为每个 main() 生成独立目标。</p>
                 )}
               </section>
@@ -1994,7 +1976,7 @@ function App() {
                 <section className="compile-config" aria-label="编译设置">
                   <div className="config-heading">
                     <h2>{icon("tools")} 编译设置</h2>
-                    {existing && !((p.formatted || p.managed) && o.preset) && (
+                    {existing && !(p.formatted || p.managed) && (
                       <div title="关闭时沿用工程设置，目标级设置优先">
                         {toggle("standardOverride", "指定编译器与标准")}
                       </div>
@@ -2135,7 +2117,7 @@ function App() {
                   )}
                   {existing ? (
                     <p>
-                      {(p.formatted || p.managed) && o.preset
+                      {(p.formatted || p.managed)
                         ? "编译参数将写入受管 Preset。"
                         : locked
                           ? "当前沿用工程设置。开启上方开关可指定编译器与语言标准。"
@@ -2448,7 +2430,7 @@ function App() {
               </Modal>
             )}
             {cm && lockedLinks ? (
-              <p className="manual-note">{browse ? "仅识别 · 可查看已安装的包" : p.buildReady ? "请在工程结构中编辑目标。自动同步依赖需要可安全追加声明的单文件工程及编辑权限。" : "请先应用并验证构建配置。"}</p>
+              <p className="manual-note">{p.buildReady ? "请在工程结构中编辑目标。自动同步依赖需要可安全追加声明的单文件工程及编辑权限。" : "请先应用并验证构建配置。"}</p>
             ) : cm && environment ? (
               <>
                 {environment.warning && (

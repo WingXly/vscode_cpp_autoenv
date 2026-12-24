@@ -4,11 +4,6 @@ import type { Options, Project } from "./model"
 import { nativeLibs } from "./linking"
 
 export type Scope = "none" | "settings" | "dependencies" | "configure" | "full"
-export function management(p: Project, o: Options) {
-  if (o.mode !== "CMake" || !o.preset) return "browse"
-  return (p.managed || p.buildReady) && p.options.preset ? "managed" : "pending"
-}
-
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 export const editorKeys: (keyof Options)[] = [
   "clangd",
@@ -111,13 +106,8 @@ export function scopeFor(
   const changed = (Object.keys(o) as (keyof Options)[]).filter(
     (k) => !same(o[k], p.options[k]),
   )
-  const state = management(p, o)
   if (o.mode === "CMake") {
-    if (state === "browse")
-      return changed.some((k) => preferenceKeys.includes(k) || k === "preset")
-        ? "settings"
-        : "none"
-    if (state === "pending") return "full"
+    if (!p.managed && !p.buildReady) return "full"
     if (toolchainChanged(p, o)) return "full"
     // For an existing managed project the model owns target choices. Empty
     // selection metadata left by an add/undo pair isn't a project change.
