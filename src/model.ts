@@ -1,4 +1,5 @@
 import type { CmakeModel, CmakeScope } from "./cmake"
+import type { CmakeGraph } from "./cmakeGraph"
 
 export const pack = {
   "ms-vscode.cpptools-extension-pack": "C/C++ Extension Pack",
@@ -87,6 +88,7 @@ export const defaults = {
   useVcpkg: false,
   systemBinaries: false,
   assetMirror: "",
+  crossGdbSkip: true,
 }
 export type Options = typeof defaults
 export type Target = { name: string; program: string; type: string }
@@ -126,6 +128,8 @@ export type Project = {
   canDiscard?: boolean
   env: string
   cmake?: CmakeModel
+  /** Multi-file CMake graph and explicit build/test entry selection. */
+  cmakeGraph?: CmakeGraph
   /** CMakeLists.txt content captured at scan time; undefined in synthetic tests. */
   cmakeSource?: string | null
   cmakeChildren?: Record<string, string | null>

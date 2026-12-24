@@ -880,3 +880,18 @@ body:has(.project-modal[open]) { overflow: hidden; }
   .row-action { grid-area: 1 / 2 / 3; }
   .project-modal .link-choice { flex-wrap: wrap; }
 }
+
+/* CMake multi-file graph */
+.cmake-graph { display: flex; flex-direction: column; gap: 10px; padding: 10px 14px; }
+.cmake-graph h2 { margin: 0; }
+.cmake-graph h3 { margin: 10px 0 2px; font-size: 0.95em; }
+.cmake-graph .edge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 8px; border-left: 3px solid var(--vscode-panel-border); }
+.cmake-graph .edge.on { border-left-color: var(--vscode-testing-iconPassed); }
+.cmake-graph .edge.off { opacity: 0.6; border-left-style: dashed; border-left-color: var(--vscode-panel-border); }
+.cmake-graph .edge.unknown { border-left-style: dashed; border-left-color: var(--vscode-editorWarning-foreground); }
+.cmake-graph .badge { font-size: 0.8em; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--vscode-panel-border); }
+.cmake-graph .badge.good { border-color: var(--vscode-testing-iconPassed); }
+.cmake-graph .badge.warn { border-color: var(--vscode-editorWarning-foreground); }
+.cmake-graph code.block { display: block; white-space: pre-wrap; margin: 2px 0; }
+.cmake-graph .local-edit { border-top: 1px solid var(--vscode-panel-border); padding-top: 6px; }
+.cmake-graph .local-edit input { min-width: 220px; }

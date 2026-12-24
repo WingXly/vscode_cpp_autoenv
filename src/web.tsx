@@ -21,6 +21,7 @@ import { portRequirements } from "./platform"
 import { aptPorts, portForModule, systemMatch } from "./providers"
 import { assetCaches, proxies } from "./mirror"
 import { linkSnippet } from "./deps"
+import { CmakeGraphView } from "./cmakeGraphView"
 import React, { useEffect, useState } from "react"
 import type { Inventory, Status } from "./installer"
 import { createRoot } from "react-dom/client"
@@ -858,22 +859,54 @@ function App() {
   }, [libraries, o.ports, o.mode])
   const dependencyCount = declaredLibraries.length
   const nav = React.useMemo<Navigation>(
-    () => ({
-      root: p?.root ?? "",
-      mode: o.mode,
-      targets:
-        o.mode !== "CMake" || (!p?.existing && !o.preset)
-          ? []
-          : (doc?.targets ?? []).map((t) => ({
-              name: t.name,
-              sources: t.sources.length,
-              includes: t.includes.length,
-              links: t.links.length,
-            })),
-      dependencies: dependencyCount,
-      editable: !!p?.managed,
-      linkEditable: !!p?.managed,
-    }),
+    () => {
+      const graph = p?.cmakeGraph
+      const multi = !!graph && graph.files.length > 1
+      const entries = multi
+        ? [
+            ...(graph!.selected.build ? [{ path: graph!.selected.build, role: "build" as const }] : []),
+            ...(graph!.selected.test
+              ? [
+                  {
+                    path: graph!.selected.test,
+                    role:
+                      graph!.selected.build === graph!.selected.test
+                        ? ("both" as const)
+                        : ("test" as const),
+                  },
+                ]
+              : []),
+          ]
+        : undefined
+      return {
+        root: p?.root ?? "",
+        mode: o.mode,
+        targets:
+          o.mode !== "CMake" || (!p?.existing && !o.preset)
+            ? []
+            : (doc?.targets ?? []).map((t) => ({
+                name: t.name,
+                sources: t.sources.length,
+                includes: t.includes.length,
+                links: t.links.length,
+              })),
+        entries: multi
+          ? entries?.map((e) => ({
+              path: e.path,
+              role:
+                graph!.selected.build === e.path && graph!.selected.test === e.path
+                  ? ("both" as const)
+                  : graph!.selected.build === e.path
+                    ? ("build" as const)
+                    : ("test" as const),
+            }))
+          : undefined,
+        files: multi ? graph!.files.map((f) => f.path) : undefined,
+        dependencies: dependencyCount,
+        editable: !!p?.managed,
+        linkEditable: !!p?.managed,
+      }
+    },
     [p, o.mode, o.preset, doc, dependencyCount],
   )
   const route = React.useMemo(() => resolveRoute(page, nav), [page, nav])
@@ -941,8 +974,8 @@ function App() {
     })
   }
   const scope = p ? scopeFor(p, o, doc) : "none"
-  const dirty = scope !== "none"
-  const pendingConfigure = !!p?.managed && p.needsConfigure && scope === "configure"
+  const pendingConfigure = !!p?.managed && !!p?.needsConfigure
+  const dirty = scope !== "none" || pendingConfigure
   useEffect(() => {
     if (!p || p.existing || o.mode !== "CMake" || !o.preset) return
     const timer = setTimeout(
@@ -1133,6 +1166,12 @@ function App() {
         }
       }
       if (type === "model" && data.root === current?.root) setDoc(data.model)
+      if (type === "graphState" && data.root === current?.root)
+        set((prev) =>
+          prev && prev.cmakeGraph
+            ? { ...prev, cmakeGraph: data.graph }
+            : prev,
+        )
       if (type === "probe" && data.root === current?.root)
         set((prev) =>
           prev
@@ -1785,7 +1824,30 @@ function App() {
         )}
         {tab === "cmake" &&
           cm &&
-          (browse && !p.existing ? (
+          (p.cmakeGraph && (p.cmakeGraph.files.length > 1 || !!route.file) ? (
+            <CmakeGraphView
+              project={p}
+              route={route}
+              busy={busy}
+              onSelect={(role, file) =>
+                send("selectEntry", { root: p.root, role, file })
+              }
+              onAuthorize={(file, authorized) =>
+                host.postMessage({
+                  type: "authorizeFile",
+                  root: p.root,
+                  file,
+                  authorized,
+                })
+              }
+              onOpen={(file) =>
+                visit(file ? { tab: "cmake", file } : { tab: "cmake" })
+              }
+              onLocalEdit={(file, edit) =>
+                send("localEdit", { root: p.root, file, edit })
+              }
+            />
+          ) : browse && !p.existing ? (
             <p>未找到 CMakeLists.txt。当前仅识别工程，不生成文件。</p>
           ) : doc ? (
             <CmakeStructure
@@ -2045,9 +2107,21 @@ function App() {
                     )}
                   {cm && o.targetEnv === "cross" && (
                     <p>
-                      交叉编译产物不能在主机直接运行；验证会跳过本机 GDB
-                      符号检查。
+                      交叉编译产物不能在主机直接运行；默认跳过本机 GDB
+                      符号检查，可在这里改由你决定是否尝试。
                     </p>
+                  )}
+                  {cm && o.targetEnv === "cross" && (
+                    <div className="item wrap">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={o.crossGdbSkip !== false}
+                          onChange={(e) => update({ crossGdbSkip: e.target.checked })}
+                        />{" "}
+                        交叉编译时跳过本机 GDB 符号检查
+                      </label>
+                    </div>
                   )}
                   {cm && o.targetEnv === "toolchain" && (
                     <p>
@@ -2509,7 +2583,7 @@ function App() {
           className="primary"
           onClick={() => send("validate")}
         >
-          {icon("play")} {scope === "full" ? "应用并验证" : pendingConfigure ? "重新配置工程" : "应用更改"}
+          {icon("play")} {scope === "full" || pendingConfigure ? "应用并验证" : "应用更改"}
         </button>
       </footer>
     </main>

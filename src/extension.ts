@@ -41,6 +41,14 @@ import {
   packageCatalog,
 } from "./packages"
 import { Project, Options, pack, tools, envFolder, canFormatCmake } from "./model"
+import {
+  scanCmakeGraph,
+  normalizeGraphPath,
+  type EntryRole,
+  type EntrySelection,
+} from "./cmakeGraph"
+import { applyLocalEdit, type LocalEdit } from "./cmakeLocalEdit"
+import { initCmakeSyntax } from "./cmakeSyntax"
 const title = "vscode-cpp-autoenv"
 export function activate(ctx: v.ExtensionContext) {
   const register = (name: string, run: () => any) =>
@@ -170,6 +178,60 @@ export function activate(ctx: v.ExtensionContext) {
         const rel = pathRelative(root, p.actualBuild).replace(/\\/g, "/")
         if (!p.needsConfigure && rel && rel !== "." && !rel.startsWith("..") && !rel.startsWith("/"))
           p.options.directory = rel
+      }
+    }
+    if (p.options.mode === "CMake") {
+      try {
+        await initCmakeSyntax()
+        const config = v.workspace.getConfiguration("cmake", v.Uri.file(root))
+        let preferred: string | undefined
+        const sourceSetting = config
+          .get<string>("sourceDirectory")
+          ?.replaceAll("${workspaceFolder}", () => root)
+        if (sourceSetting) {
+          const sourcePath = normalizeGraphPath(root, sourceSetting)
+          if (sourcePath)
+            preferred = (await exists(join(root, sourcePath, "CMakeLists.txt")))
+              ? (sourcePath ? sourcePath + "/CMakeLists.txt" : "CMakeLists.txt")
+              : undefined
+        }
+        if (!preferred && p.actualBuild) {
+          const cache = await read(join(p.actualBuild, "CMakeCache.txt")).catch(() => null)
+          const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
+          if (home) {
+            const sourcePath = normalizeGraphPath(root, home)
+            if (sourcePath)
+              preferred = sourcePath ? sourcePath + "/CMakeLists.txt" : "CMakeLists.txt"
+          }
+        }
+        const selection: EntrySelection = {
+          build: ctx.workspaceState.get<string>(key(root) + ".buildEntry") ?? undefined,
+          test: ctx.workspaceState.get<string>(key(root) + ".testEntry") ?? undefined,
+        }
+        const owned = ctx.workspaceState.get<string[]>(key(root) + ".ownedFiles") ?? []
+        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, preferred, owned)
+        // Drop stale selections instead of silently falling back to the root.
+        if (selection.build && !p.cmakeGraph.selected.build)
+          await ctx.workspaceState.update(key(root) + ".buildEntry", undefined)
+        if (selection.test && !p.cmakeGraph.selected.test)
+          await ctx.workspaceState.update(key(root) + ".testEntry", undefined)
+        if (owned.some((file) => !p.cmakeGraph!.ownedFiles.includes(file)))
+          await ctx.workspaceState.update(
+            key(root) + ".ownedFiles",
+            p.cmakeGraph.ownedFiles,
+          )
+      } catch (e) {
+        p.cmakeGraph = {
+          files: [],
+          nodes: [],
+          edges: [],
+          selected: {},
+          ownedFiles: [],
+          diagnostics: [
+            "CMake 多文件解析不可用：" +
+              (e instanceof Error ? e.message : String(e)),
+          ],
+        }
       }
     }
     p.snap = await exists(snapshot(root))
@@ -442,6 +504,35 @@ export function activate(ctx: v.ExtensionContext) {
         }
         break
       }
+      case "localEdit": {
+        const file = String(m.file ?? "")
+        const graphFile = project.cmakeGraph?.files.find((f) => f.path === file)
+        if (!graphFile || !normalizeGraphPath(root, file))
+          throw Error("找不到要修改的 CMakeLists.txt")
+        const owned =
+          ctx.workspaceState.get<string[]>(key(root) + ".ownedFiles") ?? []
+        if (!owned.includes(file))
+          throw Error("尚未授权修改此文件，请先勾选托管该文件")
+        checkEditors(root, [file])
+        const current = (await read(join(root, ...file.split("/")))) ?? ""
+        if (createHash("sha256").update(current).digest("hex") !== graphFile.revision)
+          throw Error("文件在扫描后已被修改，请重新检测")
+        const next = await applyLocalEdit(current, m.edit as LocalEdit)
+        if (next !== current) {
+          const k = key(root)
+          const previous = ctx.workspaceState.get<Options>(k)
+          await commit(
+            root,
+            [{ file, before: current, after: next }],
+            snapshot(root),
+          )
+          await ctx.workspaceState.update(k + ".before", previous ?? null)
+        }
+        log("已局部修改 " + file)
+        project = await scan(root)
+        void send("project", project)
+        break
+      }
       case "preview": {
         preview = (await scopedPlan(p, o, scope(), m.cmake ? { cmake: m.cmake } : {}))
           .changes
@@ -565,9 +656,18 @@ export function activate(ctx: v.ExtensionContext) {
         if (omitted.size && !preview.some(c => !omitted.has(c.file)))
           throw Error("请重新预览并至少保留一项更改")
         const requested = scope()
+        const pendingConfigure =
+          m.type === "validate" &&
+          requested === "none" &&
+          !!p.managed &&
+          !!p.needsConfigure
         // An explicit environment restore can run without any option edits.
-        const execution = m.type === "apply" && (requested === "none" || requested === "settings")
-          ? "configure" : requested
+        const execution =
+          m.type === "apply" && (requested === "none" || requested === "settings")
+            ? "configure"
+            : pendingConfigure
+              ? "full"
+              : requested
         if (execution === "none") return
         for (const c of preview.filter(c => !omitted.has(c.file)))
           if ((await read(join(root, c.file))) !== c.before) {
@@ -789,6 +889,51 @@ export function activate(ctx: v.ExtensionContext) {
   }
   let latestCatalog = 0
   async function dispatch(m: any) {
+    if (m.type === "selectEntry") {
+      const p = project
+      if (!p || p.root !== m.root || !roots().includes(m.root) || !v.workspace.isTrusted)
+        return
+      if (m.role !== "build" && m.role !== "test") return
+      if (m.file !== undefined && m.file !== null) {
+        if (!p.cmakeGraph?.files.some((f) => f.path === m.file)) {
+          void v.window.showErrorMessage("入口文件不存在：" + m.file)
+          return
+        }
+      }
+      const k = key(p.root) + (m.role === "build" ? ".buildEntry" : ".testEntry")
+      // An explicit empty string records "user cleared this entry" and must
+      // prevent auto-preselection from bringing it back on the next scan.
+      await ctx.workspaceState.update(k, m.file ?? "")
+      if (busy) return
+      busy = true
+      void send("busy", true)
+      try {
+        project = await scan(p.root)
+        void send("project", project)
+      } catch (e) {
+        void v.window.showErrorMessage(e instanceof Error ? e.message : String(e))
+      } finally {
+        busy = false
+        void send("busy", false)
+        flushNavigation()
+      }
+      return
+    }
+    if (m.type === "authorizeFile") {
+      const p = project
+      if (!p || p.root !== m.root || !roots().includes(m.root) || !v.workspace.isTrusted)
+        return
+      if (!p.cmakeGraph?.files.some((f) => f.path === m.file)) return
+      const owned =
+        ctx.workspaceState.get<string[]>(key(p.root) + ".ownedFiles") ?? []
+      const next = m.authorized
+        ? [...new Set([...owned, m.file])]
+        : owned.filter((x) => x !== m.file)
+      await ctx.workspaceState.update(key(p.root) + ".ownedFiles", next)
+      p.cmakeGraph.ownedFiles = next
+      void send("graphState", { root: p.root, graph: p.cmakeGraph })
+      return
+    }
     if (m.type === "selectMode") {
       if (project && project.root === m.root && roots().includes(m.root) &&
           ["CMake", "Manual", "Direct", "Active", "Make"].includes(m.mode)) {

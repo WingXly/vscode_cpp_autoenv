@@ -64,10 +64,13 @@ export function createSidebar(
   let selected: Route | undefined
   function highlight() {
     if (!tree.visible || !selected) return
-    const { tab, target, section } = selected
+    const { tab, target, section, file } = selected
     const match = [...parents.keys()].find(
       ({ route: r }) =>
-        r.tab === tab && r.target === target && r.section === section,
+        r.tab === tab &&
+        r.target === target &&
+        r.section === section &&
+        r.file === file,
     )
     if (match)
       void tree

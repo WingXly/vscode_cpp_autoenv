@@ -20,8 +20,9 @@ export const preferenceKeys: (keyof Options)[] = [
   ...editorKeys,
   "vcpkg",
   "systemBinaries",
+  "crossGdbSkip",
 ]
-const localKeys = [...editorKeys, "assetMirror", "systemBinaries", "args"]
+const localKeys = [...editorKeys, "assetMirror", "systemBinaries", "args", "crossGdbSkip"]
 const toolchain: (keyof Options)[] = [
   "compiler",
   "cc",

@@ -633,7 +633,10 @@ export async function verify(
   const db = JSON.parse(
     (await read(join(dbdir, "compile_commands.json"))) ?? "[]",
   )
-  if (!db.length) throw Error("未找到有效编译数据库")
+  if (!db.length) {
+    if (o.mode !== "CMake") throw Error("未找到有效编译数据库")
+    log("⚠ 未找到编译数据库（纯接口库或未导出），继续库/接口验证")
+  }
   const sources: string[] = db
     .map((x: any) => rel(root, joinOrAbsolute(x.directory, x.file)))
     .filter((n: string) => !n.startsWith("../"))
@@ -653,6 +656,7 @@ export async function verify(
     for (const t of all)
       if (t.type === "EXECUTABLE" && (!o.target || t.name === o.target))
         bins.push(t.program)
+    if (!bins.length) log("✓ 构建成功 · 无可执行目标，按库工程验证")
   } else if (o.mode === "Make") {
     await run(root, "make", ["-j4"])
     bins.push(o.program || "bin/" + o.name)
@@ -671,7 +675,7 @@ export async function verify(
     log("⚠ 无法识别目标架构，跳过 ELF 架构检查")
   const crossTarget =
     o.mode === "CMake" && (o.targetEnv ?? "native") !== "native"
-  if (crossTarget)
+  if (crossTarget && o.crossGdbSkip !== false)
     log("⚠ 交叉编译或自定义 Toolchain 目标，跳过本机 GDB 符号检查")
   for (const file of bins) {
     if (!(await exists(join(root, file)))) {
@@ -696,7 +700,7 @@ export async function verify(
         )
       log("✓ 产物架构 · " + file + " · " + actualName)
     }
-    if (crossTarget) continue
+    if (crossTarget && o.crossGdbSkip !== false) continue
     let out = ""
     try {
       out = await run(root, "gdb", [
@@ -729,7 +733,7 @@ export async function verify(
       log("⚠ " + file + " 可能缺少调试符号")
     else log("✓ GDB 已读取符号 · " + file)
   }
-  if (o.clangd) {
+  if (o.clangd && db.length) {
     const drivers = await compilerDrivers(root, o, dbdir)
     const optional = new Set<string>()
     const required = new Set<string>()

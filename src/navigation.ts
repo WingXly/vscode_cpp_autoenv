@@ -16,11 +16,17 @@ export type Route = {
   tab: "project" | "cmake" | "packages" | "tools" | "extensions"
   target?: string
   section?: Section
+  /** A CMakeLists.txt path relative to the workspace root. */
+  file?: string
 }
 export type Navigation = {
   root: string
   mode: string
   targets: ({ name: string } & Record<Section, number>)[]
+  /** Selected entry files shown as the second-level sidebar items. */
+  entries?: { path: string; role: "build" | "test" | "both" }[]
+  /** All CMakeLists files known to the graph view. */
+  files?: string[]
   dependencies?: number
   editable: boolean
   linkEditable: boolean
@@ -30,6 +36,12 @@ export type Navigation = {
 export function resolveRoute(route: Route, nav: Navigation): Route {
   if (route.tab === "cmake") {
     if (nav.mode !== "CMake") return { tab: "project" }
+    if (
+      route.file !== undefined &&
+      !nav.files?.includes(route.file) &&
+      !nav.entries?.some((e) => e.path === route.file)
+    )
+      return { tab: "cmake" }
     if (
       route.target !== undefined &&
       !nav.targets.some((t) => t.name === route.target)
@@ -59,11 +71,25 @@ export function navigationEntries(nav: Navigation): Entry[] {
     },
   ]
   if (nav.mode === "CMake") {
+    const entries = nav.entries?.map((entry) => ({
+      label:
+        (entry.role === "both"
+          ? "生成 / 测试"
+          : entry.role === "build"
+            ? "生成"
+            : "测试") +
+        " · " +
+        entry.path,
+      icon: "file-code",
+      route: { tab: "cmake" as const, file: entry.path },
+    }))
     items.push({
       label: "CMake 工程结构",
       icon: "type-hierarchy",
       route: { tab: "cmake" },
-      children: nav.targets.map((t) => ({
+      children: nav.entries
+        ? entries
+        : nav.targets.map((t) => ({
         label: t.name,
         icon: "symbol-class",
         route: { tab: "cmake", target: t.name },
@@ -83,7 +109,7 @@ export function navigationEntries(nav: Navigation): Entry[] {
             ? "addEntry"
             : undefined,
         })),
-      })),
+          })),
     })
   }
   return items

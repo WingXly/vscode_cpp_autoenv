@@ -3,3 +3,4 @@ dist/
 *.vsix
 .test/
 static/
+tree-sitter-cmake-master/
