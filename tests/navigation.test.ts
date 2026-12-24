@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { canFormatCmake } from "../src/model"
 import {
   navigationEntries,
   resolveRoute,
@@ -50,6 +51,21 @@ test("手写工程只显示允许的添加操作", () => {
       [false, false, linkEditable],
     )
   }
+})
+
+test("仅切换 CMake 可访问结构页，勾选管理后才允许格式化已有文件", () => {
+  const project = { existing: true, formatted: false, managed: false }
+  const draft = { mode: "CMake", preset: false }
+  assert.equal(resolveRoute({ tab: "cmake" }, { ...nav, editable: false }).tab, "cmake")
+  assert.equal(canFormatCmake(project, draft), false)
+  draft.preset = true
+  assert.equal(canFormatCmake(project, draft), true)
+  assert.equal(canFormatCmake(project, { ...draft, mode: "Manual" }), false)
+  assert.equal(canFormatCmake({ ...project, existing: false }, draft), false)
+  assert.equal(canFormatCmake({ ...project, formatted: true }, draft), false)
+  assert.equal(canFormatCmake({ ...project, managed: true }, draft), false)
+  draft.preset = false
+  assert.equal(canFormatCmake(project, draft), false)
 })
 
 test("失效目标退回工程总览，切换构建方式后清理不适用的选择", () => {

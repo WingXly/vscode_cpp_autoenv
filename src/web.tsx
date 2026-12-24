@@ -33,6 +33,7 @@ import {
   defaults,
   mappings,
   compilerBins,
+  canFormatCmake,
   suggestedBuildDirectory,
   cVersions,
   cppVersions,
@@ -283,6 +284,7 @@ function CmakeStructure({
   onFormat: () => void
 }) {
   const linkEditable = editable || !project.existing || !!project.linkBase
+  const canFormat = canFormatCmake(project, options)
   const store = useWorkspaceTree(project.root, treePost)
   const [overlay, showOverlay] = useState<"global" | "create">()
   const newTarget = React.useRef<string>("")
@@ -346,18 +348,15 @@ function CmakeStructure({
         <button onClick={() => showOverlay("global")}>
           {icon("type-hierarchy")}全局树状图
         </button>
-        {project.existing && !project.formatted && !editable && (
+        {canFormat && (
           <button type="button" onClick={onFormat}>
             {icon("file-code")} 生成格式化 CMakeLists
           </button>
         )}
       </div>
-      {!editable && (
+      {!editable && options.preset && (
         <p>
-          {project.existing &&
-            !project.formatted &&
-            "生成格式化 CMakeLists.txt，"}
-          {!options.preset && "开启「由插件管理 CMake」，"}
+          {canFormat && "先生成格式化 CMakeLists.txt，再"}
           点击「应用并验证」，成功后即可托管。
         </p>
       )}
@@ -367,14 +366,13 @@ function CmakeStructure({
           {bad.length > 0 &&
             "未识别 " +
               bad.length +
-              " 条命令或写法，转换时不会写入新文件：" +
+              (canFormat ? " 条命令或写法，转换时不会写入新文件：" : " 条命令或写法：") +
               [...new Set(bad.map((x) => x.command))].slice(0, 8).join("、") +
               (new Set(bad.map((x) => x.command)).size > 8 ? "…" : "")}
           {bad.length > 0 && dynamicCount > 0 && "；"}
           {dynamicCount > 0 &&
-            "包含 " +
-              dynamicCount +
-              " 个变量/生成表达式条目，转换时不会写入，需在受管文件中改为具体值。"}
+            "包含 " + dynamicCount + " 个变量/生成表达式条目" +
+              (canFormat ? "，转换时不会写入，需在受管文件中改为具体值。" : "。")}
         </p>
       )}
       {overlay === "global" && (
@@ -401,7 +399,8 @@ function CmakeStructure({
       )}
       {!doc.targets.length && !editable && (
         <p>
-          未识别到 add_executable / add_library 目标；可生成格式化文件后补充。
+          未识别到 add_executable / add_library 目标。
+          {canFormat && "可生成格式化文件后补充。"}
         </p>
       )}
       {doc.targets.map((target, index) =>

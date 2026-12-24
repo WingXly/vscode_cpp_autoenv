@@ -39,7 +39,7 @@ import {
   usageFor,
   packageCatalog,
 } from "./packages"
-import { Project, Options, pack, tools, envFolder } from "./model"
+import { Project, Options, pack, tools, envFolder, canFormatCmake } from "./model"
 const title = "C/C++ Extension Pack++"
 export function activate(ctx: v.ExtensionContext) {
   const register = (name: string, run: () => any) =>
@@ -372,9 +372,9 @@ export function activate(ctx: v.ExtensionContext) {
         break
       }
       case "format": {
+        if (!canFormatCmake(p, o))
+          throw Error("请先选择 CMake 并勾选「由插件管理 CMake」，仅未格式化的现有工程可转换。")
         checkEditors(root)
-        if (!p.existing || p.formatted || p.managed)
-          throw Error("当前没有需要转换的未托管 CMakeLists.txt")
         if (!p.cmake) throw Error("无法解析当前 CMakeLists.txt")
         await assertCmakeUnchanged(p)
         let generated: string
@@ -419,7 +419,7 @@ export function activate(ctx: v.ExtensionContext) {
           p.cmake.targets.length
             ? ""
             : "没有识别到 add_executable / add_library 目标；生成后的文件暂无构建目标，请确认后再接管。",
-          "保留备份后可在工程根目录找回原文件；格式化后仍需开启受管 Presets 并通过「应用并验证」才能托管。",
+          "保留备份后可在工程根目录找回原文件。格式化后还需通过「应用并验证」才能托管。",
         ]
           .filter(Boolean)
           .join("\n\n")
@@ -444,6 +444,7 @@ export function activate(ctx: v.ExtensionContext) {
             await ctx.workspaceState.update(k, p.options)
           }
           project = await scan(root)
+          project.options.mode = o.mode
           project.options.preset = o.preset
           log("已格式化 CMakeLists.txt，尚未托管 · " + root)
         } catch (e) {

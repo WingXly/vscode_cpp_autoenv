@@ -134,6 +134,20 @@ export type Project = {
   cmakeRevision?: string
   managed?: boolean
 }
+// Formatting precedes verification, so use the current checkbox, not a saved preset.
+export function canFormatCmake(
+  project: Pick<Project, "existing" | "formatted" | "managed">,
+  options: Pick<Options, "mode" | "preset">,
+) {
+  return (
+    options.mode === "CMake" &&
+    options.preset === true &&
+    project.existing &&
+    !project.formatted &&
+    !project.managed
+  )
+}
+
 export type Package = {
   name: string
   version: string
