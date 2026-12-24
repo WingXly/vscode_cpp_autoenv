@@ -31,7 +31,7 @@ export function Breadcrumbs({
         ]}
         onChange={(tab) => visit({ tab: tab as Route["tab"] })}
       />
-      {route.tab === "cmake" && nav.targets.length > 0 && (
+      {route.tab === "cmake" && !(nav.files && nav.files.length > 1 && !route.file) && nav.targets.length > 0 && (
         <>
           {arrow}
           <Picker

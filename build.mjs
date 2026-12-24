@@ -35,6 +35,8 @@ const attribution = [
   "@lumis-sh/wasm-cmake — https://github.com/leandrocp/lumis (MIT, prebuilt CMake WASM)",
 ]
 for (const file of [
+  "@dagrejs/dagre/LICENSE",
+  "@dagrejs/graphlib/LICENSE",
   "@vscode/codicons/LICENSE",
   "@vscode/codicons/LICENSE-CODE",
   "jsonc-parser/LICENSE.md",

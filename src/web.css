@@ -884,6 +884,14 @@ body:has(.project-modal[open]) { overflow: hidden; }
 /* CMake multi-file graph */
 .cmake-graph { display: flex; flex-direction: column; gap: 10px; padding: 10px 14px; }
 .cmake-graph h2 { margin: 0; }
+.cmake-graph .graph-back {
+  border: 1px solid var(--vscode-contrastBorder, var(--line));
+}
+.cmake-graph .graph-file-path {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .cmake-graph h3 { margin: 10px 0 2px; font-size: 0.95em; }
 .cmake-graph .edge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 8px; border-left: 3px solid var(--vscode-panel-border); }
 .cmake-graph .edge.on { border-left-color: var(--vscode-testing-iconPassed); }
@@ -896,10 +904,5 @@ body:has(.project-modal[open]) { overflow: hidden; }
 .cmake-graph .local-edit { border-top: 1px solid var(--vscode-panel-border); padding-top: 6px; }
 .cmake-graph .local-edit input { min-width: 220px; }
 
-.directory-graph {overflow:auto;max-height:52vh;margin:14px 0 20px;border:1px solid var(--vscode-panel-border);border-radius:8px;background:radial-gradient(var(--vscode-panel-border) .8px,transparent 1px) 0 0/16px 16px}
-.directory-graph .graph-node {position:absolute;display:grid;gap:6px;width:200px;height:74px;text-align:left;justify-content:stretch;color:var(--vscode-foreground);background:var(--vscode-editor-background);border:1px solid var(--vscode-panel-border);border-radius:7px;padding:10px}
-.directory-graph .graph-node:hover {background:var(--vscode-list-hoverBackground)}
-.graph-node b {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
-.graph-node small {color:var(--vscode-descriptionForeground)}
 .graph-values {width:100%;overflow-wrap:anywhere}
 .graph-values summary {cursor:pointer}
