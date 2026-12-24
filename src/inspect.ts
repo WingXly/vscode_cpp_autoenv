@@ -15,7 +15,7 @@ import {
 import { homedir } from "node:os"
 import { run, read, exists, json, relative } from "./io"
 import { managedPresetVariables } from "./presets"
-import { cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
+import { CMAKE_MARKER, LEGACY_CMAKE_MARKER, cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
   tools,
@@ -347,6 +347,7 @@ export async function discover(
       parsed.managed &&
       parsed.text
         .replace(/^\uFEFF/, "")
+        .replace(/^[^\r\n]+/, line => line === LEGACY_CMAKE_MARKER ? CMAKE_MARKER : line)
         .replace(/\r\n?/g, "\n")
         .trimEnd() !== renderCmake(parsed.model).trimEnd()
     )

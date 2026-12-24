@@ -191,7 +191,7 @@ test("独立安装，保留全部 15 个可选扩展", async () => {
   assert.equal(data.extensionPack,undefined)
   assert.equal(data.extensionDependencies,undefined)
   assert.equal(Object.keys(pack).length,15)
-  assert.equal(data.displayName, "C/C++ Extension Pack++")
+  assert.equal(data.displayName, "vscode-cpp-autoenv")
 })
 test("子工程的版本不覆盖根工程，子文件变化后不能用旧结构接管", async (t) => {
   const p = await sample()
@@ -512,6 +512,20 @@ test("配置失败时写入的快照仍对应本次应用", async (t) => {
   await restore(p.root, snapshot)
   await assert.rejects(readFile(join(p.root, "CMakeLists.txt")))
 })
+test("改名后仍识别旧版受管标记，扫描不改写工程", async (t) => {
+  const p = await sample()
+  t.after(() => rm(p.root, { recursive: true, force: true }))
+  const o = { ...p.options, preset: true }
+  await commit(p.root, (await planFor(p, o)).changes)
+  const file = join(p.root, "CMakeLists.txt")
+  const raw = await readFile(file, "utf8")
+  assert.match(raw.split("\n")[0], /\[vscode-cpp-autoenv\]/)
+  const old = raw.replace("[vscode-cpp-autoenv]", "[C/C++ Extension Pack++]")
+  await writeFile(file, old)
+  assert.equal((await discover(p.root, o)).formatted, true)
+  assert.equal(await readFile(file, "utf8"), old)
+})
+
 test("受管状态要求开启 Presets 并匹配验证通过的工程文件", async (t) => {
   const p = await sample()
   t.after(() => rm(p.root, { recursive: true, force: true }))

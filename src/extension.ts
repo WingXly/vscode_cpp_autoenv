@@ -4,7 +4,7 @@ import { treeFiles, treePath } from "./treeFiles"
 import type { Route } from "./navigation"
 import { Installer } from "./installer"
 import * as fs from "node:fs/promises"
-import { join, basename, relative as pathRelative } from "node:path"
+import { join, basename, resolve, relative as pathRelative } from "node:path"
 import { createHash, randomBytes } from "node:crypto"
 import { Change, exists, restore, read } from "./io"
 import {
@@ -40,7 +40,7 @@ import {
   packageCatalog,
 } from "./packages"
 import { Project, Options, pack, tools, envFolder, canFormatCmake } from "./model"
-const title = "C/C++ Extension Pack++"
+const title = "vscode-cpp-autoenv"
 export function activate(ctx: v.ExtensionContext) {
   const register = (name: string, run: () => any) =>
     ctx.subscriptions.push(v.commands.registerCommand("cppPlus." + name, run))
@@ -141,7 +141,7 @@ export function activate(ctx: v.ExtensionContext) {
       configureWithCMakeTools(p.root, o, write, refresh),
     build: (p, o, write) => buildWithCMakeTools(p.root, o, write),
   }
-  async function scan(root: string, afterFailure = false) {
+  async function scan(root: string, afterFailure = false, configured?: string, diagnose = false) {
     const saved = ctx.workspaceState.get<Options>(key(root))
     const mode = selectedMode(root)
     const p = await discover(
@@ -154,15 +154,20 @@ export function activate(ctx: v.ExtensionContext) {
     p.needsConfigure = !!ctx.workspaceState.get(key(root) + ".needsConfigure")
     if (p.options.mode === "CMake" && p.options.preset && !p.cmake)
       p.cmake = previewCmakeModel(p, p.options)
-    if (!afterFailure && p.managed && !p.needsConfigure) {
+    if (!afterFailure && p.options.mode === "CMake" && p.existing) {
+      const config = v.workspace.getConfiguration("cmake", v.Uri.file(root))
+      const setting = config.get<string>("buildDirectory")?.replaceAll("${workspaceFolder}", () => root)
+      const usePresets = config.get<string>("useCMakePresets") !== "never"
       const build =
-        (await configuredBuildDirectory(root)) ??
-        (await firstConfigurePreset(root))?.binaryDir
+        configured ??
+        (await configuredBuildDirectory(root, diagnose || !!p.managed && !p.needsConfigure)) ??
+        (usePresets ? (await firstConfigurePreset(root, p.options.preset ? "cpp-plus" : undefined))?.binaryDir : undefined) ??
+        (setting && !setting.includes("${") ? resolve(root, setting) : undefined)
       if (build) {
-        p.actualBuild = build
-        p.targets = await targets(root, build)
-        const rel = pathRelative(root, build).replace(/\\/g, "/")
-        if (rel && rel !== "." && !rel.startsWith("..") && !rel.startsWith("/"))
+        p.actualBuild = resolve(root, build)
+        p.targets = await targets(root, p.actualBuild)
+        const rel = pathRelative(root, p.actualBuild).replace(/\\/g, "/")
+        if (!p.needsConfigure && rel && rel !== "." && !rel.startsWith("..") && !rel.startsWith("/"))
           p.options.directory = rel
       }
     }
@@ -225,7 +230,7 @@ export function activate(ctx: v.ExtensionContext) {
     const latest = scope === "settings" && o.vcpkg === p.options.vcpkg
       ? { ...p, options: o, snap: !!changes.length || p.snap,
           cmakeRevision: p.managed ? cmakeRevisionOf(p.cmakeSource ?? null, await readPresets()) : undefined }
-      : await scan(p.root, !configure)
+      : await scan(p.root, !configure, configure ? p.actualBuild : undefined)
     if (scope === "full") await verify(latest, o, log, hooks)
     if (latest.cmakeRevision && (scope === "full" || p.managed)) {
       const source = await assertCmakeUnchanged(latest)
@@ -471,11 +476,9 @@ export function activate(ctx: v.ExtensionContext) {
           const changes = await formatCmake(p, snapshot(root), log, backup)
           if (changes.length) {
             await ctx.workspaceState.update(k + ".before", previous ?? null)
-            await ctx.workspaceState.update(k, p.options)
           }
+          await ctx.workspaceState.update(k, { ...p.options, mode: o.mode, preset: o.preset })
           project = await scan(root)
-          project.options.mode = o.mode
-          project.options.preset = o.preset
           log("已格式化 CMakeLists.txt，尚未托管 · " + root)
         } catch (e) {
           project = await scan(root)
@@ -541,7 +544,7 @@ export function activate(ctx: v.ExtensionContext) {
         break
       }
       case "verify": {
-        const latest = await scan(root)
+        const latest = await scan(root, false, undefined, true)
         if (latest.managed && latest.needsConfigure) {
           project = await apply(latest, latest.options, "full")
           void send("project", project)

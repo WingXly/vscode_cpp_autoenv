@@ -1,4 +1,4 @@
-# C/C++ Extension Pack++
+# vscode-cpp-autoenv
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![VS Code](https://img.shields.io/badge/VS%20Code-1.96%2B-007ACC?logo=visualstudiocode&logoColor=white)](https://code.visualstudio.com/)
@@ -6,7 +6,7 @@
 
 > 把 Linux 下的 C/C++ 工程配置、第三方依赖、CMake 结构与语言服务，收进一个 VS Code 工作台。
 
-**C/C++ Extension Pack++** 是一款面向 **Linux C/C++ 开发者** 的 VS Code 扩展（支持 Remote SSH）。它基于 CMake，提供了统一的配置与可视化层，覆盖了大部分日常开发的环境配置需求。
+**vscode-cpp-autoenv** 是一款面向 **Linux C/C++ 开发者** 的 VS Code 扩展（支持 Remote SSH）。它基于 CMake，提供了统一的配置与可视化层，覆盖了大部分日常开发的环境配置需求。
 
 ## 目录
 
@@ -34,14 +34,14 @@
 > 需要 Node.js 22+ 与 VS Code 1.96+
 > 修改语义与完整演进记录见 [docs/spec.md](docs/spec.md)。
 
-1. 克隆此仓库：`git clone https://github.com/WingXly/vscode_cpp_packpp.git`
+1. 克隆此仓库：`git clone https://github.com/WingXly/vscode_cpp_packpp.git vscode-cpp-autoenv`
 2. 在项目根目录执行：
 
 ```bash
 npm ci
 npm run build       # tsc + esbuild，生成扩展宿主代码与 React Webview
 npm test            # 通过 tsx 运行单元测试与集成测试
-npm run package     # 使用 vsce 生成 cpp-extension-pack-plus-<version>.vsix
+npm run package     # 使用 vsce 生成 vscode-cpp-autoenv-<version>.vsix
 ```
 
 ### 注意事项
@@ -60,15 +60,15 @@ npm run package     # 使用 vsce 生成 cpp-extension-pack-plus-<version>.vsix
 
 ### 工程配置页面
 
-![C/C++ Extension Pack++ 工程配置页面](media/preview_工程配置.png)
+![vscode-cpp-autoenv 工程配置页面](media/preview_工程配置.png)
 
 ### 项目依赖页面
 
-![C/C++ Extension Pack++ 项目依赖页面](media/preview_项目依赖.png)
+![vscode-cpp-autoenv 项目依赖页面](media/preview_项目依赖.png)
 
 ### CMake 工程结构页面
 
-![C/C++ Extension Pack++ CMake 工程结构树状图](media/preview_CMake工程结构.png)
+![vscode-cpp-autoenv CMake 工程结构树状图](media/preview_CMake工程结构.png)
 
 ## 详细功能介绍
 

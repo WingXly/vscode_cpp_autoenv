@@ -22,7 +22,7 @@ export const preferenceKeys: (keyof Options)[] = [
   "systemBinaries",
 ]
 const localKeys = [...editorKeys, "assetMirror", "systemBinaries", "args"]
-const toolchain = [
+const toolchain: (keyof Options)[] = [
   "compiler",
   "cc",
   "cxx",
@@ -35,6 +35,10 @@ const toolchain = [
   "directory",
   "vcpkg",
 ]
+export function toolchainChanged(p: Project, o: Options) {
+  return toolchain.some(k => o[k] !== p.options[k] &&
+    (k !== "vcpkg" || o.useVcpkg || o.ports.length > 0))
+}
 const dependencyKeys = ["ports", "useVcpkg", "links", "linkChoices", "system"]
 
 // Only additions may skip project configuration. Changes of scope, removals,
@@ -112,19 +116,12 @@ export function scopeFor(
         ? "settings"
         : "none"
     if (state === "pending") return "full"
-    if (
-      changed.some(
-        (k) =>
-          toolchain.includes(k) &&
-          (k !== "vcpkg" || o.useVcpkg || o.ports.length),
-      )
-    )
-      return "full"
+    if (toolchainChanged(p, o)) return "full"
     // For an existing managed project the model owns target choices. Empty
     // selection metadata left by an add/undo pair isn't a project change.
     const modelChanged = !!doc && !same(doc, p.cmake)
     const effective = changed.filter((k) => k !== "linkChoices" || modelChanged)
-    if (!modelChanged && !effective.length) return "none"
+    if (!modelChanged && !effective.length) return p.needsConfigure ? "configure" : "none"
     if (
       modelChanged ||
       effective.some((k) => !localKeys.includes(k) && k !== "vcpkg")

@@ -939,6 +939,7 @@ function App() {
   }
   const scope = p ? scopeFor(p, o, doc) : "none"
   const dirty = scope !== "none"
+  const pendingConfigure = !!p?.managed && p.needsConfigure && scope === "configure"
   useEffect(() => {
     if (!p || p.existing || o.mode !== "CMake" || !o.preset) return
     const timer = setTimeout(
@@ -2457,6 +2458,7 @@ function App() {
         <span role="status" className={dirty ? "pending" : "muted"}>
           {busy ? "执行中…" : needsFormat ? "待生成格式化 CMakeLists.txt" :
             scope === "dependencies" ? "仅检查新增依赖" :
+            pendingConfigure ? "依赖已检查，工程待重新配置" :
             scope === "configure" ? "将重新配置 CMake" :
             dirty ? "● 有未应用的更改" : "无待应用的更改"}
           {cm && !lockedLinks &&
@@ -2478,7 +2480,7 @@ function App() {
           className="primary"
           onClick={() => send("validate")}
         >
-          {icon("play")} {scope === "full" ? "应用并验证" : "应用更改"}
+          {icon("play")} {scope === "full" ? "应用并验证" : pendingConfigure ? "重新配置工程" : "应用更改"}
         </button>
       </footer>
     </main>

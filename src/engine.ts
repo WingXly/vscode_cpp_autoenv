@@ -407,7 +407,7 @@ export async function applyConfig(
   const initialDir = o.directory
   if (!intent.scope) await selectDirectory(p, o)
   const scoped = intent.scope && await scopedPlan(p, o, intent.scope, intent)
-  if (o.directory !== initialDir) log("为 vcpkg 切换构建目录 · " + o.directory)
+  if (o.directory !== initialDir) log("已切换到独立构建目录 · " + o.directory)
   const delta = intent.scope === "dependencies" && intent.cmake && additions(p, o, intent.cmake)
   const systemOnly = delta && !delta.ports.length && delta.libs.every(lib => lib.startsWith("PkgConfig::"))
   await preflight(p, systemOnly ? { ...o, useVcpkg: false, ports: [] } : o, !!delta)
@@ -415,7 +415,7 @@ export async function applyConfig(
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
-  if (!systemOnly && o.mode === "CMake" && (o.useVcpkg || o.ports.length)) {
+  if (intent.scope !== "dependencies" && o.mode === "CMake" && (o.useVcpkg || o.ports.length)) {
     const triplet = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
     const folder = await safe(root, join(envFolder, triplet))
     await fs.mkdir(folder, { recursive: true })
@@ -429,17 +429,19 @@ export async function applyConfig(
         (o.systemBinaries ? " · 使用系统工具" : " · 自动获取构建工具"),
     )
   }
+  const save = async () => {
+    hooks.beforeCommit?.(changes.map(c => c.file))
+    await commit(root, changes, snapshot)
+  }
   if (intent.scope === "dependencies") {
     if (!p.managed || !intent.cmake) throw Error("仅受管工程可独立检查依赖")
     const stop = !systemOnly && o.useVcpkg ? watchDownloads(o, log) : undefined
     try {
-      await checkAdditions(p, o, intent.cmake, plan, log)
+      await checkAdditions(p, o, intent.cmake, plan, log, save)
     } finally {
       stop?.()
     }
-  }
-  hooks.beforeCommit?.(changes.map(c => c.file))
-  await commit(root, changes, snapshot)
+  } else await save()
   if (changes.length) await hooks.onCommitted?.()
   log("已写入 " + changes.length + " 个文件")
   if (previous["clangd.enable"] !== o.clangd)
@@ -464,7 +466,8 @@ export async function applyConfig(
               ),
             }
           : undefined
-        actualBuild = (await hooks.configure(p, o, log, refresh)) || undefined
+        actualBuild = (await hooks.configure(p, o, log, refresh)) ||
+          (!o.preset && o.directory === p.options.directory ? p.actualBuild : undefined)
       } finally {
         stop?.()
       }
@@ -614,12 +617,15 @@ export async function verify(
     dbdir =
       o.mode === "CMake" ? (p.actualBuild ?? join(root, o.directory)) : root
   const settings = json(await read(join(root, ".vscode/settings.json")))
-  if (
+  if (o.mode === "CMake" && !o.preset &&
+      settings["clangd.enable"] === undefined && settings["C_Cpp.intelliSenseEngine"] === undefined)
+    log("未托管工程沿用工作区语言服务设置")
+  else if (
     settings["clangd.enable"] !== o.clangd ||
     settings["C_Cpp.intelliSenseEngine"] !== (o.clangd ? "disabled" : "default")
   )
     throw Error("语言服务设置不匹配，请重新应用")
-  log("✓ " + (o.clangd ? "clangd" : "IntelliSense") + " 已配置")
+  else log("✓ " + (o.clangd ? "clangd" : "IntelliSense") + " 已配置")
   if (o.mode === "Manual") return
   const db = JSON.parse(
     (await read(join(dbdir, "compile_commands.json"))) ?? "[]",

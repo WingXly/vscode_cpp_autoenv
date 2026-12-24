@@ -131,14 +131,15 @@ export async function configureWithCMakeTools(
 /** 读取 CMake Tools 当前激活配置实际使用的构建目录；未就绪时返回 undefined。 */
 export async function configuredBuildDirectory(
   root: string,
+  activate = true,
 ): Promise<string | undefined> {
   try {
     const folder = v.workspace.getWorkspaceFolder(v.Uri.file(root))
     if (!folder || resolve(folder.uri.fsPath) !== resolve(root))
       return undefined
     const extension = v.extensions.getExtension("ms-vscode.cmake-tools")
-    if (!extension) return undefined
-    await extension.activate()
+    if (!extension || (!activate && !extension.isActive)) return undefined
+    if (activate) await extension.activate()
     const exports = extension.exports as {
       getApi?: (version: number) => {
         getProject?: (uri: v.Uri) => Promise<CMakeProjectApi | undefined>

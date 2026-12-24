@@ -1,9 +1,9 @@
 {
-  "name": "cpp-extension-pack-plus",
-  "displayName": "C/C++ Extension Pack++",
+  "name": "vscode-cpp-autoenv",
+  "displayName": "vscode-cpp-autoenv",
   "publisher": "cpp-workbench",
   "description": "Linux C/C++ 工程配置、clangd 与 IntelliSense 切换、调试和软件包管理",
-  "version": "1.7.6",
+  "version": "1.7.10",
   "repository": {
     "type": "git",
     "url": "https://github.com/WingXly/vscode_cpp_packpp.git"
@@ -36,34 +36,34 @@
       {
         "command": "cppPlus.open",
         "title": "打开开发面板",
-        "category": "C/C++ Extension Pack++"
+        "category": "vscode-cpp-autoenv"
       },
       {
         "command": "cppPlus.verify",
         "title": "诊断当前项目",
-        "category": "C/C++ Extension Pack++",
+        "category": "vscode-cpp-autoenv",
         "enablement": "!cppPlus.manual"
       },
       {
         "command": "cppPlus.batch",
         "title": "批量配置子项目",
-        "category": "C/C++ Extension Pack++",
+        "category": "vscode-cpp-autoenv",
         "enablement": "!cppPlus.manual"
       },
       {
         "command": "cppPlus.undo",
         "title": "回滚上次配置",
-        "category": "C/C++ Extension Pack++"
+        "category": "vscode-cpp-autoenv"
       },
       {
         "command": "cppPlus.tools",
         "title": "检查工具链",
-        "category": "C/C++ Extension Pack++"
+        "category": "vscode-cpp-autoenv"
       },
       {
         "command": "cppPlus.extensions",
         "title": "管理配套扩展",
-        "category": "C/C++ Extension Pack++"
+        "category": "vscode-cpp-autoenv"
       }
     ],
     "menus": {
@@ -92,7 +92,7 @@
       "activitybar": [
         {
           "id": "cppPlus",
-          "title": "C/C++ Extension Pack++",
+          "title": "vscode-cpp-autoenv",
           "icon": "media/mark.svg"
         }
       ]

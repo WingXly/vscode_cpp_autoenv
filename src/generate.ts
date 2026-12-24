@@ -1,5 +1,5 @@
 import { withLinkBlock } from "./linkBlock"
-import { type Scope, editorKeys } from "./scope"
+import { type Scope, editorKeys, toolchainChanged } from "./scope"
 import { assertSources } from "./providers"
 import { mirrorSource } from "./mirror"
 import { setModuleTargets, setPackageTargets } from "./deps"
@@ -12,8 +12,8 @@ import {
   isAbsolute,
   resolve,
 } from "node:path"
-import { Options, Project, pack, envFolder } from "./model"
-import { Change, Plan, patch, json, relative, read, run } from "./io"
+import { Options, Project, pack, envFolder, suggestedBuildDirectory } from "./model"
+import { Change, Plan, patch, json, relative, read, run, safe, exists } from "./io"
 import { isC, compilers, std } from "./inspect"
 import { manifest, list, nativeTriplet } from "./packages"
 import {
@@ -26,7 +26,9 @@ import {
 } from "./cmake"
 
 const ws = "${workspaceFolder}/",
-  prefix = "C++ Pack++ · "
+  prefix = "vscode-cpp-autoenv · "
+const ownedLabel = (label?: string) =>
+  label?.startsWith(prefix) || label?.startsWith("C++ Pack++ · ")
 export type Command = { command: string; args: string[]; label: string }
 export type PlanIntent = { cmake?: CmakeModel; format?: boolean; dependenciesOnly?: boolean }
 export const call = (
@@ -403,7 +405,7 @@ function mergeArray(
   const values = json(old)[key] ?? []
   return patch(old, {
     version: json(old).version ?? version,
-    [key]: [...values.filter((v: any) => !v[id]?.startsWith(prefix)), ...items],
+    [key]: [...values.filter((v: any) => !ownedLabel(v[id])), ...items],
   })
 }
 async function clearManaged(plan: Plan, file: string, key: string, id: string) {
@@ -411,7 +413,7 @@ async function clearManaged(plan: Plan, file: string, key: string, id: string) {
     if (s === null) return null
     const data = json(s)
     const items = Array.isArray(data[key]) ? data[key] : []
-    const kept = items.filter((value: any) => !value?.[id]?.startsWith(prefix))
+    const kept = items.filter((value: any) => !ownedLabel(value?.[id]))
     if (kept.length === items.length) return s
     if (
       !kept.length &&
@@ -664,7 +666,7 @@ async function planCmake(
           "${sourceDir}/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
       const preset = {
         name: "cpp-plus",
-        displayName: "C/C++ Extension Pack++",
+        displayName: "vscode-cpp-autoenv",
         generator: o.generator,
         binaryDir: "${sourceDir}/" + slash(o.directory),
         cacheVariables: vars,
@@ -796,6 +798,16 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
     if (o.mode === "CMake" && !o.preset) throw Error("仅识别模式不能修改 CMake 工程")
     if (o.mode === "CMake" && p.existing && !p.formatted && !p.managed)
       throw Error("请先在 CMake 工程结构页生成格式化 CMakeLists.txt")
+    // Never reuse or clear the previous toolchain's cache. Pick the same free
+    // sibling for preview and apply, respecting explicit directory choices.
+    if (scope === "full" && o.mode === "CMake" && o.directory === p.options.directory &&
+        toolchainChanged(p, o) && await read(await safe(p.root, join(relative(o.directory), "CMakeCache.txt"))) !== null) {
+      const base = suggestedBuildDirectory(o)
+      let directory = base
+      for (let i = 2; await exists(await safe(p.root, directory)); i++)
+        directory = base + "-" + i
+      o.directory = directory
+    }
     if (scope !== "dependencies" || !p.options.useVcpkg) await selectDirectory(p, o)
     return planFor(p, o, { ...intent, dependenciesOnly: scope === "dependencies" })
   }
@@ -832,7 +844,7 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
     if (changed("extras") && o.extras) {
       await plan.put(".clang-tidy", s => s ?? "Checks: 'clang-analyzer-*,bugprone-*,performance-*'\n")
       await plan.put(".clangd", s => s ?? "Index:\n  Background: Build\n")
-      await plan.put(".gitignore", s => s ?? "/build/\n/bin/\n/.cache/\n/vcpkg_installed/\n/compile_commands.json\n")
+      await ignoreEnvironment(plan, o)
     }
   }
   if (changed("assetMirror") || changed("systemBinaries")) {
@@ -956,7 +968,7 @@ export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
   await plan.put(".vscode/tasks.json", (s) => {
     if (
       json(s).tasks?.some(
-        (v: any) => !v.label?.startsWith(prefix) && v.group?.isDefault,
+        (v: any) => !ownedLabel(v.label) && v.group?.isDefault,
       )
     )
       for (const t of tasks) if (t.group) t.group.isDefault = false

@@ -183,6 +183,7 @@ export async function selectPreset(
 /** 读取已有 CMakePresets.json / CMakeUserPresets.json 中第一个可用的配置预设。 */
 export async function firstConfigurePreset(
   root: string,
+  preferred?: string,
 ): Promise<{ name: string; binaryDir?: string } | undefined> {
   for (const file of ["CMakePresets.json", "CMakeUserPresets.json"]) {
     try {
@@ -198,12 +199,13 @@ export async function firstConfigurePreset(
           binaryDir?: unknown
         }[]
       }
-      const preset = (data?.configurePresets ?? []).find(
+      const available = (data?.configurePresets ?? []).filter(
         (x) =>
           typeof x?.name === "string" &&
           x.hidden !== true &&
           x.condition !== false,
       )
+      const preset = available.find(x => x.name === preferred) ?? available[0]
       if (!preset || typeof preset.name !== "string") continue
       let binaryDir: string | undefined
       if (typeof preset.binaryDir === "string") {

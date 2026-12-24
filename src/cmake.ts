@@ -2,7 +2,8 @@ import { readFile } from "node:fs/promises"
 import { join, relative, resolve } from "node:path"
 
 /** First line of a CMakeLists.txt managed by this extension. */
-export const CMAKE_MARKER = "# THIS FILE IS MANAGED BY THE PLUGIN [C/C++ Extension Pack++]. DO NOT DELETE OR MODIFY THIS LINE."
+export const CMAKE_MARKER = "# THIS FILE IS MANAGED BY THE PLUGIN [vscode-cpp-autoenv]. DO NOT DELETE OR MODIFY THIS LINE."
+export const LEGACY_CMAKE_MARKER = "# THIS FILE IS MANAGED BY THE PLUGIN [C/C++ Extension Pack++]. DO NOT DELETE OR MODIFY THIS LINE."
 
 export type CmakeScope = "PRIVATE" | "PUBLIC" | "INTERFACE"
 export type CmakeValue = { value: string; dynamic?: boolean }
@@ -77,7 +78,7 @@ export function isManagedCmake(text: string): boolean {
   if (typeof text !== "string") return false
   const withoutBom = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
   const firstLine = withoutBom.split(/\r\n|\n|\r/, 1)[0]
-  return firstLine.trim() === CMAKE_MARKER
+  return [CMAKE_MARKER, LEGACY_CMAKE_MARKER].includes(firstLine.trim())
 }
 
 export function isDynamic(value: string): boolean {

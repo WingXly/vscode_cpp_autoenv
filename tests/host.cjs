@@ -3,14 +3,14 @@ const fs = require("node:fs")
 const assert = require("node:assert/strict")
 exports.run = async function () {
   const ext = vscode.extensions.getExtension(
-    "cpp-workbench.cpp-extension-pack-plus",
+    "cpp-workbench.vscode-cpp-autoenv",
   )
   assert(ext)
   await vscode.commands.executeCommand("cppPlus.open")
   assert(ext.isActive)
   assert(
     vscode.window.tabGroups.all.some((g) =>
-      g.tabs.some((t) => t.label === "C/C++ Extension Pack++"),
+      g.tabs.some((t) => t.label === "vscode-cpp-autoenv"),
     ),
   )
   console.log("CPPPLUS_HOST_ACTIVATED")

@@ -4,9 +4,9 @@ import { join, resolve } from "node:path"
 import { type CmakeModel, renderCmake } from "./cmake"
 import { boostComponents, mapping } from "./deps"
 import { buildEnv, cmakeVars } from "./generate"
-import { type Plan, json, read, run, safe } from "./io"
+import { type Plan, exists, json, read, run, safe } from "./io"
 import { mappingFor } from "./linking"
-import type { Options, Project } from "./model"
+import { envFolder, type Options, type Project } from "./model"
 import { installedPackages, usageFor } from "./packages"
 import { additions } from "./scope"
 import type { Log } from "./engine"
@@ -31,15 +31,28 @@ export async function checkAdditions(
   doc: CmakeModel,
   plan: Plan,
   log: Log,
+  save: () => Promise<void> = async () => {},
 ) {
   const added = additions(p, o, doc)
   if (!added) throw Error("依赖变更已失效，请重新预览")
-  const dir = await fs.mkdtemp(join(tmpdir(), "cppplus-check-"))
+  // Keep staged installs on the project filesystem for atomic promotion.
+  const dir = await fs.mkdtemp(
+    join(o.ports.length ? p.root : tmpdir(), ".cppplus-check-"),
+  )
+  let retainBackup = false
   try {
     const ports = new Set(added.ports)
     const libs = new Set(added.libs)
     const unresolved: string[] = []
     const names = new Set<string>()
+    for (const [name, text] of Object.entries({
+      ...p.packageHints,
+      ...o.links,
+    })) {
+      if (!text || o.ports.includes(name)) continue
+      const [pkg, ...targets] = text.trim().split(/\s+/)
+      if (targets.some((lib) => libs.has(lib))) names.add(pkg)
+    }
     const packages = doc.packages.filter(
       (pkg) =>
         added.libs.some((lib) => lib.startsWith(pkg.name + "::")) ||
@@ -92,8 +105,11 @@ export async function checkAdditions(
       ports.size ? o : { ...o, useVcpkg: false, ports: [] },
     )
     const env = buildEnv(o)
-    const { VCPKG_TARGET_TRIPLET: triplet, VCPKG_INSTALLED_DIR: installed } =
+    const { VCPKG_TARGET_TRIPLET: triplet, VCPKG_INSTALLED_DIR: destination } =
       vars
+    let installed = destination
+    let originalStatus: string | null = null
+    let hadEnvironment = false
     if (triplet) {
       const raw =
         plan.changes.find((c) => c.file === "vcpkg.json")?.after ??
@@ -109,15 +125,29 @@ export async function checkAdditions(
           join(dir, "vcpkg-configuration.json"),
           JSON.stringify(localConfig(p.root, json(config))),
         )
-      const installedPorts = installedPackages(
-        await read(await safe(installed, "vcpkg/status")),
-      )
+      originalStatus = await read(await safe(installed, "vcpkg/status"))
+      const installedPorts = installedPackages(originalStatus)
       if (
         [...ports].every((name) =>
           installedPorts.some((x) => x.name === name && x.triplet === triplet),
         )
       )
         vars.VCPKG_MANIFEST_INSTALL = "OFF"
+      else {
+        installed = vars.VCPKG_INSTALLED_DIR = join(dir, envFolder, triplet)
+        hadEnvironment = await exists(destination)
+        if (hadEnvironment)
+          await fs.cp(destination, installed, {
+            recursive: true,
+            verbatimSymlinks: true,
+            mode: fs.constants.COPYFILE_FICLONE,
+          })
+        else await fs.mkdir(installed, { recursive: true })
+        if (!(await exists(await safe(installed, ".cpp-plus"))))
+          await fs.writeFile(join(installed, ".cpp-plus"), "1\n", {
+            flag: "wx",
+          })
+      }
     }
     const file =
       doc.languages.includes("CXX") || !doc.languages.length
@@ -173,7 +203,9 @@ export async function checkAdditions(
       // Some ports only expose their imported targets after installation.
       const count = libs.size
       for (const name of unresolved) {
-        const spec = mapping(await usageFor(p.root, o, name))
+        const spec = mapping(
+          await usageFor(installed === destination ? p.root : dir, o, name),
+        )
         if (!spec) {
           log("已确认安装，未发现可自动检查的导入目标 · " + name)
           continue
@@ -198,7 +230,33 @@ export async function checkAdditions(
       ])
       log("✓ 新增依赖已通过独立编译和链接检查")
     } else log("✓ 已确认安装状态，未指定导入目标，无链接可检查")
+    if (installed === destination) return await save()
+    const parent = await safe(p.root, envFolder)
+    await safe(p.root, join(envFolder, triplet))
+    if (
+      (await exists(destination)) !== hadEnvironment ||
+      (await read(await safe(destination, "vcpkg/status"))) !== originalStatus
+    )
+      throw Error("检查期间项目依赖环境已变化，请重新检测")
+    const created = await fs.mkdir(parent, { recursive: true })
+    const backup = join(dir, "previous")
+    if (hadEnvironment) await fs.rename(destination, backup)
+    let promoted = false
+    try {
+      await fs.rename(installed, destination)
+      promoted = true
+      await save()
+    } catch (error) {
+      retainBackup = hadEnvironment
+      if (promoted) await fs.rename(destination, installed)
+      if (hadEnvironment) await fs.rename(backup, destination)
+      retainBackup = false
+      if (created) await fs.rmdir(parent).catch(() => {})
+      throw error
+    }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true })
+    if (retainBackup)
+      log("未能还原原依赖目录，已保留备份 · " + join(dir, "previous"))
+    else await fs.rm(dir, { recursive: true, force: true })
   }
 }

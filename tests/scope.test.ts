@@ -46,6 +46,14 @@ test("仅识别不生成文件，首次托管和工具链变更完整验证，�
   assert.deepEqual((await scopedPlan(p, view, scopeFor(p, view))).changes, [])
   assert.equal(scopeFor({ ...p, managed: false }, o), "full")
   assert.equal(scopeFor(p, o, p.cmake), "none")
+  assert.equal(
+    scopeFor({ ...p, needsConfigure: true }, o, p.cmake),
+    "configure",
+  )
+  assert.equal(
+    scopeFor({ ...p, needsConfigure: true }, { ...o, tidy: false }, p.cmake),
+    "settings",
+  )
   assert.equal(scopeFor(p, { ...o, cpp: "23" }), "configure")
   assert.equal(scopeFor(p, { ...o, compiler: "Clang" }), "full")
   assert.equal(
@@ -109,6 +117,15 @@ test("语言服务单独应用保留自定义配置、编译数据库和选定�
   assert.equal(settings["cmake.generator"], "custom")
   assert.deepEqual(settings["clangd.arguments"].slice(0, 2), args)
   assert.equal(settings["clangd.enable"], false)
+  const extras = await scopedPlan(
+    p,
+    { ...p.options, extras: true, useVcpkg: true },
+    "settings",
+  )
+  assert.match(
+    extras.changes.find((c) => c.file === ".gitignore")!.after!,
+    /^\/.venv_cxx\/$/m,
+  )
 })
 test(
   "修改标准复用已有 CMake 缓存，不构建有错误的源码",
@@ -140,6 +157,66 @@ test(
       (await read(join(root, o.directory, "CMakeCache.txt")))!,
       /^CMAKE_CXX_STANDARD:[^=]+=17$/m,
     )
+    const cache = await read(join(root, "build/CMakeCache.txt"))
+    await fs.mkdir(join(root, "build-toolchain"))
+    const toolchain = {
+      ...o,
+      targetEnv: "toolchain",
+      toolchainFile: "custom.cmake",
+    }
+    await fs.writeFile(
+      join(root, "custom.cmake"),
+      "set(CMAKE_SYSTEM_NAME Linux)\n",
+    )
+    const preview = { ...toolchain }
+    await scopedPlan(p, preview, "full")
+    assert.equal(preview.directory, "build-toolchain-2")
+    await applyConfig(p, toolchain, snapshot, () => {}, { scope: "full" })
+    assert.equal(toolchain.directory, preview.directory)
+    assert.equal(await read(join(root, "build/CMakeCache.txt")), cache)
+    assert.match(
+      (await read(join(root, preview.directory, "CMakeCache.txt")))!,
+      /custom\.cmake/,
+    )
+  },
+)
+test(
+  "已有 find_package 与清单外自定义命名空间映射可独立链接",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const p = project()
+    p.root = await fs.mkdtemp(join(tmpdir(), "custom-import-"))
+    t.after(() => fs.rm(p.root, { recursive: true, force: true }))
+    p.options.targetEnv = "toolchain"
+    p.options.toolchainFile = "custom.cmake"
+    p.options.links.vendor = "MyPkg my::target"
+    p.cmake!.packages.push({
+      name: "MyPkg",
+      args: ["REQUIRED"],
+      required: true,
+    })
+    await fs.writeFile(join(p.root, "CMakeLists.txt"), renderCmake(p.cmake!))
+    await fs.writeFile(
+      join(p.root, "custom.cmake"),
+      'set(MyPkg_DIR "${CMAKE_CURRENT_LIST_DIR}")\n',
+    )
+    await fs.writeFile(
+      join(p.root, "MyPkgConfig.cmake"),
+      "add_library(my::target INTERFACE IMPORTED)\n",
+    )
+    const cmake = structuredClone(p.cmake!)
+    cmake.targets[0].links.push({ value: "my::target", scope: "PRIVATE" })
+    const scope = scopeFor(p, p.options, cmake)
+    assert.equal(scope, "dependencies")
+    await applyConfig(
+      p,
+      p.options,
+      join(p.root, "snapshot"),
+      () => {},
+      { scope, cmake },
+      hooks,
+    )
+    assert.match((await read(join(p.root, "CMakeLists.txt")))!, /my::target/)
   },
 )
 for (const kind of ["pkg-config", "vcpkg"])
@@ -178,7 +255,7 @@ for (const kind of ["pkg-config", "vcpkg"])
           [
             'file(WRITE "${CURRENT_PACKAGES_DIR}/include/localmath.h" "/* test */")',
             'file(WRITE "${CURRENT_PACKAGES_DIR}/share/localmath/copyright" "fixture")',
-            'file(WRITE "${CURRENT_PACKAGES_DIR}/share/localmath/localmathConfig.cmake" "add_library(localmath::localmath INTERFACE IMPORTED)")',
+            'file(WRITE "${CURRENT_PACKAGES_DIR}/share/localmath/localmathConfig.cmake" "add_library(my::target INTERFACE IMPORTED)")',
           ].join("\n"),
         )
       }
@@ -190,9 +267,7 @@ for (const kind of ["pkg-config", "vcpkg"])
           { model: p.cmake!, options: p.options },
           system,
           system && bad ? "cppplus_missing_12345" : name,
-          bad
-            ? "localmath localmath::missing"
-            : "localmath localmath::localmath",
+          bad ? "localmath localmath::missing" : "localmath my::target",
           [{ target: "app", scope: "PRIVATE" }],
         )
         const scope = scopeFor(p, a.options, a.model)
@@ -212,13 +287,54 @@ for (const kind of ["pkg-config", "vcpkg"])
       )
       assert.equal(await read(path), text)
       assert.equal(await read(join(root, "vcpkg.json")), null)
+      assert.equal(
+        await read(join(root, ".venv_cxx")).catch(() => "present"),
+        null,
+      )
+      if (!system) {
+        const dir = join(root, ".venv_cxx", p.dependencies!.native)
+        await fs.mkdir(dir, { recursive: true })
+        await fs.writeFile(join(dir, ".cpp-plus"), "1\n")
+        await fs.writeFile(join(dir, "keep"), "original")
+        await assert.rejects(tryAdd(true), /localmath::missing/)
+        assert.deepEqual((await fs.readdir(dir)).sort(), [".cpp-plus", "keep"])
+      }
       await tryAdd(false)
       assert.ok((await read(path))!.includes(name))
       assert.equal(await read(join(root, "build/CMakeCache.txt")), null)
-      if (!system)
+      if (!system) {
         assert.deepEqual(
           json(await read(join(root, "vcpkg.json"))).dependencies,
           [name],
         )
+        const next = await discover(root, p.options)
+        next.managed = true
+        const model = structuredClone(next.cmake!)
+        model.targets.push({
+          ...structuredClone(model.targets[0]),
+          name: "another",
+        })
+        next.cmake = model
+        model.targets[1].links = []
+        const edited = editLinks(next, next.options, model, "another", [
+          { value: "my::target", scope: "PRIVATE" },
+        ])
+        assert.equal(
+          scopeFor(next, edited.options, edited.model),
+          "dependencies",
+        )
+        await applyConfig(
+          next,
+          edited.options,
+          join(root, "snapshot"),
+          () => {},
+          { scope: "dependencies", cmake: edited.model },
+          hooks,
+        )
+        assert.equal(
+          await read(join(root, ".venv_cxx", p.dependencies!.native, "keep")),
+          "original",
+        )
+      }
     },
   )
