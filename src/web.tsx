@@ -1,4 +1,5 @@
 import { Modal, Picker } from "./controls"
+import { management, scopeFor } from "./scope"
 import {
   FileTree,
   NewTarget,
@@ -283,7 +284,7 @@ function CmakeStructure({
   onEdit: (doc: CmakeModel) => void
   onFormat: () => void
 }) {
-  const linkEditable = editable || !project.existing || !!project.linkBase
+  const linkEditable = editable
   const canFormat = canFormatCmake(project, options)
   const store = useWorkspaceTree(project.root, treePost)
   const [overlay, showOverlay] = useState<"global" | "create">()
@@ -336,13 +337,7 @@ function CmakeStructure({
           data-managed={editable ? "true" : "false"}
         >
           {icon(editable ? "unlock" : "lock")}{" "}
-          {editable
-            ? "受管"
-            : project.linkBase
-              ? "未托管 · 可管理依赖"
-              : !project.existing
-                ? "未托管 · 预览"
-                : "未托管 · 只读"}
+          {editable ? "已托管" : options.preset ? "待托管" : "仅识别 · 只读"}
         </span>
         <span className="spacer" />
         <button onClick={() => showOverlay("global")}>
@@ -749,8 +744,10 @@ function LibraryList({
   edit,
   details,
   missing,
+  readOnly,
 }: {
   libraries: Library[]
+  readOnly: boolean
   editing: string
   edit: (key: string) => void
   details: (name: string, provider: Manager) => React.ReactNode
@@ -773,7 +770,7 @@ function LibraryList({
             key={key}
             name={pkg.name}
             meta={kinds.join(" / ")}
-            action={managers.length ? "管理" : "详情"}
+            action={!readOnly && managers.length ? "管理" : "详情"}
             description={
               pkg.targets.length ? pkg.targets.join("、") : "已声明，未链接目标"
             }
@@ -781,7 +778,7 @@ function LibraryList({
             onToggle={() => edit(editing === key ? "" : key)}
             summary={
               missing.has(pkg.name) ? (
-                <span className="needs-attention">待安装</span>
+                <span className="needs-attention">{readOnly ? "未检测到" : "待安装"}</span>
               ) : null
             }
           >
@@ -806,7 +803,7 @@ function LibraryList({
       })}
       {!libraries.length && (
         <div className="package-empty">
-          在上方搜索库名，选择要链接的工程目标。
+          {readOnly ? "未识别到项目依赖" : "在上方搜索库名，选择要链接的工程目标。"}
         </div>
       )}
     </section>
@@ -863,7 +860,7 @@ function App() {
       root: p?.root ?? "",
       mode: o.mode,
       targets:
-        o.mode !== "CMake"
+        o.mode !== "CMake" || (!p?.existing && !o.preset)
           ? []
           : (doc?.targets ?? []).map((t) => ({
               name: t.name,
@@ -873,9 +870,9 @@ function App() {
             })),
       dependencies: dependencyCount,
       editable: !!p?.managed,
-      linkEditable: !!p && (p.managed || !p.existing || !!p.linkBase),
+      linkEditable: !!p?.managed,
     }),
-    [p, o.mode, doc, dependencyCount],
+    [p, o.mode, o.preset, doc, dependencyCount],
   )
   const route = React.useMemo(() => resolveRoute(page, nav), [page, nav])
   const { tab } = route
@@ -940,11 +937,10 @@ function App() {
       ...data,
     })
   }
-  const dirty =
-    JSON.stringify(o) !== JSON.stringify(p?.options) ||
-    (!!doc && !!p?.cmake && JSON.stringify(doc) !== JSON.stringify(p.cmake))
+  const scope = p ? scopeFor(p, o, doc) : "none"
+  const dirty = scope !== "none"
   useEffect(() => {
-    if (!p || p.existing || o.mode !== "CMake") return
+    if (!p || p.existing || o.mode !== "CMake" || !o.preset) return
     const timer = setTimeout(
       () => host.postMessage({ type: "model", root: p.root, options: o }),
       120,
@@ -961,6 +957,11 @@ function App() {
   }, [files])
   const update = (part: Partial<Options>) => {
     const next = { ...o, ...part }
+    if (p && part.mode && part.mode !== o.mode) {
+      host.postMessage({ type: "selectMode", root: p.root, mode: part.mode })
+      next.preset = part.mode === "CMake" && p.options.mode === "CMake" && p.options.preset
+      setEnvironmentOpen(false)
+    }
     if (
       !p?.existing &&
       part.name !== undefined &&
@@ -1022,7 +1023,7 @@ function App() {
       !t ||
       o.mode !== "CMake" ||
       o.targetEnv !== "native" ||
-      (p.existing && !p.managed && !p.linkBase)
+      !p.managed
     ) {
       fail(pkg.name + " 已安装，工程已变化，请重新选择链接目标")
       return
@@ -1253,7 +1254,10 @@ function App() {
         )}
       </main>
     )
-  const manual = o.mode === "Manual"
+  const state = management(p, o)
+  const browse = o.mode === "CMake" && state === "browse"
+  const manual = o.mode === "Manual" || browse
+  const needsFormat = canFormatCmake(p, o)
   const cm = o.mode === "CMake",
     existing = cm && p.existing,
     locked =
@@ -1322,7 +1326,7 @@ function App() {
         ]
       : []
   const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
-  const lockedLinks = !!(p.existing && !p.managed && !p.linkBase)
+  const lockedLinks = state !== "managed"
   const removable = (name: string) => canRemovePort(p!, name)
   function portChange(name: string, remove: boolean) {
     if (!doc || (remove && !removable(name))) return
@@ -1378,7 +1382,7 @@ function App() {
       owner?: string
     } = {},
   ) {
-    if (!doc) return null
+    if (!doc || lockedLinks) return null
     const searchResult = location === "search"
     const system = provider === "pkg-config"
     const key = system ? "pkg:" + name : name
@@ -1762,7 +1766,9 @@ function App() {
         )}
         {tab === "cmake" &&
           cm &&
-          (doc ? (
+          (browse && !p.existing ? (
+            <p>未找到 CMakeLists.txt。当前仅识别工程，不生成文件。</p>
+          ) : doc ? (
             <CmakeStructure
               key={p.root}
               showAll={() => visit({ tab: "cmake" })}
@@ -1840,13 +1846,13 @@ function App() {
                     )}
                   </div>
                   <div className="build-options">
-                    {cm &&
+                    {cm && !browse &&
                       field("generator", "生成器", ["Ninja", "Unix Makefiles"])}
                     {!manual &&
                       !p.source.length &&
                       !existing &&
                       field("language", "新建源码", ["C++", "C"])}
-                    {cm &&
+                    {cm && !browse &&
                       !existing &&
                       field("type", "产物类型", [
                         ["Executable", "可执行文件"],
@@ -1862,7 +1868,7 @@ function App() {
                     existing || manual,
                   )}
                   <div className="build-directory">
-                    {cm || o.mode === "Direct" ? (
+                    {(cm && !browse) || o.mode === "Direct" ? (
                       field("directory", "构建目录")
                     ) : (
                       <label className="field">
@@ -1870,7 +1876,7 @@ function App() {
                         <input
                           disabled
                           value={
-                            manual
+                            browse ? "由现有 CMake 工程决定" : manual
                               ? "项目的配置不受本插件管控"
                               : o.mode === "Make"
                                 ? "由 Makefile 决定"
@@ -1881,18 +1887,21 @@ function App() {
                     )}
                   </div>
                 </div>
-                {cm &&
-                  p.hasPresets &&
-                  !o.preset &&
-                  (o.useVcpkg || o.ports.length > 0) && (
-                    <p className="warn">
-                      使用 .venv_cxx 请开启「由插件管理 CMake」
-                    </p>
-                  )}
+                {browse && <p>仅识别 · 可浏览工程结构和依赖，不修改构建文件。</p>}
+                {needsFormat && (
+                  <p>待托管 · 请先在
+                    <button className="link" onClick={() => visit({ tab: "cmake" })}>
+                      CMake 工程结构
+                    </button>中生成格式化 CMakeLists.txt。
+                  </p>
+                )}
                 {o.mode === "Make" && (
                   <p>编译参数由 Makefile 控制，使用 Bear 执行完整构建。</p>
                 )}
-                {p.entries.length > 1 && cm && !existing && (
+                {cm && state === "pending" && !needsFormat && (
+                  <p>待托管 · 首次应用将配置并验证工程。</p>
+                )}
+                {p.entries.length > 1 && cm && !browse && !existing && (
                   <p>将为每个 main() 生成独立目标。</p>
                 )}
               </section>
@@ -2193,7 +2202,7 @@ function App() {
                   {icon("search")}
                 </button>
               </form>
-              {cm && environment && (
+              {cm && !lockedLinks && environment && (
                 <button
                   className="env-toggle"
                   aria-label="环境设置"
@@ -2235,9 +2244,9 @@ function App() {
                 </div>
                 <div className="package-results">
                   {results.map((x) =>
-                    backend === "APT" ? (
+                    backend === "APT" && !(cm && lockedLinks) ? (
                       aptRow(x)
-                    ) : !cm ? (
+                    ) : !cm || lockedLinks ? (
                       <div className="item" key={x.name}>
                         <b>{x.name}</b>
                         <span>
@@ -2263,7 +2272,7 @@ function App() {
                 </div>
               </div>
             )}
-            {cm && environment && environmentOpen && (
+            {cm && !lockedLinks && environment && environmentOpen && (
               <Modal
                 title="依赖环境设置"
                 onDismiss={() => setEnvironmentOpen(false)}
@@ -2341,21 +2350,16 @@ function App() {
                 </div>
               </Modal>
             )}
-            {cm && environment ? (
+            {cm && lockedLinks ? (
+              <p className="manual-note">{browse ? "仅识别" : "待托管"} · 完成托管后可编辑项目依赖。</p>
+            ) : cm && environment ? (
               <>
                 {environment.warning && (
                   <p className="warn">{environment.warning}</p>
                 )}
-                {(!triplet ||
-                  !!(
-                    p.hasPresets &&
-                    !o.preset &&
-                    (environmentOpen || o.useVcpkg || o.ports.length)
-                  )) && (
+                {!triplet && (
                   <p className="warn">
-                    {!triplet
-                      ? "请指定目标 triplet。"
-                      : "使用 .venv_cxx 需开启受管预设。"}
+                    请指定目标 triplet。
                     <button
                       className="link"
                       onClick={() => visit({ tab: "project" })}
@@ -2373,15 +2377,11 @@ function App() {
                       vcpkg · {check?.message ?? "路径已更改，待检测"}
                     </p>
                   )}
-                {lockedLinks && (
-                  <p className="manual-note">
-                    未托管工程 · 可安装依赖，链接片段需手动合并。
-                  </p>
-                )}
               </>
             ) : null}
             {cm ? (
               <LibraryList
+                readOnly={lockedLinks}
                 libraries={declaredLibraries}
                 editing={editing}
                 edit={edit}
@@ -2455,8 +2455,11 @@ function App() {
       </fieldset>
       <footer className="row wrap actions">
         <span role="status" className={dirty ? "pending" : "muted"}>
-          {busy ? "执行中…" : dirty ? "● 有未应用的更改" : "无待应用的更改"}
-          {cm &&
+          {busy ? "执行中…" : needsFormat ? "待生成格式化 CMakeLists.txt" :
+            scope === "dependencies" ? "仅检查新增依赖" :
+            scope === "configure" ? "将重新配置 CMake" :
+            dirty ? "● 有未应用的更改" : "无待应用的更改"}
+          {cm && !lockedLinks &&
             !!missingPorts.length &&
             `　${missingPorts.length} 个依赖待安装`}
         </span>
@@ -2466,16 +2469,16 @@ function App() {
             {icon("arrow-left")} 返回
           </button>
         ) : (
-          <button disabled={busy} onClick={() => send("preview")}>
+          <button disabled={busy || !dirty || needsFormat} onClick={() => send("preview")}>
             {icon("diff")} 变更预览
           </button>
         )}
         <button
-          disabled={busy}
+          disabled={busy || !dirty || needsFormat}
           className="primary"
           onClick={() => send("validate")}
         >
-          {icon("play")} 应用并验证
+          {icon("play")} {scope === "full" ? "应用并验证" : "应用更改"}
         </button>
       </footer>
     </main>

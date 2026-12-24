@@ -1,4 +1,6 @@
 import { portRequirements } from "./platform"
+import { checkAdditions } from "./dependencyCheck"
+import { additions, type Scope } from "./scope"
 import * as fs from "node:fs/promises"
 import { isAbsolute, join, resolve, relative as rel } from "node:path"
 import { run as execute, read, exists, commit, safe, json, patch } from "./io"
@@ -20,6 +22,7 @@ import {
   cmakeArgs,
   formatPlan,
   planFor,
+  scopedPlan,
   checkPresetMode,
   selectDirectory,
   buildEnv,
@@ -94,6 +97,7 @@ function watchDownloads(o: Options, log: Log) {
   }
 }
 export type EngineHooks = {
+  beforeCommit?: (files: string[]) => void
   onCommitted?: () => PromiseLike<void>
   configure?: (
     p: Project,
@@ -103,7 +107,7 @@ export type EngineHooks = {
   ) => Promise<string | void>
   build?: (p: Project, o: Options, log: Log) => Promise<void>
 }
-export type ApplyIntent = PlanIntent
+export type ApplyIntent = PlanIntent & { scope?: Scope }
 
 const ELF_MACHINE_NAMES: Record<number, string> = {
   3: "x86",
@@ -199,7 +203,7 @@ async function executables(
   }
   return result
 }
-export async function preflight(p: Project, o: Options) {
+export async function preflight(p: Project, o: Options, isolated = false) {
   if (o.mode === "Manual") return
   checkPresetMode(p, o)
   const root = p.root
@@ -208,7 +212,7 @@ export async function preflight(p: Project, o: Options) {
     const custom = !o.preset && p.hasPresets
     const dir =
       custom && p.actualBuild ? p.actualBuild : join(root, o.directory)
-    const cache = await read(join(dir, "CMakeCache.txt"))
+    const cache = isolated ? null : await read(join(dir, "CMakeCache.txt"))
     const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
     const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.*)$/m)?.[1]
     if (
@@ -259,8 +263,10 @@ export async function preflight(p: Project, o: Options) {
             "VCPKG_TARGET_TRIPLET",
             "VCPKG_INSTALLED_DIR",
           ]
+        // Standards and build type can be updated in-place. Only a change
+        // to the toolchain / target platform requires a fresh build tree.
         : MANAGED_CMAKE_VARIABLES.filter(
-            (key) => key !== "CMAKE_C_COMPILER" && key !== "CMAKE_CXX_COMPILER",
+            key => !/^CMAKE_(BUILD_TYPE|EXPORT_COMPILE_COMMANDS|C(XX)?_(COMPILER|STANDARD(_REQUIRED)?|EXTENSIONS))$/.test(key),
           )
       const pathKeys = new Set([
         "CMAKE_TOOLCHAIN_FILE",
@@ -389,15 +395,27 @@ export async function applyConfig(
   hooks: EngineHooks = {},
 ) {
   const run = runner(log)
+  if (intent.scope === "none") return []
+  if (intent.scope === "settings") {
+    const plan = await scopedPlan(p, o, intent.scope, intent)
+    hooks.beforeCommit?.(plan.changes.map(c => c.file))
+    await commit(p.root, plan.changes, snapshot)
+    if (plan.changes.length) await hooks.onCommitted?.()
+    log("已更新设置，未执行项目配置或构建")
+    return plan.changes
+  }
   const initialDir = o.directory
-  await selectDirectory(p, o)
+  if (!intent.scope) await selectDirectory(p, o)
+  const scoped = intent.scope && await scopedPlan(p, o, intent.scope, intent)
   if (o.directory !== initialDir) log("为 vcpkg 切换构建目录 · " + o.directory)
-  await preflight(p, o)
-  const plan = await planFor(p, o, intent)
+  const delta = intent.scope === "dependencies" && intent.cmake && additions(p, o, intent.cmake)
+  const systemOnly = delta && !delta.ports.length && delta.libs.every(lib => lib.startsWith("PkgConfig::"))
+  await preflight(p, systemOnly ? { ...o, useVcpkg: false, ports: [] } : o, !!delta)
+  const plan = scoped || await planFor(p, o, intent)
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
-  if (o.mode === "CMake" && (o.useVcpkg || o.ports.length)) {
+  if (!systemOnly && o.mode === "CMake" && (o.useVcpkg || o.ports.length)) {
     const triplet = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
     const folder = await safe(root, join(envFolder, triplet))
     await fs.mkdir(folder, { recursive: true })
@@ -411,12 +429,22 @@ export async function applyConfig(
         (o.systemBinaries ? " · 使用系统工具" : " · 自动获取构建工具"),
     )
   }
+  if (intent.scope === "dependencies") {
+    if (!p.managed || !intent.cmake) throw Error("仅受管工程可独立检查依赖")
+    const stop = !systemOnly && o.useVcpkg ? watchDownloads(o, log) : undefined
+    try {
+      await checkAdditions(p, o, intent.cmake, plan, log)
+    } finally {
+      stop?.()
+    }
+  }
+  hooks.beforeCommit?.(changes.map(c => c.file))
   await commit(root, changes, snapshot)
   if (changes.length) await hooks.onCommitted?.()
   log("已写入 " + changes.length + " 个文件")
   if (previous["clangd.enable"] !== o.clangd)
     log("语言服务设置已更新，建议重新加载窗口")
-  if (o.mode === "Manual") return changes
+  if (o.mode === "Manual" || intent.scope === "dependencies") return changes
   let db = join(root, "compile_commands.json")
   if (o.mode === "CMake") {
     let actualBuild: string | undefined

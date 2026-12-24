@@ -104,6 +104,8 @@ export type DependencyEnvironment = {
   warning?: string
 }
 export type Project = {
+  buildPending?: boolean
+  needsConfigure?: boolean
   vcpkgCheck?: VcpkgCheck
   availableModules?: string[]
   linkBase?: CmakeModel

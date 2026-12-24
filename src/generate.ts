@@ -1,4 +1,5 @@
 import { withLinkBlock } from "./linkBlock"
+import { type Scope, editorKeys } from "./scope"
 import { assertSources } from "./providers"
 import { mirrorSource } from "./mirror"
 import { setModuleTargets, setPackageTargets } from "./deps"
@@ -27,7 +28,7 @@ import {
 const ws = "${workspaceFolder}/",
   prefix = "C++ Pack++ · "
 export type Command = { command: string; args: string[]; label: string }
-export type PlanIntent = { cmake?: CmakeModel; format?: boolean }
+export type PlanIntent = { cmake?: CmakeModel; format?: boolean; dependenciesOnly?: boolean }
 export const call = (
   label: string,
   command: string,
@@ -645,9 +646,15 @@ async function planCmake(
     })
   }
   const useEnv = o.useVcpkg || o.ports.length > 0
-  if (useEnv && p.dependencies?.warning) throw Error(p.dependencies.warning)
+  if (useEnv && !intent.dependenciesOnly && p.dependencies?.warning) throw Error(p.dependencies.warning)
   const preserveOriginal = p.existing && !p.managed && !intent.format
-  await manifest(plan, o, p.manifestSource, preserveOriginal)
+  if (!intent.dependenciesOnly || JSON.stringify(p.options.ports) !== JSON.stringify(o.ports) ||
+      JSON.stringify(p.options.links) !== JSON.stringify(o.links))
+    await manifest(plan, o, p.manifestSource, preserveOriginal)
+
+  // Only the first vcpkg port needs new toolchain / install paths in the preset.
+  if (intent.dependenciesOnly && (!useEnv || p.options.useVcpkg || p.options.ports.length))
+    return plan
 
   if (o.preset)
     await plan.put("CMakePresets.json", (s) => {
@@ -678,6 +685,10 @@ async function planCmake(
       })
     })
 
+  if (intent.dependenciesOnly) {
+    await ignoreEnvironment(plan, o)
+    return plan
+  }
   const settings = cmakeSettings(p, o)
   const settingsBuild =
     !o.preset && p.hasPresets && p.actualBuild ? p.actualBuild : o.directory
@@ -752,6 +763,12 @@ async function planCmake(
     )
     await plan.put(".clangd", (s) => s ?? "Index:\n  Background: Build\n")
   }
+  await ignoreEnvironment(plan, o)
+  return plan
+}
+
+async function ignoreEnvironment(plan: Plan, o: Options) {
+  const useEnv = o.useVcpkg || o.ports.length > 0
   if (o.extras || useEnv)
     await plan.put(".gitignore", (s) => {
       const text =
@@ -770,6 +787,69 @@ async function planCmake(
         eol
       )
     })
+}
+
+export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: PlanIntent = {}) {
+  const plan = new Plan(p.root)
+  if (scope === "none") return plan
+  if (scope !== "settings") {
+    if (o.mode === "CMake" && !o.preset) throw Error("仅识别模式不能修改 CMake 工程")
+    if (o.mode === "CMake" && p.existing && !p.formatted && !p.managed)
+      throw Error("请先在 CMake 工程结构页生成格式化 CMakeLists.txt")
+    if (scope !== "dependencies" || !p.options.useVcpkg) await selectDirectory(p, o)
+    return planFor(p, o, { ...intent, dependenciesOnly: scope === "dependencies" })
+  }
+  // A change to editor preferences must not regenerate the project, or
+  // replace a user's compile database path / query drivers.
+  const changed = (key: keyof Options) => o[key] !== p.options[key]
+  if (editorKeys.some(changed) || (p.managed && o.preset && changed("args"))) {
+    await plan.put(".vscode/settings.json", raw => {
+      const old = json(raw)
+      const settings: Record<string, unknown> = {}
+      if (changed("clangd")) {
+        settings["clangd.enable"] = o.clangd
+        settings["C_Cpp.intelliSenseEngine"] = o.clangd ? "disabled" : "default"
+      }
+      if (changed("tidy") || changed("clangd"))
+        settings["clangd.arguments"] = [
+          ...(old["clangd.arguments"] ?? []).filter((a: string) => !/^--(clang-tidy|background-index)(=|$)/.test(a)),
+          "--background-index", ...(o.tidy ? ["--clang-tidy"] : []),
+        ]
+      if (changed("format") || (changed("clangd") && !o.format))
+        for (const key of ["[c]", "[cpp]"])
+          settings[key] = {
+            ...old[key],
+            ...(changed("format") ? { "editor.formatOnSave": o.format } : {}),
+            "editor.defaultFormatter": o.format ? "xaver.clang-format" :
+              o.clangd ? "llvm-vs-code-extensions.vscode-clangd" : "ms-vscode.cpptools",
+          }
+      if (p.managed && o.preset && changed("args"))
+        settings["cmake.debugConfig"] = { ...old["cmake.debugConfig"], args: list(o.args) }
+      return Object.keys(settings).length ? patch(raw, settings) : raw
+    })
+    if ((o.format && (changed("format") || changed("style"))) || (changed("extras") && o.extras))
+      await plan.put(".clang-format", s => s ?? "BasedOnStyle: " + o.style + "\n")
+    if (changed("extras") && o.extras) {
+      await plan.put(".clang-tidy", s => s ?? "Checks: 'clang-analyzer-*,bugprone-*,performance-*'\n")
+      await plan.put(".clangd", s => s ?? "Index:\n  Background: Build\n")
+      await plan.put(".gitignore", s => s ?? "/build/\n/bin/\n/.cache/\n/vcpkg_installed/\n/compile_commands.json\n")
+    }
+  }
+  if (changed("assetMirror") || changed("systemBinaries")) {
+    const env = buildEnv(o)
+    if (p.managed && o.preset)
+      await plan.put("CMakePresets.json", raw => {
+        const presets = json(raw).configurePresets
+        if (!presets?.some((v: any) => v.name === "cpp-plus"))
+          throw Error("受管 Preset 已变化，请重新检测")
+        for (const preset of presets) if (preset.name === "cpp-plus") {
+          const environment = { ...preset.environment }
+          for (const k of Object.keys(buildEnv(p.options))) delete environment[k]
+          preset.environment = { ...environment, ...env }
+        }
+        return patch(raw, { configurePresets: presets })
+      })
+  }
   return plan
 }
 
