@@ -48,7 +48,39 @@ export function branch(name: string, path: string, directory: boolean): Branch {
   return { name, path, directory, owners: [], children: new Map() }
 }
 
-export function targetTree(root: string, targets: CmakeTarget[]) {
+export type TreeTarget = Pick<CmakeTarget, "name" | "sources" | "includes" | "links" | "compileFeatures"> & { type: string }
+
+// Graph commands are local to the declaring CMakeLists. Keep original values
+// for edits and adapt only the read-only preview to workspace coordinates.
+export function previewTargets(
+  file: import("./cmakeGraph").CmakeFileInfo,
+  resolved: CmakeTarget[] = [],
+): TreeTarget[] {
+  const dir = file.path.slice(0, file.path.lastIndexOf("/") + 1)
+  function pathItem(raw: string): CmakeScopedValue {
+    const path = raw.replace(/^\$\{CMAKE_CURRENT_(?:LIST|SOURCE)_DIR\}(?=\/|$)/, ".")
+    const dynamic = /\$|;/.test(path)
+    const value = dynamic || path.startsWith("/") ? raw : dir + path
+    return { value, dynamic, scope: "PRIVATE" }
+  }
+  return file.targets.map(t => {
+    // Prefer the original parser's resolved set()/list() paths where unambiguous.
+    const matches = resolved.filter(r => r.name === t.name && r.type === t.type)
+    if (!t.condition && matches.length === 1 && file.targets.filter(x => x.name === t.name).length === 1)
+      return matches[0]
+    return {
+      name: t.name,
+      type: t.type,
+      sources: t.sources.map(pathItem),
+      includes: t.includes.map(pathItem),
+      links: file.links.filter(l => l.target === t.name).flatMap(l =>
+        l.libs.map(value => ({ value, scope: "PRIVATE" as const }))),
+      compileFeatures: [],
+    }
+  })
+}
+
+export function targetTree(root: string, targets: TreeTarget[]) {
   const tree = branch(root.split("/").pop() || root, ".", true)
   const outside = new Set<string>()
   for (const t of targets) {

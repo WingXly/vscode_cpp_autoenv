@@ -1,4 +1,7 @@
 import React from "react"
+import { Modal } from "./controls"
+import { FileTree, TargetCard, useWorkspaceTree } from "./projectTree"
+import { previewTargets } from "./tree"
 import type { Project } from "./model"
 import type { Route } from "./navigation"
 import type { LocalEdit } from "./cmakeLocalEdit"
@@ -13,6 +16,8 @@ const roleText: Record<NodeRole, string> = {
 
 export function CmakeGraphView({
   project,
+  post,
+  build,
   route,
   busy,
   onSelect,
@@ -23,6 +28,8 @@ export function CmakeGraphView({
   onSource,
 }: {
   project: Project
+  post: (message: object) => void
+  build: string
   route: Route
   busy: boolean
   onSelect: (role: "build" | "test", file: string | null) => void
@@ -35,8 +42,36 @@ export function CmakeGraphView({
   const graph = project.cmakeGraph
   const files = graph?.files ?? []
   const file = route.file
+  const store = useWorkspaceTree(project.root, post)
+  const [global, showGlobal] = React.useState(false)
+  React.useEffect(() => showGlobal(false), [file])
+  const previews = React.useMemo(
+    () =>
+      files.map((f) =>
+        previewTargets(
+          f,
+          files.length === 1 && f.path === "CMakeLists.txt"
+            ? project.cmake?.targets
+            : undefined,
+        ),
+      ),
+    [files, project.cmake],
+  )
   if (!graph) return null
-  const selectedFile = files.find((f) => f.path === file)
+  const single = files.length === 1
+  const selectedFile = single ? files[0] : files.find((f) => f.path === file)
+  const globalTree = (
+    <>
+      <button onClick={() => showGlobal(true)}>
+        <span className="codicon codicon-type-hierarchy" /> 全局树状图
+      </button>
+      {global && (
+        <Modal title="全局树状图" onDismiss={() => showGlobal(false)}>
+          <FileTree store={store} build={build} targets={previews.flat()} />
+        </Modal>
+      )}
+    </>
+  )
   const nodes = new Map(graph.nodes.map((n) => [n.path, n]))
   const roleLabel = (path: string) => {
     const n = nodes.get(path)
@@ -47,7 +82,28 @@ export function CmakeGraphView({
       n.test ? `测试:${roleText[n.test]}` : "",
     ].filter(Boolean)
   }
+  const entryButtons = (path: string) => {
+    const isBuild = graph.selected.build === path
+    const isTest = graph.selected.test === path
+    return (
+      <>
+        <button
+          disabled={busy}
+          onClick={() => onSelect("build", isBuild ? null : path)}
+        >
+          {isBuild ? "取消用作生成" : "用作生成"}
+        </button>
+        <button
+          disabled={busy}
+          onClick={() => onSelect("test", isTest ? null : path)}
+        >
+          {isTest ? "取消用作测试" : "用作测试"}
+        </button>
+      </>
+    )
+  }
   if (selectedFile) {
+    const targets = previews[files.indexOf(selectedFile)]
     const authorized = graph.ownedFiles.includes(selectedFile.path)
     const editable = authorized && !selectedFile.diagnostics.length
     const editableTargets = selectedFile.targets
@@ -77,17 +133,28 @@ export function CmakeGraphView({
         </button>
       )
     return (
-      <section className="cmake-graph">
+      <section className="cmake-graph cmake-project">
         <div className="config-heading">
           <h2>
-            <button className="link" onClick={() => onOpen("")}>
-              ← CMakeLists 关系图
-            </button>
-            {" / "}
+            {!single && (
+              <button className="link" onClick={() => onOpen("")}>
+                ← CMakeLists 关系图 /
+              </button>
+            )}{" "}
             {selectedFile.path}
           </h2>
+          {globalTree}
         </div>
+        {single && graph.diagnostics.length > 0 && (
+          <p className="warn">{graph.diagnostics.join("；")}</p>
+        )}
         <div className="row wrap">
+          {single && entryButtons(selectedFile.path)}
+          {single && graph.selected.test && (
+            <button disabled={busy} onClick={onTest}>
+              运行测试
+            </button>
+          )}
           {selectedFile.hasProject ? (
             <span className="badge good">独立项目候选</span>
           ) : (
@@ -129,35 +196,43 @@ export function CmakeGraphView({
           <p>此文件没有本地声明的可执行文件或库目标。</p>
         )}
         {selectedFile.targets.map((t, i) => (
-          <div className="item wrap" key={t.name + i}>
-            <b>{t.name}</b>
-            <span className="muted">{t.type}</span>
+          <TargetCard
+            key={selectedFile.path + ":" + t.line + ":" + i}
+            store={store}
+            build={build}
+            target={targets[i]}
+            kind={t.type}
+            paths={
+              <>
+                {(["sources", "includes"] as const).map(
+                  (key) =>
+                    t[key].length > 0 && (
+                      <details open key={key} className="graph-values">
+                        <summary>
+                          {key === "sources" ? "源文件" : "头文件目录"} ·{" "}
+                          {t[key].length}
+                        </summary>
+                        {t[key].map((value, j) => (
+                          <div key={j} className="row wrap">
+                            <code>{value}</code>
+                            {!t.condition &&
+                              remove(
+                                t.name,
+                                value,
+                                key === "sources"
+                                  ? "removeSource"
+                                  : "removeInclude",
+                              )}
+                          </div>
+                        ))}
+                      </details>
+                    ),
+                )}
+              </>
+            }
+          >
             {t.condition && <span className="path">{t.condition}</span>}
-            {(["sources", "includes"] as const).map(
-              (key) =>
-                t[key].length > 0 && (
-                  <details key={key} className="graph-values">
-                    <summary>
-                      {key === "sources" ? "源文件" : "头文件目录"} ·{" "}
-                      {t[key].length}
-                    </summary>
-                    {t[key].map((value, j) => (
-                      <div key={j} className="row wrap">
-                        <code>{value}</code>
-                        {!t.condition &&
-                          remove(
-                            t.name,
-                            value,
-                            key === "sources"
-                              ? "removeSource"
-                              : "removeInclude",
-                          )}
-                      </div>
-                    ))}
-                  </details>
-                ),
-            )}
-          </div>
+          </TargetCard>
         ))}
         {selectedFile.packages.map((pkg, i) => (
           <code key={i} className="block">
@@ -207,9 +282,8 @@ export function CmakeGraphView({
     <section className="cmake-graph">
       <div className="config-heading">
         <h2>CMakeLists 关系图</h2>
-        <span className="muted">
-          {files.length} 个文件 · 最多一个生成入口和一个测试入口
-        </span>
+        {globalTree}
+        <span className="muted">{files.length} 个文件</span>
       </div>
       {graph.diagnostics.length > 0 && (
         <p className="warn">{graph.diagnostics.join("；")}</p>
@@ -226,15 +300,9 @@ export function CmakeGraphView({
           </button>
         )}
       </div>
-      <h3>全部 CMakeLists.txt</h3>
-      <p className="muted">
-        标记“独立项目候选”的文件自身包含 project()；子目录片段也可手动设为入口，
-        但可能需要父目录上下文。无效入口会在重新检测后提示重选，不会自动退回根目录。
-      </p>
+      <h3>全部 CMakeLists</h3>
       {files.map((info) => {
         const roles = roleLabel(info.path)
-        const isBuild = graph.selected.build === info.path
-        const isTest = graph.selected.test === info.path
         return (
           <div className="item wrap" key={info.path}>
             <button className="link" onClick={() => onOpen(info.path)}>
@@ -252,18 +320,7 @@ export function CmakeGraphView({
               </span>
             ))}
             <span className="spacer" />
-            <button
-              disabled={busy}
-              onClick={() => onSelect("build", isBuild ? null : info.path)}
-            >
-              {isBuild ? "取消生成入口" : "用作生成"}
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => onSelect("test", isTest ? null : info.path)}
-            >
-              {isTest ? "取消测试入口" : "用作测试"}
-            </button>
+            {entryButtons(info.path)}
           </div>
         )
       })}

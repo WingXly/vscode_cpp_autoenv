@@ -1826,6 +1826,9 @@ function App() {
           cm &&
           (p.cmakeGraph && (p.cmakeGraph.files.length > 1 || (!p.formatted && p.cmakeGraph.files.length > 0) || !!route.file) ? (
             <CmakeGraphView
+              key={p.root}
+              post={treePost}
+              build={o.directory}
               project={p}
               route={route}
               busy={busy}

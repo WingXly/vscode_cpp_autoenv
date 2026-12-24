@@ -16,6 +16,7 @@ import {
   localPath,
   targetTree,
   togglePath,
+  type TreeTarget,
   type Branch,
   type Folder,
 } from "./tree"
@@ -212,7 +213,7 @@ export function FileTree({
   edit,
 }: {
   store: Store
-  targets: CmakeTarget[]
+  targets: TreeTarget[]
   build: string
   edit?: (patch: Partial<CmakeTarget>) => void
 }) {
@@ -732,7 +733,7 @@ export function TargetCard({
   kind,
   children,
 }: {
-  target: CmakeTarget
+  target: TreeTarget
   store: Store
   build: string
   section?: string
@@ -778,10 +779,10 @@ export function TargetCard({
         )}
         {!section && !closed && (
           <div className="view-switch">
-            <button aria-pressed={!showList} onClick={() => switchTo(false)}>
+            <button title="树状图" aria-label="树状图" aria-pressed={!showList} onClick={() => switchTo(false)}>
               {glyph("list-tree")}
             </button>
-            <button aria-pressed={showList} onClick={() => switchTo(true)}>
+            <button title="列表" aria-label="列表" aria-pressed={showList} onClick={() => switchTo(true)}>
               {glyph("list-flat")}
             </button>
           </div>

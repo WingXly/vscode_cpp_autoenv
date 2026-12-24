@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { cmakeSemanticIssues, parseCmakeText, renderCmake } from "../src/cmake"
 import {
   targetTree,
+  previewTargets,
   localPath,
   togglePath,
   executable,
@@ -118,3 +119,33 @@ test(
     await assert.rejects(treeFiles(root, "other"))
   },
 )
+
+test("CMakeLists 树形预览按声明目录定位文件，动态项不生成虚假节点", () => {
+  const file = {
+    path: "modules/api/CMakeLists.txt", revision: "", hasProject: false,
+    links: [], subdirs: [], packages: [], conditions: [], diagnostics: [],
+    targets: [{
+      name: "api", type: "STATIC", line: 1,
+      sources: ["src/api.cpp", "../shared.cpp", "${GENERATED}"],
+      includes: ["${CMAKE_CURRENT_SOURCE_DIR}/include"],
+    }],
+  }
+  const {tree, outside} = targetTree("/work", previewTargets(file))
+  const modules = tree.children.get("modules")!
+  const api = modules.children.get("api")!
+  assert.deepEqual(api.children.get("src")?.children.get("api.cpp")?.owners, ["api"])
+  assert.deepEqual(api.children.get("include")?.owners, ["api"])
+  assert.deepEqual(modules.children.get("shared.cpp")?.owners, ["api"])
+  assert.deepEqual(outside, ["${GENERATED}"])
+  assert.equal(file.targets[0].sources[0], "src/api.cpp")
+})
+
+test("单文件预览保留原解析器展开的源文件列表", () => {
+  const doc = parseCmakeText("project(app)\nset(SRC a.cpp b.cpp)\nadd_executable(app ${SRC})\n")
+  const [target] = previewTargets({
+    path: "CMakeLists.txt", revision: "", hasProject: true,
+    links: [], subdirs: [], packages: [], conditions: [], diagnostics: [],
+    targets: [{ name: "app", type: "EXECUTABLE", line: 3, sources: ["${SRC}"], includes: [] }],
+  }, doc.targets)
+  assert.deepEqual(target.sources.map(s => s.value), ["a.cpp", "b.cpp"])
+})
