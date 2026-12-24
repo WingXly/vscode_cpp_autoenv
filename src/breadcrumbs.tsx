@@ -6,6 +6,19 @@ import {
 } from "./navigation"
 import { Picker } from "./controls"
 
+function FilePath({ path }: { path: string }) {
+  const split = path.indexOf("/") + 1
+  return (
+    <span className="crumb-path" title={path}>
+      <i aria-hidden className="codicon codicon-file-code" />
+      {split > 0 && <span>{path.slice(0, split)}</span>}
+      <span dir="rtl">
+        <bdi>{path.slice(split)}</bdi>
+      </span>
+    </span>
+  )
+}
+
 export function Breadcrumbs({
   nav,
   route,
@@ -16,6 +29,8 @@ export function Breadcrumbs({
   visit: (route: Route) => void
 }) {
   const arrow = <i aria-hidden className="codicon codicon-chevron-right" />
+  const files = nav.files
+  const file = route.file ?? (files?.length === 1 ? files[0] : undefined)
   return (
     <>
       {arrow}
@@ -31,7 +46,23 @@ export function Breadcrumbs({
         ]}
         onChange={(tab) => visit({ tab: tab as Route["tab"] })}
       />
-      {route.tab === "cmake" && !(nav.files && nav.files.length > 1 && !route.file) && nav.targets.length > 0 && (
+      {route.tab === "cmake" && files && file && (
+        <span className="file-crumb">
+          {arrow}
+          {files.length === 1 ? (
+            <FilePath path={file} />
+          ) : (
+            <Picker
+              label="切换 CMakeLists.txt"
+              value={file}
+              display={<FilePath path={file} />}
+              items={files}
+              onChange={(path) => visit({ tab: "cmake", file: path })}
+            />
+          )}
+        </span>
+      )}
+      {route.tab === "cmake" && !files?.length && nav.targets.length > 0 && (
         <>
           {arrow}
           <Picker

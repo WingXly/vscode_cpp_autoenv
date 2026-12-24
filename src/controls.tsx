@@ -2,6 +2,7 @@ import React, { useId, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 
 type PickerProps = {
+  display?: React.ReactNode
   label: string
   value: string
   items: (string | string[])[]
@@ -12,6 +13,7 @@ type PickerProps = {
 // Keep focus on the trigger. Render in the same document (inside the active
 // modal, if any) so opening a list never creates a native popup surface.
 export function Picker({
+  display,
   label,
   value,
   items,
@@ -157,7 +159,7 @@ export function Picker({
         onKeyDown={keyDown}
         onClick={() => (open ? close() : point(Math.max(0, selected)))}
       >
-        <span className="picker-text">{text}</span>
+        <span className="picker-text">{display ?? text}</span>
         <i aria-hidden className="codicon codicon-chevron-down" />
       </button>
       {open &&

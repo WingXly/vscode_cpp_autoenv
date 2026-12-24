@@ -1,4 +1,4 @@
-.cmake-project .target, .add-executable {
+.cmake-project .target, .add-executable, .cmake-graph .file-section-card {
   --inset: clamp(12px, 2vw, 20px);
   border: 1px solid var(--vscode-contrastBorder, var(--line));
   background: var(--card);

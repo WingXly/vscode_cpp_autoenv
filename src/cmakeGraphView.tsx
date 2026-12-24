@@ -1,6 +1,6 @@
 import { GraphOverview } from "./graphOverview"
 import React from "react"
-import { Modal } from "./controls"
+import { Modal, Picker } from "./controls"
 import { FileTree, TargetCard, useWorkspaceTree } from "./projectTree"
 import { previewTargets } from "./tree"
 import type { Project } from "./model"
@@ -13,6 +13,25 @@ const roleText: Record<NodeRole, string> = {
   on: "启用",
   off: "未启用",
   unknown: "待确定",
+}
+
+function SectionTitle({
+  icon,
+  title,
+  count,
+  hint,
+}: {
+  icon: string
+  title: string
+  count: number
+  hint?: string
+}) {
+  return (
+    <h3 className="file-section-title">
+      <i aria-hidden className={"codicon codicon-" + icon} />
+      {title} <span title={hint}>{count}</span>
+    </h3>
+  )
 }
 
 export function CmakeGraphView({
@@ -73,16 +92,6 @@ export function CmakeGraphView({
       )}
     </>
   )
-  const nodes = new Map(graph.nodes.map((n) => [n.path, n]))
-  const roleLabel = (path: string) => {
-    const n = nodes.get(path)
-    if (!n) return []
-    return [
-      n.configured ? "CMake 已确认" : "",
-      n.build ? `生成:${roleText[n.build]}` : "",
-      n.test ? `测试:${roleText[n.test]}` : "",
-    ].filter(Boolean)
-  }
   const entryButtons = (path: string) => {
     const isBuild = graph.selected.build === path
     const isTest = graph.selected.test === path
@@ -106,7 +115,12 @@ export function CmakeGraphView({
   if (selectedFile) {
     const targets = previews[files.indexOf(selectedFile)]
     const authorized = graph.ownedFiles.includes(selectedFile.path)
-    const editable = authorized && !selectedFile.diagnostics.length
+    const node = graph.nodes.find((n) => n.path === selectedFile.path)
+    const blocked = selectedFile.diagnostics.length > 0
+    const editable = authorized && !blocked
+    const isEntry = node?.build === "entry" || node?.test === "entry"
+    const shared =
+      node?.build && node.build !== "off" && node.test && node.test !== "off"
     const editableTargets = selectedFile.targets
       .filter(
         (t) =>
@@ -128,14 +142,20 @@ export function CmakeGraphView({
         <button
           className="link"
           disabled={busy}
+          aria-label={"移除 " + value}
+          title={"移除 " + value}
           onClick={() => onLocalEdit(selectedFile.path, { target, value, op })}
         >
-          移除 {value}
+          {op === "removeLink" ? (
+            <i aria-hidden className="codicon codicon-close" />
+          ) : (
+            <>移除 {value}</>
+          )}
         </button>
       )
     return (
       <section className="cmake-graph cmake-project">
-        <div className="config-heading">
+        <div className="file-toolbar">
           {!single && (
             <button
               type="button"
@@ -147,58 +167,95 @@ export function CmakeGraphView({
               CMake 引用关系图
             </button>
           )}
-          <h2 className="graph-file-path" title={selectedFile.path}>
-            {selectedFile.path}
-          </h2>
-          {globalTree}
+          <div className="file-status">
+            {(["build", "test"] as const).map((role) => {
+              const state = node?.[role]
+              if (!state) return null
+              return (
+                <span
+                  className={state === "entry" ? "file-" + role : ""}
+                  key={role}
+                >
+                  <i
+                    aria-hidden
+                    className={
+                      "codicon codicon-" +
+                      (role === "build" ? "tools" : "beaker")
+                    }
+                  />
+                  {role === "build" ? "生成" : "测试"}
+                  {state === "entry" ? "" : " · "}
+                  {roleText[state]}
+                </span>
+              )
+            })}
+            {node?.configured && (
+              <span>
+                <i aria-hidden className="codicon codicon-pass" />
+                CMake 已确认
+              </span>
+            )}
+            {selectedFile.hasProject && !isEntry && <span>独立项目候选</span>}
+          </div>
+          <div className="file-actions">
+            <button disabled={busy} onClick={() => onSource(selectedFile.path)}>
+              <i aria-hidden className="codicon codicon-go-to-file" /> 打开
+            </button>
+            <button
+              className="file-permission"
+              data-editable={editable}
+              disabled={busy || (blocked && !authorized)}
+              title={
+                blocked
+                  ? "文件存在解析错误"
+                  : editable
+                    ? "撤销此文件的编辑权限"
+                    : "允许编辑此文件"
+              }
+              onClick={() => onAuthorize(selectedFile.path, !authorized)}
+            >
+              <i
+                aria-hidden
+                className={
+                  "codicon codicon-" +
+                  (blocked ? "warning" : editable ? "unlock" : "lock")
+                }
+              />
+              {blocked
+                ? authorized
+                  ? "无法编辑 · 撤销权限"
+                  : "无法编辑"
+                : editable
+                  ? "读写"
+                  : "只读"}
+            </button>
+          </div>
         </div>
+        {single && (
+          <div className="row wrap">
+            {entryButtons(selectedFile.path)}
+            {graph.selected.test && (
+              <button disabled={busy} onClick={onTest}>
+                运行测试
+              </button>
+            )}
+          </div>
+        )}
         {single && graph.diagnostics.length > 0 && (
           <p className="warn">{graph.diagnostics.join("；")}</p>
         )}
-        <div className="row wrap">
-          {single && entryButtons(selectedFile.path)}
-          {single && graph.selected.test && (
-            <button disabled={busy} onClick={onTest}>
-              运行测试
-            </button>
-          )}
-          {selectedFile.hasProject ? (
-            <span className="badge good">独立项目候选</span>
-          ) : (
-            <span className="badge warn">子目录片段：可能依赖父目录上下文</span>
-          )}
-          {roleLabel(selectedFile.path).map((label) => (
-            <span className="badge" key={label}>
-              {label}
-            </span>
-          ))}
-          <button disabled={busy} onClick={() => onSource(selectedFile.path)}>
-            打开源码
-          </button>
-          <button
-            disabled={busy}
-            onClick={() => onAuthorize(selectedFile.path, !authorized)}
-          >
-            {authorized ? "撤销编辑权限" : "允许编辑此文件"}
-          </button>
-          <span className="spacer" />
-        </div>
-        <p>
-          {editable
-            ? "修改前会打开差异预览。条件和动态声明请直接编辑源码。"
-            : "只读浏览"}
-          {["on", "entry", "unknown"].includes(
-            nodes.get(selectedFile.path)?.build ?? "",
-          ) &&
-            ["on", "entry", "unknown"].includes(
-              nodes.get(selectedFile.path)?.test ?? "",
-            ) &&
-            " · 生成与测试共享此文件"}
-        </p>
-        {selectedFile.diagnostics.length > 0 && (
+        {!selectedFile.hasProject && (
+          <p className="warn">子目录片段可能依赖父目录上下文。</p>
+        )}
+        {blocked && (
           <p className="warn">{selectedFile.diagnostics.join("；")}</p>
         )}
-        <h3>目标</h3>
+        {shared && <p>生成与测试共享此文件。</p>}
+        <SectionTitle
+          icon="symbol-class"
+          title="构建目标"
+          count={selectedFile.targets.length}
+        />
         {!selectedFile.targets.length && (
           <p>此文件没有本地声明的可执行文件或库目标。</p>
         )}
@@ -246,23 +303,36 @@ export function CmakeGraphView({
             find_package({pkg.name}) {pkg.condition}
           </code>
         ))}
-        <h3>链接声明</h3>
+        <SectionTitle
+          icon="link"
+          title="链接声明"
+          count={selectedFile.links.length}
+        />
         {!selectedFile.links.length && (
           <p>此文件没有本地 target_link_libraries 声明。</p>
         )}
-        {selectedFile.links.map((link, i) => (
-          <div className="item wrap" key={link.target + i}>
-            <b>{link.target}</b>
-            <span>{link.libs.join(" ")}</span>
-            {link.condition && <span className="path">{link.condition}</span>}
-            {!link.condition &&
-              link.libs.map((lib, j) => (
-                <React.Fragment key={j}>
-                  {remove(link.target, lib, "removeLink")}
-                </React.Fragment>
-              ))}
+        {selectedFile.links.length > 0 && (
+          <div className="file-section-card">
+            {selectedFile.links.map((link, i) => (
+              <div className="file-link-row" key={link.target + i}>
+                <b>{link.target}</b>
+                <i aria-hidden className="codicon codicon-arrow-right" />
+                <div className="row wrap">
+                  {link.libs.map((lib, j) => (
+                    <span className="file-library" key={j}>
+                      {lib}
+                      {!link.condition &&
+                        remove(link.target, lib, "removeLink")}
+                    </span>
+                  ))}
+                </div>
+                {link.condition && (
+                  <code className="block">{link.condition}</code>
+                )}
+              </div>
+            ))}
           </div>
-        ))}
+        )}
         {editable && editableTargets.length > 0 && (
           <LocalEditForm
             key={selectedFile.path}
@@ -274,12 +344,18 @@ export function CmakeGraphView({
         )}
         {selectedFile.conditions.length > 0 && (
           <>
-            <h3>可能的分支</h3>
-            {selectedFile.conditions.map((c, i) => (
-              <code className="block" key={i}>
-                {c}
-              </code>
-            ))}
+            <SectionTitle
+              icon="git-branch"
+              title="可能的分支"
+              count={selectedFile.conditions.length}
+            />
+            <div className="file-section-card file-conditions">
+              {selectedFile.conditions.map((c, i) => (
+                <code className="block" key={i}>
+                  {c}
+                </code>
+              ))}
+            </div>
           </>
         )}
       </section>
@@ -309,74 +385,63 @@ function LocalEditForm({
   targets: string[]
   onEdit: (file: string, edit: LocalEdit) => void
 }) {
-  const [target, setTarget] = React.useState(targets[0] ?? "")
-  const [include, setInclude] = React.useState("")
-  const [source, setSource] = React.useState("")
-  const [link, setLink] = React.useState("")
+  const [selected, setTarget] = React.useState(targets[0])
+  const target = targets.includes(selected) ? selected : targets[0]
+  const [values, setValues] = React.useState({
+    addSource: "",
+    addInclude: "",
+    addLink: "",
+  })
+  const fields = [
+    ["addSource", "源文件", "相对路径，如 src/a.cpp"],
+    ["addInclude", "头文件目录", "相对路径，如 include"],
+    ["addLink", "链接", "导入目标，如 fmt::fmt"],
+  ] as const
   return (
-    <div className="local-edit">
-      <h3>局部修改</h3>
-      <div className="item wrap">
-        <label>
-          目标{" "}
-          <select value={target} onChange={(e) => setTarget(e.target.value)}>
-            {targets.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </label>
+    <>
+      <SectionTitle
+        icon="edit"
+        title="局部修改"
+        count={targets.length}
+        hint="可编辑目标数"
+      />
+      <div className="file-section-card local-edit">
+        <div className="edit-target">
+          <span>目标</span>
+          <Picker
+            label="目标"
+            value={target}
+            items={targets}
+            disabled={busy}
+            onChange={setTarget}
+          />
+        </div>
+        {fields.map(([op, label, placeholder]) => {
+          const value = values[op].trim()
+          return (
+            <div key={op} className="edit-field">
+              <input
+                placeholder={placeholder}
+                aria-label={label}
+                value={values[op]}
+                disabled={busy}
+                onChange={(e) => setValues({ ...values, [op]: e.target.value })}
+              />
+              <button
+                type="button"
+                disabled={busy || !value || !target}
+                onClick={() => {
+                  onEdit(file, { op, target, value })
+                  setValues({ ...values, [op]: "" })
+                }}
+              >
+                <i aria-hidden className="codicon codicon-add" />
+                添加{label}
+              </button>
+            </div>
+          )
+        })}
       </div>
-      <div className="item wrap">
-        <input
-          placeholder="相对源文件，如 src/a.cpp"
-          value={source}
-          disabled={busy}
-          onChange={(e) => setSource(e.target.value)}
-        />
-        <button
-          disabled={busy || !source.trim() || !target}
-          onClick={() => {
-            onEdit(file, { op: "addSource", target, value: source.trim() })
-            setSource("")
-          }}
-        >
-          添加源文件
-        </button>
-      </div>
-      <div className="item wrap">
-        <input
-          placeholder="头文件目录，如 include"
-          value={include}
-          onChange={(e) => setInclude(e.target.value)}
-        />
-        <button
-          disabled={busy || !include.trim()}
-          onClick={() =>
-            onEdit(file, { op: "addInclude", target, value: include.trim() })
-          }
-        >
-          添加头文件目录
-        </button>
-      </div>
-      <div className="item wrap">
-        <input
-          placeholder="导入目标，如 fmt::fmt"
-          value={link}
-          disabled={busy}
-          onChange={(e) => setLink(e.target.value)}
-        />
-        <button
-          disabled={busy || !link.trim() || !target}
-          onClick={() => {
-            onEdit(file, { op: "addLink", target, value: link.trim() })
-            setLink("")
-          }}
-        >
-          添加链接
-        </button>
-      </div>
-    </div>
+    </>
   )
 }

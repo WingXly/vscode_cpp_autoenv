@@ -882,27 +882,76 @@ body:has(.project-modal[open]) { overflow: hidden; }
 }
 
 /* CMake multi-file graph */
-.cmake-graph { display: flex; flex-direction: column; gap: 10px; padding: 10px 14px; }
-.cmake-graph h2 { margin: 0; }
-.cmake-graph .graph-back {
-  border: 1px solid var(--vscode-contrastBorder, var(--line));
+.file-crumb, .crumb-path { display:flex; align-items:center; min-width:0; }
+.file-crumb { gap:4px; flex:0 1 auto; max-width:min(57%, 670px); }
+.file-crumb > i { font-size:14px; color:var(--muted); }
+.crumb-path i { margin-right:8px; color:var(--muted); }
+.crumb-path span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.crumb-path span:first-of-type:not(:last-child) { flex:none; max-width:34%; }
+.crumb-path span:last-child { text-align:left; }
+@media (max-width:800px) {
+  .file-crumb { order:1; flex-basis:100%; max-width:100%; }
 }
-.cmake-graph .graph-file-path {
-  flex: 1 1 200px;
-  min-width: 0;
-  overflow-wrap: anywhere;
+.cmake-graph { display:flex; flex-direction:column; gap:10px; }
+.file-toolbar, .file-status, .file-actions, .file-status span, .file-section-title {
+  display:flex; align-items:center; gap:7px;
+}
+.file-toolbar, .file-actions, .file-status { flex-wrap:wrap; }
+.file-toolbar { gap:10px 18px; padding-bottom:15px; border-bottom:1px solid var(--line); }
+.file-toolbar button { background:transparent; border:1px solid var(--vscode-contrastBorder,var(--line)); }
+.file-toolbar button:hover { background:var(--hover); }
+.file-status { gap:8px 18px; font-size:12px; }
+.file-status:empty { display:none; }
+.graph-back + .file-status { padding-left:18px; border-left:1px solid var(--line); }
+.file-actions { margin-left:auto; gap:9px; }
+.file-build, .file-section-title i { color:var(--vscode-charts-blue,#7ca6f4); }
+.file-test, .file-status .codicon-pass { color:var(--vscode-charts-green,var(--green)); }
+.file-toolbar .file-permission {
+  color:var(--vscode-textLink-foreground,#8eb5fa);
+  background:color-mix(in srgb,currentColor 10%,transparent);
+  border-color:var(--vscode-contrastBorder,color-mix(in srgb,currentColor 22%,transparent));
+}
+.file-toolbar .file-permission[data-editable="true"] { color:var(--green); }
+.cmake-graph > p { margin:0; }
+.cmake-graph h3.file-section-title { margin:6px 0 0; font-size:14px; }
+.file-section-title span { padding:0 7px; border-radius:9px; font-size:11px; font-weight:400; color:var(--muted); background:var(--line); }
+@media (max-width:800px) {
+  .file-actions { margin-left:0; }
+  .graph-back + .file-status { border:0; padding-left:0; }
 }
 .cmake-graph h3 { margin: 10px 0 2px; font-size: 0.95em; }
 .cmake-graph .edge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 4px 8px; border-left: 3px solid var(--vscode-panel-border); }
 .cmake-graph .edge.on { border-left-color: var(--vscode-testing-iconPassed); }
 .cmake-graph .edge.off { opacity: 0.6; border-left-style: dashed; border-left-color: var(--vscode-panel-border); }
 .cmake-graph .edge.unknown { border-left-style: dashed; border-left-color: var(--vscode-editorWarning-foreground); }
-.cmake-graph .badge { font-size: 0.8em; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--vscode-panel-border); }
-.cmake-graph .badge.good { border-color: var(--vscode-testing-iconPassed); }
-.cmake-graph .badge.warn { border-color: var(--vscode-editorWarning-foreground); }
 .cmake-graph code.block { display: block; white-space: pre-wrap; margin: 2px 0; }
-.cmake-graph .local-edit { border-top: 1px solid var(--vscode-panel-border); padding-top: 6px; }
-.cmake-graph .local-edit input { min-width: 220px; }
+.cmake-graph .file-section-card { padding: 0 var(--inset); min-width: 0; }
+.cmake-graph .file-section-title + :is(.target,.file-section-card) { margin-top: 3px; }
+.cmake-graph .file-section-card > * { margin:0; padding:12px 0; }
+.file-section-card > * + * { border-top:1px solid var(--line); }
+.file-link-row, .file-conditions code.block {
+  font-family: var(--vscode-editor-font-family, monospace);
+  overflow-wrap:anywhere;
+}
+.file-link-row { display:grid; grid-template-columns:fit-content(35%) auto minmax(0,1fr); align-items:center; gap:8px 14px; }
+.file-link-row > i { color:var(--muted); }
+.file-link-row .block { grid-column:1/-1; }
+.file-library { display:inline-flex; align-items:center; gap:5px; max-width:100%; padding:3px 8px; border:1px solid var(--line); border-radius:5px; background:var(--bg); }
+.file-library .link { display:flex; color:var(--muted); }
+.file-library .link:hover { color:var(--vscode-errorForeground,#f48771); }
+.file-conditions code.block { background:transparent; color:var(--fg); }
+.edit-target, .edit-field { display:grid; align-items:center; gap:10px; }
+.edit-target { grid-template-columns:max-content minmax(0,340px); gap:14px; color:var(--muted); }
+.edit-target .picker { color:var(--vscode-input-foreground,var(--fg)); }
+.edit-field { grid-template-columns:minmax(0,1fr) 10.5em; }
+.edit-field input { font-family:var(--vscode-editor-font-family,monospace); }
+.edit-field input::placeholder { font-family:var(--vscode-font-family,system-ui); }
+@media (max-width:460px) {
+  .edit-field { grid-template-columns:minmax(0,1fr); gap:6px; }
+  .edit-field button { justify-self:end; }
+  .file-link-row { grid-template-columns:auto minmax(0,1fr); }
+  .file-link-row b { grid-column:1/-1; }
+}
 
 .graph-values {width:100%;overflow-wrap:anywhere}
 .graph-values summary {cursor:pointer}
