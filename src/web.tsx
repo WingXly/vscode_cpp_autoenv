@@ -355,7 +355,7 @@ function CmakeStructure({
           点击「应用并验证」，成功后即可托管。
         </p>
       )}
-      {(bad.length > 0 || dynamicCount > 0) && (
+      {options.preset && (bad.length > 0 || dynamicCount > 0) && (
         <p className="warn cmake-warning">
           {icon("warning")}{" "}
           {bad.length > 0 &&
@@ -496,7 +496,7 @@ function CmakeStructure({
           </TargetCard>
         ) : null,
       )}
-      {!route.section && (
+      {options.preset && !route.section && (
         <button
           className="add-executable"
           disabled={!editable}
@@ -1259,6 +1259,7 @@ function App() {
   const browse = o.mode === "CMake" && state === "browse"
   const manual = o.mode === "Manual" || browse
   const needsFormat = canFormatCmake(p, o)
+  const formatCmake = () => send("format")
   const cm = o.mode === "CMake",
     existing = cm && p.existing,
     locked =
@@ -1783,7 +1784,7 @@ function App() {
               onLinks={(target, links, raw) =>
                 send("editLinks", { target, links, raw })
               }
-              onFormat={() => send("format")}
+              onFormat={formatCmake}
             />
           ) : (
             <p>正在生成 CMake 工程结构…</p>
@@ -2456,7 +2457,11 @@ function App() {
       </fieldset>
       <footer className="row wrap actions">
         <span role="status" className={dirty ? "pending" : "muted"}>
-          {busy ? "执行中…" : needsFormat ? "待生成格式化 CMakeLists.txt" :
+          {busy ? "执行中…" : needsFormat ? (
+            <button type="button" className="link" onClick={formatCmake}>
+              待生成格式化 CMakeLists.txt
+            </button>
+          ) :
             scope === "dependencies" ? "仅检查新增依赖" :
             pendingConfigure ? "依赖已检查，工程待重新配置" :
             scope === "configure" ? "将重新配置 CMake" :

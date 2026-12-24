@@ -648,20 +648,21 @@ html { scroll-padding-bottom: 92px; }
 .snippet { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; padding: 10px; background: var(--vscode-textCodeBlock-background); }
 .link-editor summary { cursor: pointer; margin-bottom: 10px; }
 /* Package manager */
-.actions button:not(.primary),
+.actions > button:not(.primary),
 .packages .env-toggle,
 .dependency-actions button:not(.primary) {
   background: transparent;
   border-color: transparent;
   color: var(--muted);
 }
-.actions button:not(.primary):hover,
+.actions > button:not(.primary):hover,
 .packages .env-toggle:is(:hover,[aria-expanded=true]),
 .dependency-actions button:not(.primary):hover {
   color: var(--fg);
   background: var(--hover);
 }
-.actions button:not(.primary) { padding-inline: 6px; }
+.actions > button:not(.primary) { padding-inline: 6px; }
+.actions .link { text-decoration: underline; text-underline-offset: 3px; }
 .target-platform, .package-bar, .package-search, .card-title,
 .dependency-state, .dependency-actions, .target-link, .package-filter {
   display: flex;
