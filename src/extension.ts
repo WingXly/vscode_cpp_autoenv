@@ -32,7 +32,12 @@ import {
   configuredBuildDirectory,
   configureWithCMakeTools,
 } from "./cmaketools"
-import { ConfigurationFailed, firstConfigurePreset } from "./presets"
+import {
+  ConfigurationFailed,
+  firstConfigurePreset,
+  managedPresetGenerator,
+  managedPresetVariables,
+} from "./presets"
 import { editLinks } from "./linking"
 import {
   aptCommand,
@@ -185,6 +190,18 @@ export function activate(ctx: v.ExtensionContext) {
       if (build) {
         p.actualBuild = resolve(root, build)
         p.targets = await targets(root, p.actualBuild)
+        // A CMakeTools-owned cache may live in a directory other than the
+        // saved/default one. Respect its real generator when no cpp-plus
+        // preset owns the choice.
+        const actualCache = await read(join(p.actualBuild, "CMakeCache.txt"))
+        const actualGenerator = actualCache?.match(
+          /^CMAKE_GENERATOR:INTERNAL=(.+)$/m,
+        )?.[1]
+        if (
+          actualGenerator === "Ninja" ||
+          actualGenerator === "Unix Makefiles"
+        )
+          p.options.generator = actualGenerator
         const rel = pathRelative(root, p.actualBuild).replace(/\\/g, "/")
         if (!p.needsConfigure && rel && rel !== "." && !rel.startsWith("..") && !rel.startsWith("/"))
           p.options.directory = rel
@@ -268,6 +285,22 @@ export function activate(ctx: v.ExtensionContext) {
           ],
         }
       }
+    }
+    if (p.options.mode === "CMake" && p.existing) {
+      try {
+        // Heal presets left by older versions: a generator drift from the
+        // real cache, or a preset without the explicit manifest-install flag,
+        // should prompt one re-apply instead of silently keeping stale data.
+        const presetGenerator = await managedPresetGenerator(source)
+        const presetVars = await managedPresetVariables(source)
+        const generatorDrift =
+          !!presetGenerator && presetGenerator !== p.options.generator
+        const manifestDrift =
+          !!presetVars &&
+          !("VCPKG_MANIFEST_INSTALL" in presetVars) &&
+          (p.options.useVcpkg || p.options.ports.length > 0)
+        if (generatorDrift || manifestDrift) p.needsConfigure = true
+      } catch {}
     }
     if (p.options.mode === "CMake" && !p.existing && !p.cmake)
       p.cmake = previewCmakeModel(p, p.options)

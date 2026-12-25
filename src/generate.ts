@@ -299,6 +299,21 @@ export function cmakeVars(p: Project, o: Options) {
     vars.VCPKG_INSTALLED_DIR = slash(
       join(p.root, envFolder, vars.VCPKG_TARGET_TRIPLET),
     )
+    // vcpkg's manifest install otherwise runs on every configure and may
+    // bootstrap host tools even when every requested port is already present
+    // in the project environment. Set both states explicitly so a cached OFF
+    // cannot leak into a later apply that actually needs an installation.
+    const target = env === "native"
+      ? (p.dependencies?.native ?? nativeTriplet)
+      : (o.vcpkgTriplet ?? "").trim()
+    const installed = target
+      ? (p.dependencies?.installedByTarget?.[target] ??
+          (p.dependencies?.installed ?? []).filter((x) => x.triplet === target))
+      : []
+    const names = new Set(installed.map((x) => x.name))
+    vars.VCPKG_MANIFEST_INSTALL = o.ports.every((name) => names.has(name))
+      ? "OFF"
+      : "ON"
   } else if (toolchain) vars.CMAKE_TOOLCHAIN_FILE = toolchainFile
   return vars
 }

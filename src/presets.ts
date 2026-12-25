@@ -249,3 +249,26 @@ export async function managedPresetVariables(
   }
   return undefined
 }
+
+/** Read the generator of the plugin-owned configure preset, if present. */
+export async function managedPresetGenerator(
+  root: string,
+): Promise<string | undefined> {
+  for (const file of ["CMakePresets.json", "CMakeUserPresets.json"]) {
+    try {
+      const raw = await fs.readFile(join(root, file), "utf8")
+      const data = parse(raw, [], {
+        allowTrailingComma: true,
+        disallowComments: false,
+      }) as {
+        configurePresets?: { name?: unknown; generator?: unknown }[]
+      }
+      const preset = (data?.configurePresets ?? []).find(
+        (x) => x?.name === "cpp-plus",
+      )
+      if (typeof preset?.generator === "string" && preset.generator)
+        return preset.generator
+    } catch {}
+  }
+  return undefined
+}

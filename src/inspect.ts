@@ -14,7 +14,7 @@ import {
 } from "node:path"
 import { homedir } from "node:os"
 import { run, read, exists, json, relative } from "./io"
-import { managedPresetVariables } from "./presets"
+import { managedPresetGenerator, managedPresetVariables } from "./presets"
 import { CMAKE_MARKER, LEGACY_CMAKE_MARKER, cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
@@ -467,13 +467,21 @@ export async function discover(
       [...roles.keys()].filter((bin) => !(bin in versions)),
     ),
   )
-  if (!saved.generator) {
-    const cache = await read(join(root, o.directory, "CMakeCache.txt"))
-    const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.+)$/m)?.[1]
-    if (generator === "Ninja" || generator === "Unix Makefiles")
-      o.generator = generator
-    else if (!versions.ninja) o.generator = "Unix Makefiles"
-  }
+  // Respect the generator that actually owns the existing build tree/preset.
+  // The UI defaults to Ninja; silently treating that default as an explicit
+  // choice rewrites existing Unix Makefiles projects on their first apply.
+  const presetGenerator = await managedPresetGenerator(presetRoot)
+  const cache = await read(join(root, o.directory, "CMakeCache.txt"))
+  const cacheGenerator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.+)$/m)?.[1]
+  const knownGenerator = (value: string | undefined) =>
+    value === "Ninja" || value === "Unix Makefiles" ? value : undefined
+  // The cache describes the generator that owns the actual build tree. A
+  // preset may already have been rewritten by a failed configure, so the
+  // cache wins over the preset until a configure succeeds.
+  const existingGenerator =
+    knownGenerator(cacheGenerator) ?? knownGenerator(presetGenerator)
+  if (existingGenerator) o.generator = existingGenerator
+  else if (!saved.generator && !versions.ninja) o.generator = "Unix Makefiles"
   const standards = await probeStandards(
     root,
     o,
