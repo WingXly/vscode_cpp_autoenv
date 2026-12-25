@@ -184,7 +184,7 @@ test("独立安装，保留全部 15 个可选扩展", async () => {
   assert.equal(data.extensionPack,undefined)
   assert.equal(data.extensionDependencies,undefined)
   assert.equal(Object.keys(pack).length,15)
-  assert.equal(data.displayName, "vscode-cpp-autoenv")
+  assert.equal(data.displayName, "C/C++ AutoEnv")
 })
 test("子工程的版本不覆盖根工程，子文件变化后不能用旧结构接管", async (t) => {
   const p = await sample()
