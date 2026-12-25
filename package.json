@@ -1,6 +1,6 @@
 {
-  "name": "vscode-cpp-autoenv",
-  "displayName": "vscode-cpp-autoenv",
+  "name": "vscode-cpp-autoenv2",
+  "displayName": "C/C++ AutoEnv",
   "icon": "media/icon.png",
   "publisher": "WingXly",
   "description": "Linux C/C++ 工程配置、clangd 与 IntelliSense 切换、调试和软件包管理",

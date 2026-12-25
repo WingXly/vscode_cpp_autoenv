@@ -16,6 +16,7 @@
 ## 快速开始
 
 - 从 Release 下载 `.vsix`，然后将其拖入 VS Code 的扩展页面
+- 或者从 VS Code 扩展页搜索「C/C++ AutoEnv」并下载
 
 ### 首次使用
 
@@ -24,7 +25,7 @@
 
 ## 效果演示
 
-### 更多演示详见 [preview](media/preview/)
+> 更多演示详见 [preview](media/preview/)
 
 ![安装依赖演示](media/demo-如何安装依赖.gif)
 
