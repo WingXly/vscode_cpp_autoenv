@@ -1,4 +1,5 @@
 import { portRequirements } from "./platform"
+import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
 import * as fs from "node:fs/promises"
@@ -227,6 +228,7 @@ export async function preflight(
   o: Options,
   isolated = false,
   overwriteCache = false,
+  locate: ProgramLocator = hostPrograms,
 ) {
   if (o.mode === "Manual") return
   const root = p.root
@@ -269,9 +271,7 @@ export async function preflight(
       const actualPath = async (value: string) => {
         let bin = value
         if (!isAbsolute(bin)) {
-          const found = (await execute(root, "which", [bin]).catch(() => ""))
-            .trim()
-            .split(/\r?\n/)[0]
+          const found = await locate.locate(bin, root)
           if (!found) return ""
           bin = found
         }

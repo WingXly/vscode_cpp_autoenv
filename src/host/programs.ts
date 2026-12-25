@@ -1,0 +1,37 @@
+import { run as runProcess } from "../io"
+
+/** Executes one host command without a shell. */
+export type ProgramRunner = (
+  cwd: string,
+  file: string,
+  args: string[],
+) => Promise<string>
+
+/**
+ * Resolves a command name to the path selected by the host environment.
+ *
+ * An empty string means the command could not be located. Callers keep their
+ * own policy for a missing compiler (for example skipping a driver or raising
+ * a configuration error).
+ */
+export interface ProgramLocator {
+  locate(name: string, cwd: string): Promise<string>
+}
+
+/**
+ * Linux host adapter: ask `which` and keep the first reported path.
+ *
+ * Path identity (for example `realpath`) and absolute/relative project path
+ * rules stay with the callers because their semantics differ.
+ */
+export class WhichProgramLocator implements ProgramLocator {
+  constructor(private readonly run: ProgramRunner = runProcess) {}
+
+  async locate(name: string, cwd: string): Promise<string> {
+    const output = await this.run(cwd, "which", [name]).catch(() => "")
+    return output.trim().split(/\r?\n/)[0] || ""
+  }
+}
+
+/** Default host implementation assembled from the process adapter. */
+export const hostPrograms: ProgramLocator = new WhichProgramLocator()

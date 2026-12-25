@@ -18,6 +18,7 @@ import { allowsDependencies, Options, Project, pack, envFolder, suggestedBuildDi
 import { Change, Plan, patch, json, relative, read, run, safe, exists } from "./io"
 import { isC, compilers, std } from "./inspect"
 import { manifest, list, nativeTriplet } from "./packages"
+import { hostPrograms, type ProgramLocator } from "./host/programs"
 import {
   CmakeModel,
   CmakeScopedValue,
@@ -539,6 +540,7 @@ export async function compilerDrivers(
   root: string,
   o: Options,
   build = o.directory,
+  locate: ProgramLocator = hostPrograms,
 ): Promise<string[]> {
   if (o.mode !== "CMake") return []
   const env = o.targetEnv ?? "native"
@@ -550,11 +552,7 @@ export async function compilerDrivers(
   const resolveDriver = async (bin: string) => {
     if (isAbsolute(bin)) return bin
     if (bin.includes("/")) return resolve(root, bin)
-    return (
-      (await run(root, "which", [bin]).catch(() => ""))
-        .trim()
-        .split(/\r?\n/)[0] || ""
-    )
+    return locate.locate(bin, root)
   }
   if (fromBuild.length) {
     const resolved = (await Promise.all(fromBuild.map(resolveDriver))).filter(
