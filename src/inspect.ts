@@ -393,7 +393,13 @@ export async function discover(
       cmake?.match(/(?:CMAKE_CXX_STANDARD\s+|cxx_std_)(\d+)/i)?.[1] ?? o.cpp
     o.c = cmake?.match(/(?:CMAKE_C_STANDARD\s+|c_std_)(\d+)/i)?.[1] ?? o.c
   }
-  const manifest = await read(join(root, "vcpkg.json"))
+  const manifest = await read(join(presetRoot, "vcpkg.json"))
+  if (presetRoot !== root && manifest === null) {
+    o.ports = []
+    o.useVcpkg = false
+    o.links = {}
+    o.linkChoices = {}
+  }
   const portRules: Project["portRules"] = []
   let owned:string[]=[]
   if (manifest !== null) {

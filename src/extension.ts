@@ -38,6 +38,7 @@ import {
   managedPresetGenerator,
   managedPresetVariables,
 } from "./presets"
+import { collectDependencyFiles } from "./dependencyFiles"
 import { editLinks } from "./linking"
 import {
   aptCommand,
@@ -162,7 +163,10 @@ export function activate(ctx: v.ExtensionContext) {
     const source = entryPath && normalizeGraphPath(root, entryPath)
       ? dirname(await safe(root, entryPath))
       : root
-    const saved = ctx.workspaceState.get<Options>(key(root))
+    let saved = ctx.workspaceState.get<Options>(key(root))
+    const previousSource = ctx.workspaceState.get<string>(key(root) + ".dependencySource")
+    if (saved && previousSource && source !== previousSource)
+      saved = { ...saved, ports: [], links: {}, linkChoices: {}, system: [], useVcpkg: false }
     const mode = selectedMode(root)
     const p = await discover(
       root,
@@ -287,6 +291,7 @@ export function activate(ctx: v.ExtensionContext) {
       }
     }
     if (p.options.mode === "CMake" && p.existing) {
+      await collectDependencyFiles(p)
       try {
         // Heal presets left by older versions: a generator drift from the
         // real cache, or a preset without the explicit manifest-install flag,
@@ -334,6 +339,8 @@ export function activate(ctx: v.ExtensionContext) {
     if (scope === "none") return p
     const configure = scope === "configure" || scope === "full"
     if (configure) checkEditors(p.root)
+    if (scope === "dependencies")
+      checkEditors(p.root, p.cmakeGraph?.files.map(f=>f.path))
     if (configure && o.mode === "CMake" && !roots().includes(p.root))
       throw Error(
         "请先将子工程作为独立的工作区文件夹打开，以免 CMake Tools 配置父工程",
@@ -363,7 +370,15 @@ export function activate(ctx: v.ExtensionContext) {
         { ...intent, scope, ...(overwriteCache ? { overwriteCache: true } : {}) },
         {
           ...hooks,
-          beforeCommit: files => checkEditors(p.root, files),
+          beforeCommit: files => {
+            checkEditors(p.root, files)
+            if (p.dependencyFiles) {
+              const owned = ctx.workspaceState.get<string[]>(k + ".ownedFiles") ?? []
+              for (const file of files)
+                if (basename(file)==="CMakeLists.txt" && !owned.includes(file))
+                  throw Error("编辑权限已变化，请重新检测")
+            }
+          },
           onCommitted: async () => {
             await ctx.workspaceState.update(k + ".before", previous ?? null)
             await ctx.workspaceState.update(k + ".failedWrite", true)
@@ -409,6 +424,8 @@ export function activate(ctx: v.ExtensionContext) {
     if (o.mode === "CMake" && scope !== "settings")
       await ctx.workspaceState.update(k + ".needsConfigure", scope === "dependencies")
     await ctx.workspaceState.update(k, o)
+    if (o.mode === "CMake")
+      await ctx.workspaceState.update(k + ".dependencySource", resolve(p.root,sourceDirectory(p)))
     await ctx.workspaceState.update(k + ".mode", o.mode)
     if (p.options.clangd !== o.clangd)
       void v.window
@@ -570,6 +587,9 @@ export function activate(ctx: v.ExtensionContext) {
           throw Error("此手写工程不能安全地自动改写链接")
         const input = m.links as import("./cmake").CmakeScopedValue[]
         try {
+          if (p.dependencyFiles && !p.dependencyFiles.some(d=>d.file===m.file &&
+            d.targets.includes(m.target) && p.cmakeGraph?.ownedFiles.includes(d.file)))
+            throw Error("当前目标不属于可编辑的生成入口")
           const hints = { ...p.packageHints }
           const prior = m.cmake.targets.find(
             (t: { name: string }) => t.name === m.target,
@@ -591,7 +611,14 @@ export function activate(ctx: v.ExtensionContext) {
             input,
             !!m.raw,
           )
-          void send("linkEdit", { ...state, root, target: m.target })
+          if (m.install && !m.raw && !m.omitted?.length &&
+              JSON.stringify(m.cmake) === JSON.stringify(p.cmake) &&
+              JSON.stringify(o) === JSON.stringify(p.options) &&
+              scopeFor(p,state.options,state.model)==="dependencies") {
+            // Reuse the same atomic verification, snapshot and refresh as the dependency page.
+            await action({ type:"validate", root, options:state.options, cmake:state.model })
+            void send("linkInstalled", {root,target:m.target})
+          } else void send("linkEdit", { ...state, root, target: m.target })
         } catch (e) {
           void send("linkEdit", {
             root,
@@ -640,6 +667,7 @@ export function activate(ctx: v.ExtensionContext) {
         const current = (await read(await safe(root, file))) ?? ""
         if (createHash("sha256").update(current).digest("hex") !== graphFile.revision)
           throw Error("文件在扫描后已被修改，请重新检测")
+        if (m.edit?.op === "addLink") throw Error("请通过依赖编辑器添加链接")
         if (current.includes("# cpp-plus dependencies begin") && m.edit?.op?.endsWith("Link"))
           throw Error("请在项目依赖页管理依赖区块中的链接")
         const next = await applyLocalEdit(current, m.edit as LocalEdit)
@@ -1003,7 +1031,7 @@ export function activate(ctx: v.ExtensionContext) {
     }
     if (m.type === "authorizeFile") {
       const p = project
-      if (!p || p.root !== m.root || !roots().includes(m.root) || !v.workspace.isTrusted)
+      if (busy || !p || p.root !== m.root || !roots().includes(m.root) || !v.workspace.isTrusted)
         return
       if (!p.cmakeGraph?.files.some((f) => f.path === m.file)) return
       const owned =

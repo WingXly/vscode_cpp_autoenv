@@ -37,6 +37,9 @@ function SectionTitle({
 export function CmakeGraphView({
   project,
   post,
+  draft,
+  instantLink,
+  response,
   build,
   route,
   busy,
@@ -49,6 +52,9 @@ export function CmakeGraphView({
 }: {
   project: Project
   post: (message: object) => void
+  draft?: Project["cmake"] | null
+  instantLink: boolean
+  response?: { target: string; error?: string }
   build: string
   route: Route
   busy: boolean
@@ -114,6 +120,25 @@ export function CmakeGraphView({
   }
   if (selectedFile) {
     const targets = previews[files.indexOf(selectedFile)]
+    const fileTargets =
+      project.dependencyFiles?.find((f) => f.file === selectedFile.path)
+        ?.targets ?? []
+    const links =
+      draft && draft !== project.cmake && fileTargets.length
+        ? [
+            ...selectedFile.links.filter(
+              (l) => !fileTargets.includes(l.target),
+            ),
+            ...draft.targets
+              .filter((t) => fileTargets.includes(t.name) && t.links.length)
+              .map((t) => ({
+                target: t.name,
+                libs: t.links.map((l) => l.value),
+                condition: undefined,
+                line: 0,
+              })),
+          ]
+        : selectedFile.links
     const authorized = graph.ownedFiles.includes(selectedFile.path)
     const node = graph.nodes.find((n) => n.path === selectedFile.path)
     const blocked = selectedFile.diagnostics.length > 0
@@ -303,17 +328,11 @@ export function CmakeGraphView({
             find_package({pkg.name}) {pkg.condition}
           </code>
         ))}
-        <SectionTitle
-          icon="link"
-          title="链接声明"
-          count={selectedFile.links.length}
-        />
-        {!selectedFile.links.length && (
-          <p>此文件没有本地 target_link_libraries 声明。</p>
-        )}
-        {selectedFile.links.length > 0 && (
+        <SectionTitle icon="link" title="链接声明" count={links.length} />
+        {!links.length && <p>此文件没有本地 target_link_libraries 声明。</p>}
+        {links.length > 0 && (
           <div className="file-section-card">
-            {selectedFile.links.map((link, i) => (
+            {links.map((link, i) => (
               <div className="file-link-row" key={link.target + i}>
                 <b>{link.target}</b>
                 <i aria-hidden className="codicon codicon-arrow-right" />
@@ -339,6 +358,9 @@ export function CmakeGraphView({
             busy={busy}
             file={selectedFile.path}
             targets={editableTargets}
+            linkTargets={fileTargets}
+            instantLink={instantLink}
+            response={response}
             onEdit={onLocalEdit}
           />
         )}
@@ -378,11 +400,17 @@ function LocalEditForm({
   busy,
   file,
   targets,
+  linkTargets,
+  instantLink,
+  response,
   onEdit,
 }: {
   busy: boolean
   file: string
   targets: string[]
+  linkTargets: string[]
+  instantLink: boolean
+  response?: { target: string; error?: string }
   onEdit: (file: string, edit: LocalEdit) => void
 }) {
   const [selected, setTarget] = React.useState(targets[0])
@@ -392,10 +420,14 @@ function LocalEditForm({
     addInclude: "",
     addLink: "",
   })
+  React.useEffect(() => {
+    if (response && response.target === target && !response.error)
+      setValues((old) => ({ ...old, addLink: "" }))
+  }, [response])
   const fields = [
     ["addSource", "源文件", "相对路径，如 src/a.cpp"],
     ["addInclude", "头文件目录", "相对路径，如 include"],
-    ["addLink", "链接", "导入目标，如 fmt::fmt"],
+    ["addLink", "链接", "库名或导入目标，如 fmt、fmt::fmt"],
   ] as const
   return (
     <>
@@ -417,6 +449,12 @@ function LocalEditForm({
           />
         </div>
         {fields.map(([op, label, placeholder]) => {
+          if (op === "addLink" && !linkTargets.includes(target))
+            return (
+              <p key={op} className="warn">
+                此目标未参与当前生成或无法安全追加依赖，请检查生成入口及条件声明。
+              </p>
+            )
           const value = values[op].trim()
           return (
             <div key={op} className="edit-field">
@@ -432,15 +470,24 @@ function LocalEditForm({
                 disabled={busy || !value || !target}
                 onClick={() => {
                   onEdit(file, { op, target, value })
-                  setValues({ ...values, [op]: "" })
+                  if (op !== "addLink") setValues({ ...values, [op]: "" })
                 }}
               >
                 <i aria-hidden className="codicon codicon-add" />
-                添加{label}
+                {op === "addLink"
+                  ? instantLink
+                    ? "安装并链接"
+                    : "加入草稿"
+                  : "添加" + label}
               </button>
             </div>
           )
         })}
+        {response?.target === target && response.error && (
+          <p role="alert" className="warn">
+            {response.error}
+          </p>
+        )}
       </div>
     </>
   )

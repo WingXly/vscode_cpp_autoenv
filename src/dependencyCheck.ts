@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { type CmakeModel, renderCmake } from "./cmake"
 import { boostComponents, mapping } from "./deps"
-import { buildEnv, cmakeVars } from "./generate"
+import { buildEnv, cmakeVars, manifestPath, sourceDirectory } from "./generate"
 import { type Plan, exists, json, read, run, safe } from "./io"
 import { mappingFor } from "./linking"
 import { envFolder, type Options, type Project } from "./model"
@@ -112,18 +112,19 @@ export async function checkAdditions(
     let hadEnvironment = false
     if (triplet) {
       const raw =
-        plan.changes.find((c) => c.file === "vcpkg.json")?.after ??
+        plan.changes.find((c) => c.file === manifestPath(p))?.after ??
         p.manifestSource
       if (!raw) throw Error("找不到待检查的 vcpkg 清单")
+      const source = join(p.root, sourceDirectory(p))
       const data = json(raw)
       if (data["vcpkg-configuration"])
-        localConfig(p.root, data["vcpkg-configuration"])
+        localConfig(source, data["vcpkg-configuration"])
       await fs.writeFile(join(dir, "vcpkg.json"), JSON.stringify(data))
-      const config = await read(join(p.root, "vcpkg-configuration.json"))
+      const config = await read(join(source, "vcpkg-configuration.json"))
       if (config)
         await fs.writeFile(
           join(dir, "vcpkg-configuration.json"),
-          JSON.stringify(localConfig(p.root, json(config))),
+          JSON.stringify(localConfig(source, json(config))),
         )
       originalStatus = await read(await safe(installed, "vcpkg/status"))
       const installedPorts = installedPackages(originalStatus)

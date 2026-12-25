@@ -1,3 +1,4 @@
+import { planDependencyFiles } from "./dependencyFiles"
 import { withLinkBlock } from "./linkBlock"
 import { type Scope, editorKeys, toolchainChanged } from "./scope"
 import { assertSources } from "./providers"
@@ -320,6 +321,9 @@ export function cmakeVars(p: Project, o: Options) {
 export function sourceDirectory(p: Project) {
   return posix.dirname(p.cmakeGraph?.selected.build ?? "CMakeLists.txt")
 }
+export function manifestPath(p: Project) {
+  return posix.join(sourceDirectory(p), "vcpkg.json")
+}
 export function presetPath(p: Project) {
   return posix.join(sourceDirectory(p), "CMakePresets.json")
 }
@@ -637,6 +641,9 @@ async function planCmake(
       checkSource(p, current)
       return renderCmake(model)
     })
+  else if (p.dependencyFiles && intent.cmake) {
+    await planDependencyFiles(plan, p, o, intent.cmake)
+  }
   else if ((!p.cmakeGraph || allowsDependencies(p)) && p.linkBase && intent.cmake) {
     await plan.put("CMakeLists.txt", (current) => {
       checkSource(p, current)
@@ -650,7 +657,7 @@ async function planCmake(
   const preserveOriginal = p.existing && !p.managed
   if (!intent.dependenciesOnly || JSON.stringify(p.options.ports) !== JSON.stringify(o.ports) ||
       JSON.stringify(p.options.links) !== JSON.stringify(o.links))
-    if (src === "." && (!p.cmakeGraph || !preserveOriginal || allowsDependencies(p))) await manifest(plan, o, p.manifestSource, preserveOriginal)
+    if (!p.cmakeGraph || !preserveOriginal || allowsDependencies(p)) await manifest(plan, o, p.manifestSource, preserveOriginal, manifestPath(p))
 
   // Only the first vcpkg port needs new toolchain / install paths in the preset.
   if (intent.dependenciesOnly && (!useEnv || p.options.useVcpkg || p.options.ports.length))
@@ -664,7 +671,7 @@ async function planCmake(
     const base = src === "." ? "${sourceDir}" : "${sourceDir}/" + posix.relative(src, ".")
     if (useEnv && src !== ".") {
       vars.VCPKG_INSTALLED_DIR = base + "/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
-      vars.VCPKG_MANIFEST_DIR = base
+      vars.VCPKG_MANIFEST_DIR = "${sourceDir}"
     }
     const preset = {
       name: "cpp-plus",

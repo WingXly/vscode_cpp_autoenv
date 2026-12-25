@@ -392,10 +392,11 @@ export async function manifest(
   o: Options,
   scanned?: string | null,
   preserveOriginal = false,
+  file = "vcpkg.json",
 ) {
   if (!o.useVcpkg && !o.ports.length) return
   if (o.mode !== "CMake") throw Error("vcpkg 自动集成需要 CMake")
-  await plan.put("vcpkg.json", (s) => {
+  await plan.put(file, (s) => {
     if (scanned !== undefined && s !== scanned)
       throw Error("vcpkg.json 在扫描后已被修改，请重新检测")
     const data=json(s)

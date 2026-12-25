@@ -9,10 +9,11 @@ import {
   dependencyEnvironment,
   nativeTriplet,
 } from "./packages"
-import { Project, Options, suggestedBuildDirectory, envFolder } from "./model"
+import { allowsDependencies, Project, Options, suggestedBuildDirectory, envFolder } from "./model"
 import { targets, ignored, isC, probeVcpkg } from "./inspect"
 import {
   analysisSettings,
+  assertCmakeUnchanged,
   cmakeVars,
   compilerDrivers,
   compileConfigActive,
@@ -438,6 +439,9 @@ export async function applyConfig(
     !!intent.overwriteCache,
   )
   const plan = scoped || await planFor(p, o, intent)
+  if (plan.changes.some(c=>!include(c) && /(^|\/)(CMakeLists\.txt|CMakePresets\.json|vcpkg\.json)$/.test(c.file)) &&
+      (delta || (intent.cmake && JSON.stringify(p.cmake)!==JSON.stringify(intent.cmake))))
+    throw Error("依赖声明、清单和预设必须一起应用")
   plan.changes = plan.changes.filter(include)
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
@@ -457,11 +461,12 @@ export async function applyConfig(
     )
   }
   const save = async () => {
+    if (delta) await assertCmakeUnchanged(p)
     hooks.beforeCommit?.(changes.map(c => c.file))
     await commit(root, changes, snapshot)
   }
   if (intent.scope === "dependencies") {
-    if (!p.managed || !intent.cmake) throw Error("仅受管工程可独立检查依赖")
+    if (!allowsDependencies(p) || !intent.cmake) throw Error("请先授权编辑目标所在的 CMakeLists.txt")
     const stop = !systemOnly && o.useVcpkg ? watchDownloads(o, log) : undefined
     try {
       await checkAdditions(p, o, intent.cmake, plan, log, save)

@@ -157,6 +157,7 @@ function ScopedList({
   protectedCount = 0,
   response,
   onRaw,
+  addLabel = "添加",
   editable,
   placeholder,
   onChange,
@@ -166,6 +167,7 @@ function ScopedList({
   protectedCount?: number
   response?: LinkResponse
   onRaw?: (links: CmakeScopedValue[]) => void
+  addLabel?: string
   editable: boolean
   placeholder: string
   onChange: (items: CmakeScopedValue[]) => void
@@ -240,7 +242,7 @@ function ScopedList({
             }}
           />
           <button type="button" onClick={() => add()}>
-            添加
+            {addLabel}
           </button>
         </div>
       )}
@@ -271,11 +273,13 @@ function CmakeStructure({
   onEdit,
   options,
   onLinks,
+  instantLink,
   response,
 }: {
   route: Route
   showAll: () => void
   options: Options
+  instantLink: boolean
   onLinks: (target: string, links: CmakeScopedValue[], raw?: boolean) => void
   response?: LinkResponse
   project: Project
@@ -443,6 +447,7 @@ function CmakeStructure({
                     response?.target === target.name ? response : undefined
                   }
                   editable={linkEditable}
+                  addLabel={instantLink ? "安装并链接" : "加入草稿"}
                   placeholder="库名或目标，如 fmt、fmt::fmt"
                   onChange={(links) => onLinks(target.name, links)}
                   onRaw={(links) => onLinks(target.name, links, true)}
@@ -953,7 +958,7 @@ function App() {
     })
   }
   const scope = p ? scopeFor(p, o, doc) : "none"
-  const pendingConfigure = !!(p?.managed || p?.buildReady) && !!p?.needsConfigure
+  const pendingConfigure = o.mode === "CMake" && !!p?.needsConfigure
   const dirty = scope !== "none" || pendingConfigure
   useEffect(() => {
     if (!p || p.existing || o.mode !== "CMake") return
@@ -1040,7 +1045,7 @@ function App() {
       !t ||
       o.mode !== "CMake" ||
       o.targetEnv !== "native" ||
-      !p.managed
+      !allowsDependencies(p)
     ) {
       fail(pkg.name + " 已安装，工程已变化，请重新选择链接目标")
       return
@@ -1157,6 +1162,8 @@ function App() {
         refresh((n) => n + 1)
         respond(undefined)
       }
+      if (type === "linkInstalled" && data.root === current?.root)
+        respond({ target: data.target })
       if (type === "linkEdit" && data.root === current?.root) {
         respond({ target: data.target, error: data.error })
         if (!data.error) {
@@ -1377,6 +1384,10 @@ function App() {
       : []
   const check = p.vcpkgCheck?.root === o.vcpkg ? p.vcpkgCheck : undefined
   const lockedLinks = !cm || !allowsDependencies(p)
+  const instantLink = !omitted.length && JSON.stringify(o) === JSON.stringify(p.options) &&
+    JSON.stringify(doc) === JSON.stringify(p.cmake)
+  const writableTargets = p.dependencyFiles?.filter(f=>p.cmakeGraph?.ownedFiles.includes(f.file))
+    .flatMap(f=>f.targets)
   const removable = (name: string) => canRemovePort(p!, name)
   function portChange(name: string, remove: boolean) {
     if (!doc || (remove && !removable(name))) return
@@ -1510,6 +1521,11 @@ function App() {
           value,
           choices,
         )
+        if (instantLink && choices.length && scopeFor(p!, next.options, next.model) === "dependencies") {
+          send("validate", {options: next.options, cmake: next.model})
+          edit("")
+          return
+        }
         update(next.options)
         editDoc(next.model)
         respond(undefined)
@@ -1542,7 +1558,7 @@ function App() {
     const canInstall = !system && !declared && !conflict
     const pendingRemoval =
       !system && !declared && p?.options.ports.includes(name)
-    const actionLabel = linked
+    const actionLabel = !instantLink ? "加入草稿" : linked
       ? "保存链接"
       : system || available || declared
         ? "添加到项目"
@@ -1587,7 +1603,8 @@ function App() {
             name={name}
             provider={provider}
             manual={lockedLinks}
-            model={doc}
+            model={writableTargets ? {...doc,targets:doc.targets.filter(t=>writableTargets.includes(t.name) ||
+              targets.some(c=>c.target===t.name))} : doc}
             initial={initial}
             onSave={save}
             actionLabel={actionLabel}
@@ -1828,6 +1845,9 @@ function App() {
             <CmakeGraphView
               key={p.root}
               post={treePost}
+              draft={doc}
+              instantLink={instantLink}
+              response={response}
               build={o.directory}
               project={p}
               route={route}
@@ -1848,10 +1868,23 @@ function App() {
               }
               onTest={()=>send("runTests")}
               onSource={file=>send("openScript",{file})}
-              onLocalEdit={(file, edit) =>
-                doc && JSON.stringify(doc)!==JSON.stringify(p.cmake) ? fail("请先应用或放弃依赖修改") :
-                send("localEdit", { root: p.root, file, edit })
-              }
+              onLocalEdit={(file, edit) => {
+                const target = doc?.targets.find(t=>t.name===edit.target)
+                const original = p.linkBase?.targets.find(t=>t.name===edit.target)
+                if (edit.op==="addLink" || (edit.op==="removeLink" && target &&
+                    !original?.links.some(l=>l.value===edit.value))) {
+                  if (!target || !p.dependencyFiles?.some(f=>f.file===file && f.targets.includes(edit.target)))
+                    return fail("此目标无法安全添加依赖，请检查生成入口和文件权限")
+                  if (edit.op==="addLink" && target.links.some(l=>l.value===edit.value))
+                    return fail("此目标已链接 "+edit.value)
+                  const links = edit.op==="addLink"
+                    ? [...target.links,{value:edit.value,scope:"PRIVATE"}]
+                    : target.links.filter(l=>l.value!==edit.value)
+                  send("editLinks",{file,target:edit.target,links,install:instantLink && edit.op==="addLink"})
+                } else if (doc && JSON.stringify(doc)!==JSON.stringify(p.cmake))
+                  fail("请先应用或放弃依赖修改")
+                else send("localEdit", { root:p.root,file,edit })
+              }}
             />
           ) : doc ? (
             <CmakeStructure
@@ -1861,11 +1894,12 @@ function App() {
               project={p}
               doc={doc}
               editable={!!p.managed}
+              instantLink={instantLink}
               onEdit={editDoc}
               options={o}
               response={response}
               onLinks={(target, links, raw) =>
-                send("editLinks", { target, links, raw })
+                send("editLinks", { target, links, raw, install: instantLink && !raw && links.length > (doc.targets.find(t=>t.name===target)?.links.length ?? 0) })
               }
             />
           ) : (
@@ -2433,7 +2467,7 @@ function App() {
               </Modal>
             )}
             {cm && lockedLinks ? (
-              <p className="manual-note">{p.buildReady ? "请在工程结构中编辑目标。自动同步依赖需要可安全追加声明的单文件工程及编辑权限。" : "请先应用并验证构建配置。"}</p>
+              <p className="manual-note">{"请在 CMake 工程结构中选择生成入口，并允许编辑目标所在的文件。"}</p>
             ) : cm && environment ? (
               <>
                 {environment.warning && (
@@ -2539,7 +2573,7 @@ function App() {
         <span role="status" className={dirty ? "pending" : "muted"}>
           {busy ? "执行中…" : omitted.length ? `已放弃 ${omitted.length} 个文件的更改` :
             scope === "dependencies" ? "仅检查新增依赖" :
-            pendingConfigure ? (p.managed ? "依赖已检查，工程待重新配置" : "工程待重新配置") :
+            pendingConfigure ? "工程待重新配置" :
             scope === "configure" ? "将重新配置 CMake" :
             dirty ? "● 有未应用的更改" : "无待应用的更改"}
           {cm && !lockedLinks &&

@@ -110,6 +110,7 @@ export type Project = {
   needsConfigure?: boolean
   vcpkgCheck?: VcpkgCheck
   availableModules?: string[]
+  dependencyFiles?: { file: string; targets: string[] }[]
   linkBase?: CmakeModel
   addedPorts?: string[]
   packageHints?: Record<string, string>
@@ -142,6 +143,7 @@ export type Project = {
   managed?: boolean
 }
 export function allowsDependencies(p:Project) {
+  if (p.dependencyFiles) return p.dependencyFiles.some(f => p.cmakeGraph?.ownedFiles.includes(f.file))
   return !!p.managed || !!(p.buildReady && p.linkBase && p.cmakeGraph?.files.length === 1 &&
     p.cmakeGraph.ownedFiles.includes("CMakeLists.txt"))
 }

@@ -107,6 +107,9 @@ export function scopeFor(
     (k) => !same(o[k], p.options[k]),
   )
   if (o.mode === "CMake") {
+    if (allowsDependencies(p) && doc &&
+        changed.every(k => dependencyKeys.includes(k)) && additions(p, o, doc))
+      return "dependencies"
     if (!p.managed && !p.buildReady) return "full"
     if (toolchainChanged(p, o)) return "full"
     // For an existing managed project the model owns target choices. Empty
@@ -118,12 +121,6 @@ export function scopeFor(
       modelChanged ||
       effective.some((k) => !localKeys.includes(k) && k !== "vcpkg")
     ) {
-      if (
-        p.managed && doc &&
-        changed.every((k) => dependencyKeys.includes(k)) &&
-        additions(p, o, doc)
-      )
-        return "dependencies"
       return "configure"
     }
   } else {
