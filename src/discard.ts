@@ -2,9 +2,10 @@ import { join } from "node:path"
 import { isManagedCmake } from "./cmake"
 import { type Change, read, safe } from "./io"
 import type { Project } from "./model"
+import { modeStrategy } from "./build/modes"
 
 function pendingTakeover(p: Project) {
-  return p.options.mode === "CMake" && !p.managed && !p.buildReady &&
+  return modeStrategy(p.options.mode).cmake && !p.managed && !p.buildReady &&
     p.formatted !== false && isManagedCmake(p.cmakeSource ?? "")
 }
 

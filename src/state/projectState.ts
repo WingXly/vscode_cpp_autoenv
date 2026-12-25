@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { join } from "node:path"
 import type { Options } from "../model"
 import type { Scope } from "../scope"
+import { modeStrategy } from "../build/modes"
 
 /** Minimal VS Code Memento surface; tests can substitute a serialising store. */
 export type StateStore = {
@@ -150,16 +151,17 @@ export class ProjectStateRepository {
     options: Options,
     state: { scope: Scope; dependencySource: string },
   ): Promise<void> {
-    if (options.mode !== "CMake") await this.clearBuiltEntry(root)
+    const cmake = modeStrategy(options.mode).cmake
+    if (!cmake) await this.clearBuiltEntry(root)
     if (state.scope === "full")
       await this.store.update(this.key(root, ".verified"), undefined)
-    if (options.mode === "CMake" && state.scope !== "settings")
+    if (cmake && state.scope !== "settings")
       await this.store.update(
         this.key(root, ".needsConfigure"),
         state.scope === "dependencies",
       )
     await this.store.update(this.key(root), options)
-    if (options.mode === "CMake")
+    if (cmake)
       await this.store.update(
         this.key(root, ".dependencySource"),
         state.dependencySource,
@@ -199,7 +201,12 @@ export class ProjectStateRepository {
 
   async finishDiscard(
     root: string,
-    state: { rollback: boolean; restored: boolean },
+    state: {
+      rollback: boolean
+      restored: boolean
+      /** Invoked after state writes but before mode/builtEntry cleanup, as before. */
+      removeSnapshot?: () => Promise<void>
+    },
   ): Promise<void> {
     if (state.rollback || state.restored) {
       if (state.rollback) await this.rollbackOptions(root)
@@ -208,6 +215,7 @@ export class ProjectStateRepository {
       await this.store.update(this.key(root, ".failedWrite"), undefined)
       if (state.restored)
         await this.store.update(this.key(root, ".backup"), undefined)
+      if (state.rollback) await state.removeSnapshot?.()
     }
     await this.clearMode(root)
     if (state.rollback) await this.clearBuiltEntry(root)

@@ -1,10 +1,15 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { applyProject, type ApplyProjectDeps } from "../src/application/applyProject"
+import {
+  applyProject,
+  recoverApplyFailure,
+  type ApplyProjectDeps,
+} from "../src/application/applyProject"
 import { CacheConflictError, type ApplyIntent, type EngineHooks } from "../src/engine"
 import { ProjectStateRepository, type StateStore } from "../src/state/projectState"
 import { parseCmakeText } from "../src/cmake"
 import { defaults, type Options, type Project } from "../src/model"
+import { ConfigurationFailed } from "../src/presets"
 
 class FakeStore implements StateStore {
   data: Record<string, any> = {}
@@ -197,4 +202,40 @@ test("full 应用在 verify 失败后保留已写 options、清 verified、保�
     ["apply:full", "scan", "verify"],
   )
   assert.equal(f.scanArgs()[1], false)
+})
+
+test("失败恢复仅对 ConfigurationFailed 写回 options，并按阶段决定 afterFailure 重扫", async () => {
+  const { state } = fixture()
+  const p = project()
+  const o = { ...p.options, cpp: "23" }
+  await state.setOptions("/work/sample", p.options)
+  const calls: unknown[][] = []
+  const scan = async (...args: unknown[]) => {
+    calls.push(args)
+    return p
+  }
+  await recoverApplyFailure("/work/sample", o, "full", Error("plain"), {
+    state,
+    scan: scan as never,
+  })
+  assert.equal(state.options("/work/sample")?.cpp, p.options.cpp)
+  assert.deepEqual(calls, [["/work/sample", false]])
+
+  calls.length = 0
+  await recoverApplyFailure(
+    "/work/sample",
+    o,
+    "configure",
+    new ConfigurationFailed(Error("cancelled")),
+    { state, scan: scan as never },
+  )
+  assert.equal(state.options("/work/sample")?.cpp, "23")
+  assert.deepEqual(calls, [["/work/sample", true]])
+
+  calls.length = 0
+  await recoverApplyFailure("/work/sample", o, "dependencies", Error("dep"), {
+    state,
+    scan: scan as never,
+  })
+  assert.deepEqual(calls, [["/work/sample", true]])
 })

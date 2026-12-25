@@ -1,6 +1,7 @@
 import type { CmakeModel, CmakeScope } from "./cmake"
 import type { CmakeGraph } from "./cmakeGraph"
 import { tools } from "./host/tools"
+import { modeStrategy } from "./build/modes"
 
 // Host tool mapping lives with the Linux host adapter; re-exported here for
 // existing callers and tests.
@@ -167,7 +168,7 @@ export const cVersions = ["90", "99", "11", "17", "23"],
 
 /** 当前生效的 C/C++ 编译器可执行文件；toolchain 文件模式下由工具链自行选择。 */
 export function compilerBins(o: Options): [string, string] {
-  const env = o.mode === "CMake" ? o.targetEnv : "native"
+  const env = modeStrategy(o.mode).cmake ? o.targetEnv : "native"
   if (env === "toolchain") return ["", ""]
   if (env === "cross") {
     const triple = (o.targetTriple ?? "").trim()
@@ -184,11 +185,12 @@ export function compilerBins(o: Options): [string, string] {
 /** 目标环境变化后建议使用的独立构建目录。 */
 export function suggestedBuildDirectory(o: Options) {
   const base = (o.directory || "build").replace(/[\\/]+$/, "")
-  if (o.mode === "CMake" && o.targetEnv === "cross") {
+  const cmake = modeStrategy(o.mode).cmake
+  if (cmake && o.targetEnv === "cross") {
     const triple = (o.targetTriple ?? "").trim().replace(/[^\w.-]+/g, "_")
     return base + "-" + (triple || "cross")
   }
-  if (o.mode === "CMake" && o.targetEnv === "toolchain")
+  if (cmake && o.targetEnv === "toolchain")
     return base + "-toolchain"
   return base + "-native"
 }

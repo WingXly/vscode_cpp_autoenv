@@ -70,9 +70,10 @@ import {
   verifyRequiresFull,
   type RequestDecision,
 } from "./application/request"
-import { applyProject } from "./application/applyProject"
+import { applyProject, recoverApplyFailure } from "./application/applyProject"
 import { vcpkgTargetTriplet } from "./target/facts"
 import { assertPreviewSelection, stalePreviewFile } from "./application/preview"
+import { modeStrategy } from "./build/modes"
 const title = "vscode-cpp-autoenv"
 export function activate(ctx: v.ExtensionContext) {
   const host = currentHost(v.env.remoteName)
@@ -139,7 +140,7 @@ export function activate(ctx: v.ExtensionContext) {
   const selectedMode = (root: string) => state.selectedMode(root)
   let manual = false
   function updateMode(mode?: string) {
-    manual = mode === "Manual"
+    manual = mode !== undefined && modeStrategy(mode).plan === "manual"
     void v.commands.executeCommand("setContext", "cppPlus.manual", manual)
   }
   function restoreMode() {
@@ -197,7 +198,7 @@ export function activate(ctx: v.ExtensionContext) {
     p.buildPending = saved?.mode !== p.options.mode
     p.needsConfigure = state.needsConfigure(root)
 
-    if (!afterFailure && p.options.mode === "CMake" && (p.existing || source !== root)) {
+    if (!afterFailure && modeStrategy(p.options.mode).cmake && (p.existing || source !== root)) {
       const config = v.workspace.getConfiguration("cmake", v.Uri.file(root))
       const setting = config.get<string>("buildDirectory")?.replaceAll("${workspaceFolder}", () => root)
       const usePresets = config.get<string>("useCMakePresets") !== "never"
@@ -229,7 +230,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (!p.needsConfigure && rel && rel !== ".") p.options.directory = rel
       }
     }
-    if (p.options.mode === "CMake") {
+    if (modeStrategy(p.options.mode).cmake) {
       try {
         await initCmakeSyntax()
         const config = v.workspace.getConfiguration("cmake", v.Uri.file(root))
@@ -305,7 +306,7 @@ export function activate(ctx: v.ExtensionContext) {
         }
       }
     }
-    if (p.options.mode === "CMake" && p.existing) {
+    if (modeStrategy(p.options.mode).cmake && p.existing) {
       await collectDependencyFiles(p)
       try {
         // Heal presets left by older versions: a generator drift from the
@@ -322,7 +323,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (generatorDrift || manifestDrift) p.needsConfigure = true
       } catch {}
     }
-    if (p.options.mode === "CMake" && !p.existing && !p.cmake)
+    if (modeStrategy(p.options.mode).cmake && !p.existing && !p.cmake)
       p.cmake = previewCmakeModel(p, p.options)
     p.snap = await exists(snapshot(root))
     const backup = state.backup(root)
@@ -454,10 +455,10 @@ export function activate(ctx: v.ExtensionContext) {
     let o: Options = m.options ?? project.options
     const originalProject = project
     const p =
-      project.managed && o.mode !== "CMake"
+      project.managed && !modeStrategy(o.mode).cmake
         ? { ...project, managed: false }
         : project
-    if ((o.mode !== "CMake" || !allowsDependencies(p)) &&
+    if ((!modeStrategy(o.mode).cmake || !allowsDependencies(p)) &&
         (m.type === "editLinks" || (m.type === "apt" && m.link) || m.type === "apply"))
       throw Error("请先应用并验证 CMake 配置，并确认目标文件可编辑")
     let decision: RequestDecision | undefined
@@ -472,8 +473,13 @@ export function activate(ctx: v.ExtensionContext) {
         )
         checkEditors(root, plan.map(c => c.file))
         await commit(root, plan)
-        await state.finishDiscard(root, { rollback, restored })
-        if (rollback) await fs.rm(snapshot(root), { force: true })
+        await state.finishDiscard(root, {
+          rollback,
+          restored,
+          removeSnapshot: rollback
+            ? () => fs.rm(snapshot(root), { force: true })
+            : undefined,
+        })
         preview = []
         project = await scan(root)
         void send("project", project)
@@ -657,9 +663,10 @@ export function activate(ctx: v.ExtensionContext) {
           )
           log("配置已应用 · " + root)
         } catch (e) {
-          if (e instanceof ConfigurationFailed)
-            await state.setOptions(root, o)
-          project = await scan(root, e instanceof ConfigurationFailed || execution === "dependencies")
+          project = await recoverApplyFailure(root, o, execution, e, {
+            state,
+            scan: (root, afterFailure) => scan(root, afterFailure),
+          })
           void send("failed", project)
           if (execution === "dependencies") {
             log(String(e))
@@ -836,7 +843,7 @@ export function activate(ctx: v.ExtensionContext) {
         for (const f of selected) {
           try {
             const sub = await scan(f.dir)
-            if (sub.options.mode === "CMake" && !sub.managed && !sub.buildReady) {
+            if (modeStrategy(sub.options.mode).cmake && !sub.managed && !sub.buildReady) {
               log("跳过未验证的 CMake 工程 · " + f.label)
               continue
             }
@@ -923,7 +930,7 @@ export function activate(ctx: v.ExtensionContext) {
         await state.setMode(m.root, m.mode)
         updateMode(m.mode)
         preview = []
-        if (m.mode==="CMake" && !project.cmakeGraph && !busy) {
+        if (modeStrategy(m.mode).cmake && !project.cmakeGraph && !busy) {
           const p=project
           const fresh=await scan(p.root)
           if (project===p && selectedMode(p.root)==="CMake") {
@@ -1000,7 +1007,7 @@ export function activate(ctx: v.ExtensionContext) {
       if (
         project &&
         !project.existing &&
-        (m.options ?? project.options).mode === "CMake" &&
+        modeStrategy((m.options ?? project.options).mode).cmake &&
         m.root === project.root
       ) {
         try {

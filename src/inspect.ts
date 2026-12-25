@@ -16,6 +16,7 @@ import { execRaw, run } from "./host/process"
 import { managedPresetGenerator, managedPresetVariables } from "./presets"
 import { currentHost, type HostEnvironment } from "./host/environment"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
+import { modeStrategy } from "./build/modes"
 import { CMAKE_MARKER, LEGACY_CMAKE_MARKER, cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
@@ -209,7 +210,7 @@ async function probeStandards(
 ) {
   const standards: Record<string, string[]> = {}
   const targetFlags: string[] = []
-  if (o.mode === "CMake" && o.targetEnv === "cross") {
+  if (modeStrategy(o.mode).cmake && o.targetEnv === "cross") {
     if (o.compiler === "Clang" && o.targetTriple)
       targetFlags.push("--target=" + o.targetTriple)
     if (o.sysroot) targetFlags.push("--sysroot=" + resolve(root, o.sysroot))
@@ -500,7 +501,7 @@ export async function discover(
   const formatted = !!parsed?.managed && cmakeEditable(parsed.model)
   // A format marker identifies a safe round trip, not a successful build.
   const cmakeRevision =
-    presetRoot === root && formatted && o.mode === "CMake" && presetVars
+    presetRoot === root && formatted && modeStrategy(o.mode).cmake && presetVars
       ? cmakeRevisionOf(cmake, presetFiles)
       : undefined
   return {

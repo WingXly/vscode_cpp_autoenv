@@ -16,6 +16,8 @@ export type ModeVerifyKind = "manual" | "cmake" | "make" | "direct"
 
 export type ModeStrategy = {
   readonly id: ModeId
+  /** CMake-specific project features (graph, presets, dependencies, ELF checks). */
+  readonly cmake: boolean
   readonly plan: ModePlanKind
   readonly preflight: ModePreflightKind
   readonly apply: ModeApplyKind
@@ -32,6 +34,7 @@ export type ModeStrategy = {
 const strategies: Record<ModeId, ModeStrategy> = {
   CMake: {
     id: "CMake",
+    cmake: true,
     plan: "cmake",
     preflight: "cmake",
     apply: "cmake",
@@ -39,6 +42,7 @@ const strategies: Record<ModeId, ModeStrategy> = {
   },
   Make: {
     id: "Make",
+    cmake: false,
     plan: "make",
     preflight: "make",
     apply: "make",
@@ -46,6 +50,7 @@ const strategies: Record<ModeId, ModeStrategy> = {
   },
   Direct: {
     id: "Direct",
+    cmake: false,
     plan: "direct",
     preflight: "safe",
     apply: "databaseOnly",
@@ -54,6 +59,7 @@ const strategies: Record<ModeId, ModeStrategy> = {
   },
   Active: {
     id: "Active",
+    cmake: false,
     plan: "active",
     preflight: "safe",
     apply: "databaseOnly",
@@ -62,6 +68,7 @@ const strategies: Record<ModeId, ModeStrategy> = {
   },
   Manual: {
     id: "Manual",
+    cmake: false,
     plan: "manual",
     preflight: "none",
     apply: "manual",
@@ -70,7 +77,13 @@ const strategies: Record<ModeId, ModeStrategy> = {
 }
 
 export function modeStrategy(mode: ModeId): ModeStrategy {
-  return strategies[mode]
+  const strategy = strategies[mode]
+  if (!strategy) throw Error("未知构建模式 " + mode)
+  return strategy
+}
+
+export function assertNever(value: never): never {
+  throw Error("未处理的构建模式策略 " + String(value))
 }
 
 /** Ordered matrix kept public for the mode regression tests. */

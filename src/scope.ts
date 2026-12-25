@@ -2,6 +2,7 @@ import { allowsDependencies } from "./model"
 import type { CmakeModel } from "./cmake"
 import type { Options, Project } from "./model"
 import { nativeLibs } from "./linking"
+import { modeStrategy } from "./build/modes"
 
 export type Scope = "none" | "settings" | "dependencies" | "configure" | "full"
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -106,7 +107,8 @@ export function scopeFor(
   const changed = (Object.keys(o) as (keyof Options)[]).filter(
     (k) => !same(o[k], p.options[k]),
   )
-  if (o.mode === "CMake") {
+  const strategy = modeStrategy(o.mode)
+  if (strategy.cmake) {
     if (allowsDependencies(p) && doc &&
         changed.every(k => dependencyKeys.includes(k)) && additions(p, o, doc))
       return "dependencies"
@@ -124,7 +126,7 @@ export function scopeFor(
       return "configure"
     }
   } else {
-    if (o.mode === "Manual")
+    if (strategy.plan === "manual")
       return changed.some((k) => preferenceKeys.includes(k))
         ? "settings"
         : "none"

@@ -8,7 +8,7 @@ import {
 } from "./host/process"
 import { projectRelative } from "./host/paths"
 import { targetFacts, vcpkgHostTriplet } from "./target/facts"
-import { modeStrategy } from "./build/modes"
+import { assertNever, modeStrategy } from "./build/modes"
 import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
 import * as fs from "node:fs/promises"
@@ -197,7 +197,7 @@ async function expectedElfMachine(
   target: ReturnType<typeof targetFacts>,
   host: EngineHost,
 ): Promise<{ code: number; name: string } | undefined> {
-  if (o.mode !== "CMake") return undefined
+  if (!modeStrategy(o.mode).cmake) return undefined
   if (target.kind === "cross") return elfMachineForTarget(target.triple ?? "")
   if (target.kind === "native") return elfMachineForTarget(host.arch)
   const binary = await configuredCompilers(root, dbdir)
@@ -664,6 +664,8 @@ export async function applyConfig(
     } else if (!(await exists(db)))
       throw Error("已生成 Make 任务。请安装 Bear 后再次应用以生成编译数据库")
     else log("当前沿用已有编译数据库。安装 Bear 可以重新捕获")
+  } else if (strategy.apply !== "databaseOnly") {
+    assertNever(strategy.apply)
   }
   log("编译数据库 · " + rel(root, db))
   return changes
@@ -753,7 +755,7 @@ export async function verify(
   } else if (strategy.verify === "make") {
     await run(root, "make", ["-j4"])
     bins.push(o.program || "bin/" + o.name)
-  } else {
+  } else if (strategy.verify === "direct") {
     const active = strategy.verifyEntries === "all" ? p.entries : [""]
     if (!active.length) throw Error("找不到 main() 入口")
     for (const entry of active) {
@@ -761,6 +763,8 @@ export async function verify(
       for (const cmd of d.commands) await run(root, cmd.command, cmd.args)
       bins.push(d.output)
     }
+  } else {
+    assertNever(strategy.verify)
   }
   log("✓ 构建成功")
   const target = targetFacts(o, host)

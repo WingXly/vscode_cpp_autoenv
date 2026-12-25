@@ -16,11 +16,14 @@ import type { Options, Project } from "../model"
 import type { Scope } from "../scope"
 import type { HostEnvironment } from "../host/environment"
 import type { ProjectStateRepository } from "../state/projectState"
+import { modeStrategy } from "../build/modes"
+import { ConfigurationFailed } from "../presets"
 
 /**
  * Dependencies supplied by the extension assembly. The application layer owns
- * the apply sequence and state transitions; VS Code dialogs, scanning, the
- * engine and process/host adapters are injected rather than imported.
+ * the apply sequence and state transitions. VS Code dialogs, scanning, the
+ * engine and process/host adapters are injected. CMake file revision helpers
+ * remain domain reads shared with the generator; they do not touch VS Code.
  */
 export type ApplyProjectDeps = {
   checkEditors(root: string, files?: string[]): void
@@ -64,15 +67,16 @@ export async function applyProject(
     scan,
   } = deps
   if (scope === "none") return p
+  const strategy = modeStrategy(o.mode)
   const configure = scope === "configure" || scope === "full"
   if (configure) checkEditors(p.root)
   if (scope === "dependencies")
     checkEditors(p.root, p.cmakeGraph?.files.map((f) => f.path))
-  if (configure && o.mode === "CMake" && !deps.workspaceRoots().includes(p.root))
+  if (configure && strategy.cmake && !deps.workspaceRoots().includes(p.root))
     throw Error(
       "请先将子工程作为独立的工作区文件夹打开，以免 CMake Tools 配置父工程",
     )
-  if (configure && o.mode === "CMake" && p.cmakeGraph?.selected.build) {
+  if (configure && strategy.cmake && p.cmakeGraph?.selected.build) {
     if (intent.omitted?.has(join(sourceDirectory(p), "CMakePresets.json")))
       throw Error("配置入口需要同步 Preset")
     if (intent.omitted?.has(".vscode/settings.json"))
@@ -155,7 +159,7 @@ export async function applyProject(
     const { clangd, tidy, format, args } = p.options
     o = { ...o, clangd, tidy, format, args }
   }
-  if (o.mode !== "CMake") p.buildReady = false
+  if (!strategy.cmake) p.buildReady = false
   await state.completeApply(p.root, o, {
     scope,
     dependencySource: resolve(p.root, sourceDirectory(p)),
@@ -191,7 +195,7 @@ export async function applyProject(
     await state.markVerified(p.root, latest.cmakeRevision)
     latest.managed = true
   }
-  if (configure && o.mode === "CMake" && latest.cmakeGraph?.selected.build) {
+  if (configure && strategy.cmake && latest.cmakeGraph?.selected.build) {
     await state.markBuiltEntry(p.root, latest.cmakeGraph.selected.build)
     latest.buildReady = true
   }
@@ -199,4 +203,27 @@ export async function applyProject(
   if (latest.managed || latest.buildReady) await state.retireBackup(p.root)
   latest.canDiscard = false
   return latest
+}
+
+/**
+ * Recover from an apply failure inside the application boundary: record the
+ * configuration-failure options and rescan with the existing afterFailure /
+ * configured rules. The caller only maps the returned project and error to UI.
+ */
+export async function recoverApplyFailure(
+  root: string,
+  o: Options,
+  execution: Scope,
+  error: unknown,
+  deps: {
+    state: ProjectStateRepository
+    scan(root: string, afterFailure?: boolean): Promise<Project>
+  },
+): Promise<Project> {
+  const configurationFailed = error instanceof ConfigurationFailed
+  if (configurationFailed) await deps.state.setOptions(root, o)
+  return deps.scan(
+    root,
+    configurationFailed || execution === "dependencies",
+  )
 }

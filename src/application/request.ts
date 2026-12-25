@@ -1,6 +1,7 @@
 import type { CmakeModel } from "../cmake"
 import type { Options, Project } from "../model"
 import { preferenceKeys, scopeFor, type Scope } from "../scope"
+import { modeStrategy } from "../build/modes"
 
 export type RequestKind = "preview" | "validate" | "apply"
 
@@ -26,7 +27,7 @@ export type RequestDecision = {
  * effective options as the old entry gate.
  */
 export function manualDraftOptions(p: Project, options: Options): Options {
-  if (options.mode !== "Manual") return options
+  if (modeStrategy(options.mode).plan !== "manual") return options
   const preferences = Object.fromEntries(
     preferenceKeys.map((key) => [key, options[key]]),
   ) as Partial<Options>

@@ -69,7 +69,7 @@ export function initialSource(p: Project, o: Options) {
   let source = p.source,
     entries = p.entries
   let created: { file: string; content: string } | null = null
-  if (!source.length && !p.existing && o.mode !== "Make") {
+  if (!source.length && !p.existing && modeStrategy(o.mode).plan !== "make") {
     const c = o.language === "C"
     const file = "src/main." + (c ? "c" : "cpp")
     created = {
@@ -243,8 +243,9 @@ export function cmakeVars(
   const active = compileConfigActive(p, o)
   const target = targetFacts(o, host)
   const env = target.kind
-  const cross = o.mode === "CMake" && env === "cross"
-  const toolchain = active && o.mode === "CMake" && env === "toolchain"
+  const cmake = modeStrategy(o.mode).cmake
+  const cross = cmake && env === "cross"
+  const toolchain = active && cmake && env === "toolchain"
   const vcpkg = o.useVcpkg || o.ports.length > 0
   const toolchainFile = resolvedPath(p.root, o.toolchainFile ?? "")
   if (toolchain && !toolchainFile)
@@ -457,7 +458,7 @@ export async function selectDirectory(
   o: Options,
   host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
 ) {
-  if (o.mode === "CMake" && p.cmakeGraph?.selected.build) {
+  if (modeStrategy(o.mode).cmake && p.cmakeGraph?.selected.build) {
     const base = o.directory
     for (let i=0; i<100; i++) {
       const candidate = i ? base+"-entry-"+i : base
@@ -469,7 +470,7 @@ export async function selectDirectory(
       }
     }
   }
-  if (o.mode !== "CMake" || !(o.useVcpkg || o.ports.length)) return
+  if (!modeStrategy(o.mode).cmake || !(o.useVcpkg || o.ports.length)) return
   const cache = await read(
     join(p.root, relative(o.directory), "CMakeCache.txt"),
   )
@@ -513,7 +514,7 @@ export async function selectDirectory(
 export function buildEnv(o: Options): Record<string, string> {
   const env: Record<string, string> = {}
   if (o.systemBinaries) env.VCPKG_FORCE_SYSTEM_BINARIES = "1"
-  if (o.assetMirror && o.mode === "CMake" && (o.useVcpkg || o.ports.length))
+  if (o.assetMirror && modeStrategy(o.mode).cmake && (o.useVcpkg || o.ports.length))
     env.X_VCPKG_ASSET_SOURCES = mirrorSource(o)
   return env
 }
@@ -560,7 +561,7 @@ export async function compilerDrivers(
   build = o.directory,
   locate: ProgramLocator = hostPrograms,
 ): Promise<string[]> {
-  if (o.mode !== "CMake") return []
+  if (!modeStrategy(o.mode).cmake) return []
   const env = o.targetEnv ?? "native"
   if (env === "native" && o.compiler !== "Custom") return []
   const configured = await configuredCompilers(root, build)
@@ -810,13 +811,13 @@ export async function scopedPlan(
   if (scope === "none") return plan
   if (scope !== "settings") {
 
-    if (o.mode === "CMake" && p.cmakeGraph && !p.cmakeGraph.files.length && p.cmakeGraph.diagnostics.length)
+    if (modeStrategy(o.mode).cmake && p.cmakeGraph && !p.cmakeGraph.files.length && p.cmakeGraph.diagnostics.length)
       throw Error(p.cmakeGraph.diagnostics.join("；"))
-    if (o.mode === "CMake" && p.cmakeGraph?.files.length && !p.cmakeGraph.selected.build)
+    if (modeStrategy(o.mode).cmake && p.cmakeGraph?.files.length && !p.cmakeGraph.selected.build)
       throw Error("请先在 CMake 工程结构中选择生成入口")
     // Never reuse or clear the previous toolchain's cache. Pick the same free
     // sibling for preview and apply, respecting explicit directory choices.
-    if (scope === "full" && o.mode === "CMake" && o.directory === p.options.directory &&
+  if (scope === "full" && modeStrategy(o.mode).cmake && o.directory === p.options.directory &&
         toolchainChanged(p, o) && await read(await safe(p.root, join(relative(o.directory), "CMakeCache.txt"))) !== null) {
       const base = suggestedBuildDirectory(o)
       let directory = base
@@ -865,7 +866,7 @@ export async function scopedPlan(
   }
   if (changed("assetMirror") || changed("systemBinaries")) {
     const env = buildEnv(o)
-    if (o.mode === "CMake" && (p.managed || p.buildReady))
+  if (modeStrategy(o.mode).cmake && (p.managed || p.buildReady))
       await plan.put(presetPath(p), raw => {
         const presets = json(raw).configurePresets
         if (!presets?.some((v: any) => v.name === "cpp-plus"))
