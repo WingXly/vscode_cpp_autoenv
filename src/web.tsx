@@ -63,6 +63,11 @@ import "./projectTree.css"
 declare function acquireVsCodeApi(): { postMessage(message: WebviewToHost): void }
 const host = acquireVsCodeApi()
 const treePost = (message: TreeRequest) => host.postMessage(message)
+// Stable wrapper for CmakeGraphView so useWorkspaceTree's store is not
+// recreated on every parent render.
+const graphPost = (message: object) => {
+  if (isTreeRequest(message)) treePost(message)
+}
 const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
@@ -1755,9 +1760,7 @@ function App() {
           (p.cmakeGraph && (p.cmakeGraph.files.length > 1 || (!p.formatted && p.cmakeGraph.files.length > 0) || !!route.file) ? (
             <CmakeGraphView
               key={p.root}
-              post={(message) => {
-                if (isTreeRequest(message)) treePost(message)
-              }}
+              post={graphPost}
               draft={doc}
               instantLink={instantLink}
               response={response}

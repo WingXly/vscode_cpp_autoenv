@@ -402,6 +402,7 @@ export async function syncBuildDirectory(
   log: Log,
   changes: { file: string; before: string | null; after: string | null }[],
   actualBuild: string,
+  beforeCommit?: EngineHooks["beforeCommit"],
 ) {
   actualBuild = resolve(root, actualBuild)
   const relativeBuild = projectRelative(root, actualBuild)
@@ -424,6 +425,7 @@ export async function syncBuildDirectory(
       "同步 CMake Tools 实际构建目录 · " +
         (inside ? relativeBuild : actualBuild),
     )
+    await beforeCommit?.([file])
     await commit(root, [{ file, before, after }], snapshot, changes)
   }
 }
@@ -473,6 +475,12 @@ export async function applyConfig(
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
+  // The vcpkg marker is a pre-commit side effect; revalidate write access
+  // before touching it as well. The main save repeats the hook immediately
+  // before committing the plan.
+  if (intent.scope !== "dependencies" && strategy.apply === "cmake" &&
+      (o.useVcpkg || o.ports.length))
+    await hooks.beforeCommit?.(changes.map((c) => c.file))
   if (intent.scope !== "dependencies" && strategy.apply === "cmake" && (o.useVcpkg || o.ports.length)) {
     const triplet = cmakeVars(p, o, host).VCPKG_TARGET_TRIPLET
     const folder = await safe(root, join(envFolder, triplet))
@@ -568,6 +576,7 @@ export async function applyConfig(
         log,
         changes,
         actualBuild,
+        hooks.beforeCommit,
       )
       if (firstWrite && changes.length) await hooks.onCommitted?.()
     }
@@ -660,6 +669,7 @@ export async function applyConfig(
             before,
             after: content,
           }
+          await hooks.beforeCommit?.([extra.file])
           await commit(root, [extra], snapshot, changes)
         }
       } finally {
@@ -674,6 +684,7 @@ export async function applyConfig(
       const launch = latest.changes.filter(
         (c) => c.file === ".vscode/launch.json" && include(c),
       )
+      await hooks.beforeCommit?.(launch.map((c) => c.file))
       await commit(root, launch, snapshot, changes)
     } else if (!(await exists(db)))
       throw Error("已生成 Make 任务。请安装 Bear 后再次应用以生成编译数据库")

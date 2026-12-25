@@ -1,11 +1,20 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import * as fs from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
   applyProject,
   recoverApplyFailure,
   type ApplyProjectDeps,
 } from "../src/application/applyProject"
-import { CacheConflictError, type ApplyIntent, type EngineHooks } from "../src/engine"
+import {
+  applyConfig,
+  CacheConflictError,
+  syncBuildDirectory,
+  type ApplyIntent,
+  type EngineHooks,
+} from "../src/engine"
 import { ProjectStateRepository, type StateStore } from "../src/state/projectState"
 import { parseCmakeText } from "../src/cmake"
 import { defaults, type Options, type Project } from "../src/model"
@@ -343,4 +352,101 @@ test("依赖提交前撤销文件授权：拒绝 CMakeLists 写入并保留原�
   assert.equal(f.state.ownedFiles("/work/sample").length, 0)
   assert.equal(f.state.failedWrite("/work/sample"), false)
   assert.equal(f.state.options("/work/sample")?.cpp, p.options.cpp)
+})
+
+test("真实 applyProject→applyConfig→preflight：确认后复核失败时不删除缓存", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "cpp-plus-apply-auth-"))
+  try {
+    const build = join(root, "build")
+    await fs.mkdir(join(build, "CMakeFiles"), { recursive: true })
+    const cache = join(build, "CMakeCache.txt")
+    await fs.writeFile(
+      cache,
+      [
+        "CMAKE_HOME_DIRECTORY:INTERNAL=/other/project",
+        "CMAKE_GENERATOR:INTERNAL=Ninja",
+        "",
+      ].join("\n"),
+    )
+    const p = {
+      ...project(),
+      root,
+      existing: false,
+      managed: false,
+      formatted: false,
+      source: [],
+      entries: [],
+      cmake: undefined,
+      options: { ...defaults, directory: "build", generator: "Ninja" },
+    } as unknown as Project
+    const o: Options = { ...p.options, cpp: "23" }
+    const store = new FakeStore()
+    const state = new ProjectStateRepository(store, "/storage")
+    await state.setOptions(root, p.options)
+    let trustCalls = 0
+    const deps: ApplyProjectDeps = {
+      checkEditors: () => {},
+      workspaceRoots: () => [root],
+      // 覆盖确认后的首次复核仍受信任；真正删除前由 preflight 回调再次复核时撤销。
+      isTrusted: () => {
+        trustCalls++
+        return trustCalls === 1
+      },
+      state,
+      snapshot: () => join(root, "snapshot.json"),
+      dialog: async () => true,
+      log: () => {},
+      host: { arch: "x64", defaultTriplet: "x64-linux", hostTriplet: "x64-linux" },
+      hooks: {},
+      applyConfig,
+      verify: (async () => {}) as unknown as ApplyProjectDeps["verify"],
+      scan: async () => p,
+      notifyLanguageSwitch: () => {},
+    }
+    await assert.rejects(
+      applyProject(p, o, "configure", {}, deps),
+      /工作区或信任状态已变化，已取消覆盖缓存/,
+    )
+    assert.equal(trustCalls, 2, "确认后复核一次、删除缓存前再次复核")
+    assert.ok(await fs.stat(cache), "授权复核失败时原 CMakeCache 必须保留")
+    assert.ok(await fs.stat(join(build, "CMakeFiles")))
+    await assert.rejects(fs.stat(join(root, "CMakeLists.txt")))
+    assert.equal(state.options(root)?.cpp, p.options.cpp)
+    assert.equal(state.failedWrite(root), false)
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
+test("配置后同步构建目录的二次提交同样在写入前复核授权", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "cpp-plus-sync-auth-"))
+  try {
+    await fs.mkdir(join(root, ".vscode"))
+    const settings = join(root, ".vscode/settings.json")
+    const original = '{"clangd.arguments":["--log=verbose"]}\n'
+    await fs.writeFile(settings, original)
+    const o: Options = { ...defaults, mode: "CMake", directory: "build" }
+    let checked = 0
+    await assert.rejects(
+      syncBuildDirectory(
+        root,
+        o,
+        join(root, "snapshot.json"),
+        () => {},
+        [],
+        join(root, "build"),
+        async (files) => {
+          checked++
+          assert.deepEqual(files, [".vscode/settings.json"])
+          throw Error("workspace revoked after configure")
+        },
+      ),
+      /workspace revoked after configure/,
+    )
+    assert.equal(checked, 1)
+    assert.equal(await fs.readFile(settings, "utf8"), original)
+    await assert.rejects(fs.stat(join(root, "snapshot.json")))
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
 })

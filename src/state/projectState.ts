@@ -43,7 +43,8 @@ export class ProjectStateRepository {
   selectedMode(root: string): ModeId | undefined {
     const stored = this.store.get<string>(this.key(root, ".mode"))
     if (isModeId(stored)) return stored
-    return this.options(root)?.mode
+    const saved = this.options(root)?.mode
+    return isModeId(saved) ? saved : undefined
   }
 
   buildEntry(root: string): string | undefined {
@@ -110,7 +111,7 @@ export class ProjectStateRepository {
     await this.store.update(this.key(root, "." + role + "Entry"), file)
   }
 
-  async setMode(root: string, mode: string): Promise<void> {
+  async setMode(root: string, mode: ModeId): Promise<void> {
     await this.store.update(this.key(root, ".mode"), mode)
   }
 

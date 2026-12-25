@@ -81,7 +81,10 @@ import {
 import { applyProject, recoverApplyFailure } from "./application/applyProject"
 import { vcpkgTargetTriplet } from "./target/facts"
 import { assertPreviewSelection, stalePreviewFile } from "./application/preview"
-import { assertFileAuthorization } from "./application/writeGuards"
+import {
+  assertFileAuthorization,
+  assertWorkspaceAccess,
+} from "./application/writeGuards"
 import {
   isActiveProject,
   isLatestResponse,
@@ -489,6 +492,7 @@ export function activate(ctx: v.ExtensionContext) {
           state.backup(root) ?? null,
         )
         checkEditors(root, plan.map(c => c.file))
+        assertWorkspaceAccess(v.workspace.isTrusted, roots().includes(root))
         await commit(root, plan)
         await state.finishDiscard(root, {
           rollback,
@@ -731,6 +735,7 @@ export function activate(ctx: v.ExtensionContext) {
         )
           return
         checkEditors(root)
+        assertWorkspaceAccess(v.workspace.isTrusted, roots().includes(root))
         await restore(root, snapshot(root))
         await state.finishUndo(root)
         project = await scan(root)
