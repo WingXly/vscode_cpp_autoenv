@@ -19,6 +19,8 @@ import {
   canRemovePort,
 } from "./linking"
 import { portRequirements } from "./platform"
+import { modeStrategy } from "./build/modes"
+import { vcpkgTargetTriplet } from "./target/facts"
 import { aptPorts, portForModule, systemMatch } from "./providers"
 import { assetCaches, proxies } from "./mirror"
 import { DependencyBody, LinkEditor, ModuleChoice } from "./dependencyDialog"
@@ -675,7 +677,7 @@ function App() {
   const [previewCount, countPreview] = useState(0)
   const p = React.useMemo(
     () =>
-      scanned?.managed && o.mode !== "CMake"
+      scanned?.managed && !modeStrategy(o.mode).cmake
         ? { ...scanned, managed: false }
         : scanned,
     [scanned, o.mode],
@@ -691,12 +693,12 @@ function App() {
   const libraries = React.useMemo(
     () =>
       p
-        ? libraryLists(p, o, o.mode === "CMake" ? doc : null, catalog)
+        ? libraryLists(p, o, modeStrategy(o.mode).cmake ? doc : null, catalog)
         : undefined,
     [p, o, doc, catalog],
   )
   const declaredLibraries = React.useMemo(() => {
-    if (!libraries || o.mode !== "CMake") return []
+    if (!libraries || !modeStrategy(o.mode).cmake) return []
     // Keep manifest-only ports manageable even when no target links them.
     const rows = new Map(libraries.project.map((row) => [row.name, row]))
     for (const name of o.ports) {
@@ -735,7 +737,7 @@ function App() {
         root: p?.root ?? "",
         mode: o.mode,
         targets:
-          o.mode !== "CMake"
+          !modeStrategy(o.mode).cmake
             ? []
             : (doc?.targets ?? []).map((t) => ({
                 name: t.name,
@@ -820,10 +822,10 @@ function App() {
     })
   }
   const scope = p ? scopeFor(p, o, doc) : "none"
-  const pendingConfigure = o.mode === "CMake" && !!p?.needsConfigure
+  const pendingConfigure = modeStrategy(o.mode).cmake && !!p?.needsConfigure
   const dirty = scope !== "none" || pendingConfigure
   useEffect(() => {
-    if (!p || p.existing || o.mode !== "CMake") return
+    if (!p || p.existing || !modeStrategy(o.mode).cmake) return
     const timer = setTimeout(
       () => host.postMessage({ type: "model", root: p.root, options: o }),
       120,
@@ -905,7 +907,7 @@ function App() {
     if (
       !doc ||
       !t ||
-      o.mode !== "CMake" ||
+      !modeStrategy(o.mode).cmake ||
       o.targetEnv !== "native" ||
       !allowsDependencies(p)
     ) {
@@ -1176,8 +1178,8 @@ function App() {
         )}
       </main>
     )
-  const manual = o.mode === "Manual"
-  const cm = o.mode === "CMake",
+  const manual = modeStrategy(o.mode).plan === "manual"
+  const cm = modeStrategy(o.mode).cmake,
     existing = cm && p.existing,
     locked =
       existing &&
@@ -1198,8 +1200,7 @@ function App() {
     return result
   }
   const environment = p.dependencies
-  const triplet =
-    o.targetEnv === "native" ? environment?.native : o.vcpkgTriplet.trim()
+  const triplet = vcpkgTargetTriplet(o, environment)
   const localPackages =
     environment?.installed.filter((pkg) => pkg.triplet === triplet) ?? []
   const versionsHere = new Map(
@@ -1643,7 +1644,7 @@ function App() {
   const summary = [
     ...(bins[1] ? [bins[1]] : []),
     o.clangd ? "clangd" : "gdb",
-    cm ? "cmake" : o.mode === "Make" ? "make" : bins[0],
+    cm ? "cmake" : modeStrategy(o.mode).plan === "make" ? "make" : bins[0],
     cm && o.generator === "Ninja" ? "ninja" : "gdb",
   ]
   const needed = [...new Set(summary.filter(Boolean))]
@@ -1838,7 +1839,7 @@ function App() {
                       ["Active", "编译正在编辑的单个文件"],
                       ["Manual", "不管理项目构建"],
                     ])}
-                    {!manual && o.mode !== "Make" && (
+                    {!manual && modeStrategy(o.mode).plan !== "make" && (
                       <>
                         <span aria-hidden="true">/</span>
                         {field("build", "构建类型", [
@@ -1873,7 +1874,7 @@ function App() {
                     existing || manual,
                   )}
                   <div className="build-directory">
-                    {cm || o.mode === "Direct" ? (
+                    {cm || modeStrategy(o.mode).plan === "direct" ? (
                       field("directory", "构建目录")
                     ) : (
                       <label className="field">
@@ -1883,7 +1884,7 @@ function App() {
                           value={
                             manual
                               ? "项目的配置不受本插件管控"
-                              : o.mode === "Make"
+                              : modeStrategy(o.mode).plan === "make"
                                 ? "由 Makefile 决定"
                                 : "当前文件所在目录"
                           }
@@ -1894,14 +1895,14 @@ function App() {
                 </div>
                 {cm && p.cmakeGraph?.diagnostics.length && !p.cmakeGraph.files.length ? <p className="warn">{p.cmakeGraph.diagnostics.join("；")}</p>:null}
 
-                {o.mode === "Make" && (
+                {modeStrategy(o.mode).plan === "make" && (
                   <p>编译参数由 Makefile 控制，使用 Bear 执行完整构建。</p>
                 )}
                 {p.entries.length > 1 && cm && !existing && (
                   <p>将为每个 main() 生成独立目标。</p>
                 )}
               </section>
-              {!manual && o.mode !== "Make" && (
+              {!manual && modeStrategy(o.mode).plan !== "make" && (
                 <section className="compile-config" aria-label="编译设置">
                   <div className="config-heading">
                     <h2>{icon("tools")} 编译设置</h2>
@@ -2136,8 +2137,8 @@ function App() {
                     {icon("chevron-right")}
                   </summary>
                   <div className="grid">
-                    {o.mode !== "Active" &&
-                      o.mode !== "CMake" &&
+                    {modeStrategy(o.mode).plan !== "active" &&
+                      !modeStrategy(o.mode).cmake &&
                       field(
                         "program",
                         "调试程序路径",

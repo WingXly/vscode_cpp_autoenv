@@ -10,6 +10,7 @@ import {
   searchPackages,
 } from "./packages/service"
 import { manifestDecision } from "./packages/manifest"
+import { modeStrategy } from "./build/modes"
 
 export { installedPackages, moduleOwners, usageMapping, addedPorts } from "./packages/parse"
 export { checkPort, list, aptCommand } from "./packages/commands"
@@ -81,7 +82,7 @@ export async function manifest(
   file = "vcpkg.json",
 ) {
   if (!o.useVcpkg && !o.ports.length) return
-  if (o.mode !== "CMake") throw Error("vcpkg 自动集成需要 CMake")
+  if (!modeStrategy(o.mode).cmake) throw Error("vcpkg 自动集成需要 CMake")
   await plan.put(file, (s) => manifestDecision(s, o, scanned, preserveOriginal))
 }
 

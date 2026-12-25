@@ -82,6 +82,10 @@ export function modeStrategy(mode: ModeId): ModeStrategy {
   return strategy
 }
 
+export function isModeId(value: unknown): value is ModeId {
+  return typeof value === "string" && Object.hasOwn(strategies, value)
+}
+
 export function assertNever(value: never): never {
   throw Error("未处理的构建模式策略 " + String(value))
 }

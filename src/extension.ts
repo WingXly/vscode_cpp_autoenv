@@ -65,7 +65,6 @@ import { projectRelative } from "./host/paths"
 import { ProjectStateRepository } from "./state/projectState"
 import {
   decideRequest,
-  manualDraftOptions,
   planScope,
   verifyRequiresFull,
   type RequestDecision,
@@ -73,7 +72,7 @@ import {
 import { applyProject, recoverApplyFailure } from "./application/applyProject"
 import { vcpkgTargetTriplet } from "./target/facts"
 import { assertPreviewSelection, stalePreviewFile } from "./application/preview"
-import { modeStrategy } from "./build/modes"
+import { isModeId, modeStrategy } from "./build/modes"
 const title = "vscode-cpp-autoenv"
 export function activate(ctx: v.ExtensionContext) {
   const host = currentHost(v.env.remoteName)
@@ -140,7 +139,7 @@ export function activate(ctx: v.ExtensionContext) {
   const selectedMode = (root: string) => state.selectedMode(root)
   let manual = false
   function updateMode(mode?: string) {
-    manual = mode !== undefined && modeStrategy(mode).plan === "manual"
+    manual = isModeId(mode) && modeStrategy(mode).plan === "manual"
     void v.commands.executeCommand("setContext", "cppPlus.manual", manual)
   }
   function restoreMode() {
@@ -464,7 +463,6 @@ export function activate(ctx: v.ExtensionContext) {
     let decision: RequestDecision | undefined
     if (m.type === "preview" || m.type === "validate" || m.type === "apply")
       decision = decideRequest(m.type, p, { options: o, cmake: m.cmake })
-    else o = manualDraftOptions(p, o)
     switch (m.type) {
       case "discard": {
         const {plan, restored, rollback} = await discardPlan(
