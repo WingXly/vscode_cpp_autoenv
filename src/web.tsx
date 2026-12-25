@@ -42,6 +42,14 @@ import {
   cppVersions,
 } from "./model"
 import { toolById, toolPageDefinitions } from "./tools"
+import {
+  isLinkEditSuccess,
+  isTreeRequest,
+  type HostEvent,
+  type SendArg,
+  type TreeRequest,
+  type WebviewToHost,
+} from "./messages"
 import type { CmakeModel, CmakeScopedValue, CmakeTarget } from "./cmake"
 import {
   linkedTargets,
@@ -52,9 +60,9 @@ import {
 import "@vscode/codicons/dist/codicon.css"
 import "./web.css"
 import "./projectTree.css"
-declare function acquireVsCodeApi(): { postMessage(m: any): void }
+declare function acquireVsCodeApi(): { postMessage(message: WebviewToHost): void }
 const host = acquireVsCodeApi()
-const treePost = (message: object) => host.postMessage(message)
+const treePost = (message: TreeRequest) => host.postMessage(message)
 const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
@@ -806,20 +814,28 @@ function App() {
       document.querySelector<HTMLInputElement>(".package-search input")?.focus()
     }
   }, [page])
-  const send = (type: string, data: any = {}) => {
+  const send = (...args: SendArg) => {
+    const [type, data] = args
     if (busy) return
     wait(true)
     startupError("")
+    // `type` and `data` narrow together from the tuple union; for `scan` the
+    // payload may be omitted (the old default `{}`), hence the optional chain.
+    // TypeScript cannot relate this spread-built envelope back to the
+    // discriminated union, so this is the single boundary assertion: call-site
+    // payloads are typed by `SendData`, and `tests/messages.test.ts` pins the
+    // wire union to them. It relies on the existing UI invariant that
+    // `editLinks` / "安装并链接" only occur while a CMake draft (`doc`) is loaded.
     host.postMessage({
       type,
       options: o,
-      keepDraft: type === "scan" && !!p && (!data.root || data.root === p.root) &&
+      keepDraft: type === "scan" && !!p && (!data?.root || data.root === p.root) &&
         (!!files || !!omitted.length || JSON.stringify(o) !== JSON.stringify(p.options) ||
          JSON.stringify(doc) !== JSON.stringify(p.cmake ?? null)),
       omitted,
       ...(doc ? { cmake: doc } : {}),
       ...data,
-    })
+    } as WebviewToHost)
   }
   const scope = p ? scopeFor(p, o, doc) : "none"
   const pendingConfigure = modeStrategy(o.mode).cmake && !!p?.needsConfigure
@@ -928,7 +944,9 @@ function App() {
   }, [busy, aptLinks])
   useEffect(() => {
     let current: Project | undefined
-    function receive({ data: { type, data } }: MessageEvent) {
+    // `type` and `data` stay correlated when destructured from the HostEvent
+    // union, so each branch below sees the payload belonging to its event.
+    function receive({ data: { type, data } }: MessageEvent<HostEvent>) {
       if ((type === "rescanned" || type === "entryChanged") && current && current.root === data.root) {
         if (type === "entryChanged") {
           const previous = current
@@ -1030,7 +1048,7 @@ function App() {
         respond({ target: data.target })
       if (type === "linkEdit" && data.root === current?.root) {
         respond({ target: data.target, error: data.error })
-        if (!data.error) {
+        if (isLinkEditSuccess(data)) {
           countPreview(0)
           opts(data.options)
           setDoc(data.model)
@@ -1737,7 +1755,9 @@ function App() {
           (p.cmakeGraph && (p.cmakeGraph.files.length > 1 || (!p.formatted && p.cmakeGraph.files.length > 0) || !!route.file) ? (
             <CmakeGraphView
               key={p.root}
-              post={treePost}
+              post={(message) => {
+                if (isTreeRequest(message)) treePost(message)
+              }}
               draft={doc}
               instantLink={instantLink}
               response={response}
@@ -1770,7 +1790,7 @@ function App() {
                     return fail("此目标无法安全添加依赖，请检查生成入口和文件权限")
                   if (edit.op==="addLink" && target.links.some(l=>l.value===edit.value))
                     return fail("此目标已链接 "+edit.value)
-                  const links = edit.op==="addLink"
+                  const links: CmakeScopedValue[] = edit.op==="addLink"
                     ? [...target.links,{value:edit.value,scope:"PRIVATE"}]
                     : target.links.filter(l=>l.value!==edit.value)
                   send("editLinks",{file,target:edit.target,links,install:instantLink && edit.op==="addLink"})

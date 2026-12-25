@@ -51,10 +51,17 @@ import { linuxToolInstaller } from "./host/tools"
 import {
   scanCmakeGraph,
   normalizeGraphPath,
-  type EntryRole,
   type EntrySelection,
 } from "./cmakeGraph"
-import { applyLocalEdit, type LocalEdit } from "./cmakeLocalEdit"
+import { applyLocalEdit } from "./cmakeLocalEdit"
+import {
+  internalCommand,
+  isWebviewMessage,
+  type HostDispatchMessage,
+  type HostEventArg,
+  type InternalCommandType,
+  type TreeFilesData,
+} from "./messages"
 import { initCmakeSyntax } from "./cmakeSyntax"
 import { currentHost, hostAllowsWorkspaceOperations } from "./host/environment"
 import {
@@ -87,7 +94,7 @@ export function activate(ctx: v.ExtensionContext) {
     ctx.workspaceState,
     ctx.globalStorageUri.fsPath,
   )
-  const register = (name: string, run: () => any) =>
+  const register = (name: string, run: () => unknown) =>
     ctx.subscriptions.push(v.commands.registerCommand("cppPlus." + name, run))
   let output: v.Terminal | undefined
   let shown = false
@@ -165,7 +172,8 @@ export function activate(ctx: v.ExtensionContext) {
     }),
   )
   const snapshot = (root: string) => state.snapshotPath(root)
-  const send = (type: string, data?: any) => {
+  const send = (...args: HostEventArg) => {
+    const [type, data] = args
     if (type === "project") updateMode(data.options.mode)
     return panel?.webview.postMessage({ type, data })
   }
@@ -434,9 +442,10 @@ export function activate(ctx: v.ExtensionContext) {
     }
     t.show()
   }
-  async function action(m: any) {
+  async function action(m: HostDispatchMessage) {
     let root = project?.root ?? roots()[0]
-    if (m.type === "scan" && roots().includes(m.root)) root = m.root
+    if (m.type === "scan" && m.root !== undefined && roots().includes(m.root))
+      root = m.root
     if (!roots().includes(root)) root = roots()[0]
     if (!root) throw Error("请先打开一个 Linux 工程目录")
     if (!v.workspace.isTrusted || !hostAllowsWorkspaceOperations(host))
@@ -459,7 +468,9 @@ export function activate(ctx: v.ExtensionContext) {
       void send("project", project)
       if (m.type === "scan") return
     }
-    let o: Options = m.options ?? project.options
+    // Direct requests that fall through have no draft; `in` keeps the same
+    // fallback the old `m.options ?? project.options` had for missing fields.
+    let o: Options = ("options" in m && m.options) || project.options
     const originalProject = project
     const p =
       project.managed && !modeStrategy(o.mode).cmake
@@ -494,7 +505,7 @@ export function activate(ctx: v.ExtensionContext) {
       case "editLinks": {
         if (p.existing && !p.managed && !p.linkBase)
           throw Error("此手写工程不能安全地自动改写链接")
-        const input = m.links as import("./cmake").CmakeScopedValue[]
+        const input = m.links
         try {
           if (p.dependencyFiles && !p.dependencyFiles.some(d=>d.file===m.file &&
             d.targets.includes(m.target) && p.cmakeGraph?.ownedFiles.includes(d.file)))
@@ -578,7 +589,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (m.edit?.op === "addLink") throw Error("请通过依赖编辑器添加链接")
         if (current.includes("# cpp-plus dependencies begin") && m.edit?.op?.endsWith("Link"))
           throw Error("请在项目依赖页管理依赖区块中的链接")
-        const next = await applyLocalEdit(current, m.edit as LocalEdit)
+        const next = await applyLocalEdit(current, m.edit)
         if (next !== current) {
           const node = project.cmakeGraph?.nodes.find(n => n.path === file)
           const shared = node?.build && node.test ? "生成和测试共享此文件。 " : ""
@@ -872,7 +883,7 @@ export function activate(ctx: v.ExtensionContext) {
     }
   }
   let latestCatalog = 0
-  async function dispatch(m: any) {
+  async function dispatch(m: HostDispatchMessage) {
     if (m.type === "selectEntry") {
       if (busy) return
       const p = project
@@ -896,7 +907,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (storedBuild !== undefined) selection.build = storedBuild
         if (storedTest !== undefined) selection.test = storedTest
         const owned = state.ownedFiles(p.root)
-        selection[m.role as EntryRole] = m.file ?? ""
+        selection[m.role] = m.file ?? ""
         const graph = await scanCmakeGraph(
           p.root,
           m.options ?? p.options,
@@ -906,7 +917,7 @@ export function activate(ctx: v.ExtensionContext) {
           m.role==="test" && !p.needsConfigure ? p.actualBuild : undefined,
           host,
         )
-        await state.setEntry(p.root, m.role as EntryRole, m.file ?? "")
+        await state.setEntry(p.root, m.role, m.file ?? "")
         const changed = p.cmakeGraph?.selected.build !== graph.selected.build
         if (changed) {
           preview = []
@@ -958,20 +969,25 @@ export function activate(ctx: v.ExtensionContext) {
     if (m.type === "treeFiles" || m.type === "treeOpen") {
       const p = project
       if (!p || m.root !== p.root || !roots().includes(p.root)) return
-      const reply = (data: object) => {
-        if (isActiveProject(project, p)) void send("treeFiles", { root: p.root, request: m.request, ...data })
+      if (m.type === "treeFiles") {
+        const request = m.request
+        const reply = (data: Pick<TreeFilesData, "entries" | "error">) => {
+          if (isActiveProject(project, p)) void send("treeFiles", { root: p.root, request, ...data })
+        }
+        try {
+          if (!v.workspace.isTrusted) throw Error("请先信任工作区")
+          reply({ entries: await treeFiles(p.root, m.path) })
+        } catch (e) {
+          reply({ error: e instanceof Error ? e.message : String(e) })
+        }
+        return
       }
       try {
         if (!v.workspace.isTrusted) throw Error("请先信任工作区")
-        if (m.type === "treeFiles") reply({ entries: await treeFiles(p.root, m.path) })
-        else {
-          const file = await treePath(p.root, m.path, false)
-          if (isActiveProject(project, p)) await v.window.showTextDocument(v.Uri.file(file), {preview:true})
-        }
+        const file = await treePath(p.root, m.path, false)
+        if (isActiveProject(project, p)) await v.window.showTextDocument(v.Uri.file(file), {preview:true})
       } catch (e) {
-        const error = e instanceof Error ? e.message : String(e)
-        if (m.type === "treeFiles") reply({error})
-        else void send("error", error)
+        void send("error", e instanceof Error ? e.message : String(e))
       }
       return
     }
@@ -1058,20 +1074,25 @@ export function activate(ctx: v.ExtensionContext) {
       flushNavigation()
     }
   }
-  function open(initial = "scan") {
+  type OpenTarget = "scan" | "tools" | "extensions" | InternalCommandType
+  function open(initial: OpenTarget = "scan") {
     if (panel) {
       panel.reveal()
       if (!ready) return
       if (destination && project) return flushNavigation()
       installer.refresh()
       if (initial === "extensions") return send("extensions")
-      void send(initial === "tools" ? "tools" : "dashboard")
+      if (initial === "tools") void send("tools")
+      else void send("dashboard")
       if (initial === "tools") {
         if (!project) return dispatch({ type: "scan" })
         return
       }
-      if (initial !== "scan" || !project) return dispatch({ type: initial })
-      return
+      if (initial === "scan") {
+        if (!project) return dispatch({ type: "scan" })
+        return
+      }
+      return dispatch(internalCommand(initial))
     }
     panel = v.window.createWebviewPanel(
       "cppPlus.dashboard",
@@ -1096,8 +1117,9 @@ export function activate(ctx: v.ExtensionContext) {
       resetSidebar()
       docs.clear()
     })
-    web.onDidReceiveMessage((m) => {
-      if (m.type !== "ready") return dispatch(m)
+    web.onDidReceiveMessage((raw: unknown) => {
+      if (!isWebviewMessage(raw)) return
+      if (raw.type !== "ready") return dispatch(raw)
       ready = true
       installer.refresh()
       if (initial === "extensions" && !destination) {
@@ -1112,7 +1134,14 @@ export function activate(ctx: v.ExtensionContext) {
         return send("busy", false)
       }
       if (initial === "tools") void send("tools")
-      return dispatch({ type: destination || initial === "tools" ? "scan" : initial })
+      if (
+        destination ||
+        initial === "tools" ||
+        initial === "scan" ||
+        initial === "extensions"
+      )
+        return dispatch({ type: "scan" })
+      return dispatch(internalCommand(initial))
     })
     web.html = `<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${web.cspSource}; font-src ${web.cspSource}; script-src 'nonce-${nonce}'"><link rel="stylesheet" href="${uri("web.css")}"></head><body><div id="root"></div><script nonce="${nonce}" src="${uri("web.js")}"></script></body></html>`
   }
@@ -1129,7 +1158,7 @@ export function activate(ctx: v.ExtensionContext) {
     })
   register("tools", () => open("tools"))
   register("extensions", () => open("extensions"))
-  for (const cmd of ["verify", "undo", "batch"])
+  for (const cmd of ["verify", "undo", "batch"] as const)
     register(cmd, () => {
       if (cmd === "undo" || !manual) return open(cmd)
     })

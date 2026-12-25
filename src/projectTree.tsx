@@ -7,6 +7,7 @@ import React, {
 } from "react"
 import type { CmakeTarget } from "./cmake"
 import { cppVersions, type Project } from "./model"
+import type { HostEvent, TreeRequest } from "./messages"
 import { Modal, Picker } from "./controls"
 import {
   folderState,
@@ -21,7 +22,7 @@ import {
   type Folder,
 } from "./tree"
 
-type Post = (message: object) => void
+type Post = (message: TreeRequest) => void
 let sequence = 0
 
 // One directory request per workspace path, shared by every visible card.
@@ -57,13 +58,13 @@ export function useWorkspaceTree(root: string, post: Post) {
           }
         pump()
       },
-      receive({ data: { type, data } }: MessageEvent) {
+      receive({ data: { type, data } }: MessageEvent<HostEvent>) {
+        if (type !== "project" && type !== "treeFiles") return
         if (data?.root !== root) return
         if (type === "project") {
           refresh((n) => n + 1)
           return
         }
-        if (type !== "treeFiles") return
         const path = pending.get(data.request)
         if (!path) return
         pending.delete(data.request)
