@@ -1,6 +1,7 @@
 {
   "name": "vscode-cpp-autoenv",
   "displayName": "vscode-cpp-autoenv",
+  "icon": "media/icon.png",
   "publisher": "cpp-workbench",
   "description": "Linux C/C++ 工程配置、clangd 与 IntelliSense 切换、调试和软件包管理",
   "version": "2.1.1",

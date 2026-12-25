@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="top" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#1685ee"/>
+      <stop offset="1" stop-color="#52e9ff"/>
+    </linearGradient>
+    <linearGradient id="spine" x2="0" y2="1">
+      <stop stop-color="#167be9"/>
+      <stop offset="1" stop-color="#3047bc"/>
+    </linearGradient>
+    <linearGradient id="base" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#3649d0"/>
+      <stop offset="1" stop-color="#7295ff"/>
+    </linearGradient>
+    <linearGradient id="plus" x2="1" y2="1">
+      <stop stop-color="#38e1eb"/>
+      <stop offset="1" stop-color="#00abc9"/>
+    </linearGradient>
+    <path id="cross" d="M-10-26H10V-10H26V10H10V26H-10V10H-26V-10H-10Z"/>
+  </defs>
+  <path fill="url(#spine)" d="M12 68 64 96V160L12 188Z"/>
+  <path fill="url(#top)" d="M12 68 116 8 218 67 166 97 116 68 64 98Z"/>
+  <path fill="url(#base)" d="M12 188 64 158 116 188 166 159 218 189 116 248Z"/>
+  <g fill="url(#plus)">
+    <use href="#cross" x="142" y="128"/>
+    <use href="#cross" x="212" y="128"/>
+  </g>
+</svg>
