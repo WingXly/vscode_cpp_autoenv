@@ -11,10 +11,11 @@ import {
   relative as fromRoot,
   resolve,
 } from "node:path"
-import { run, read, exists, json, relative } from "./io"
+import { read, exists, json, relative } from "./io"
+import { execRaw, run } from "./host/process"
 import { managedPresetGenerator, managedPresetVariables } from "./presets"
 import { currentHost, type HostEnvironment } from "./host/environment"
-import { execRaw } from "./host/process"
+import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { CMAKE_MARKER, LEGACY_CMAKE_MARKER, cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
@@ -140,6 +141,7 @@ function compilerRoles(o: Options, includeDefaults: boolean) {
 export async function probeVcpkg(
   root: string,
   timeout = 6000,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<VcpkgCheck> {
   const bin = join(root, "vcpkg")
   const result = (
@@ -172,7 +174,7 @@ export async function probeVcpkg(
     {
       timeout,
       killSignal: "SIGKILL",
-      env: { ...process.env, VCPKG_DISABLE_METRICS: "1" },
+      env: { ...environment, VCPKG_DISABLE_METRICS: "1" },
     },
   )
   if (err?.killed) return result("timeout", "版本检测超时")
@@ -299,6 +301,7 @@ export async function discover(
   verifiedRevision?: string,
   presetRoot = root,
   host: Pick<HostEnvironment, "home" | "env" | "defaultTriplet" | "hostTriplet"> = currentHost(),
+  programs: ProgramLocator = hostPrograms,
 ): Promise<Project> {
   const source: string[] = [],
     entries: string[] = []
@@ -430,12 +433,12 @@ export async function discover(
         ),
       ),
     ]
-  const bin = await run(root, "which", ["vcpkg"]).catch(() => "")
+  const bin = await programs.locate("vcpkg", root)
   if (!o.vcpkg)
     o.vcpkg =
       host.env.VCPKG_ROOT ||
       (bin ? dirname(await fs.realpath(bin.trim())) : join(host.home, "vcpkg"))
-  const vcpkgCheckPromise = probeVcpkg(o.vcpkg)
+  const vcpkgCheckPromise = probeVcpkg(o.vcpkg, 6000, host.env)
   const versions: Record<string, string> = {}
   await Promise.all(
     Object.keys(tools)

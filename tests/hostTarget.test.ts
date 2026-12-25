@@ -110,17 +110,15 @@ test("目标事实区分本机、交叉与未知 Toolchain", () => {
 })
 
 test("vcpkg 目标 triplet 不使用宿主覆盖，host triplet 按缓存、环境、宿主默认依次取值", () => {
-  const native = targetFacts({ ...defaults, targetEnv: "native" } as Options, host)
-  assert.equal(vcpkgTargetTriplet(native), "x64-linux")
+  const native: Options = { ...defaults, targetEnv: "native" }
+  assert.equal(vcpkgTargetTriplet(native), undefined)
+  assert.equal(vcpkgTargetTriplet(native, undefined, host.defaultTriplet), "x64-linux")
   assert.equal(vcpkgTargetTriplet(native, { native: "arm64-linux" }), "arm64-linux")
   assert.equal(vcpkgHostTriplet("cache-host", { host: "deps-host" }, host), "cache-host")
   assert.equal(vcpkgHostTriplet(undefined, { host: "deps-host" }, host), "deps-host")
   assert.equal(vcpkgHostTriplet("", undefined, host), "x64-linux")
 
-  const cross = targetFacts(
-    { ...defaults, targetEnv: "cross", vcpkgTriplet: "arm-linux" } as Options,
-    host,
-  )
+  const cross: Options = { ...defaults, targetEnv: "cross", vcpkgTriplet: " arm-linux " }
   assert.equal(vcpkgTargetTriplet(cross, { native: "x64-linux" }), "arm-linux")
 })
 
@@ -265,6 +263,23 @@ test("静态图按目标条件区分本机、交叉与 Toolchain 未知", async 
   // 旧行为：native 不在静态图设置 CMAKE_SYSTEM_PROCESSOR，该分支按未启用计。
   assert.equal(status(native, "arm"), "off")
   assert.equal(status(native, "clang"), "off")
+
+  // 旧行为：从交叉切回 native/toolchain 后残留的 targetTriple 仍参与
+  // CMAKE_SYSTEM_PROCESSOR 条件，不把它顺带修成未知或忽略。
+  const residual = await scanCmakeGraph(
+    root,
+    {
+      ...defaults,
+      compiler: "GCC",
+      targetEnv: "native",
+      targetTriple: "arm-linux-gnueabihf",
+    },
+    {},
+    "CMakeLists.txt",
+  )
+  assert.equal(status(residual, "unix"), "on")
+  assert.equal(status(residual, "arm"), "on")
+  assert.equal(status(residual, "cross"), "off")
 
   const cross = await scanCmakeGraph(
     root,

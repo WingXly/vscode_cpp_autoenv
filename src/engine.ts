@@ -1,7 +1,11 @@
 import { portRequirements } from "./platform"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { currentHost, type HostEnvironment } from "./host/environment"
-import { hostProcess, type ProcessRunner } from "./host/process"
+import {
+  hostProcess,
+  run as execute,
+  type ProcessRunner,
+} from "./host/process"
 import { projectRelative } from "./host/paths"
 import { targetFacts, vcpkgHostTriplet } from "./target/facts"
 import { modeStrategy } from "./build/modes"
@@ -9,7 +13,7 @@ import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
 import * as fs from "node:fs/promises"
 import { dirname, isAbsolute, join, resolve, relative as rel } from "node:path"
-import { relative as relFile, run as execute, read, exists, commit, safe, json, patch } from "./io"
+import { relative as relFile, read, exists, commit, safe, json, patch } from "./io"
 import {
   installedPackages,
   dependencyEnvironment,
@@ -36,6 +40,10 @@ import {
 } from "./generate"
 import type { CmakeModel } from "./cmake"
 export type Log = ((line: string) => void) & { write?: (chunk: string) => void }
+type EngineHost = Pick<
+  HostEnvironment,
+  "arch" | "defaultTriplet" | "hostTriplet"
+> & { env?: HostEnvironment["env"] }
 
 function runner(log: Log, process: ProcessRunner = hostProcess) {
   return async (
@@ -60,8 +68,12 @@ function runner(log: Log, process: ProcessRunner = hostProcess) {
   }
 }
 // CMake Tools can be silent while vcpkg fetches its own build tools.
-function watchDownloads(o: Options, log: Log) {
-  const dir = process.env.VCPKG_DOWNLOADS || join(o.vcpkg, "downloads")
+function watchDownloads(
+  o: Options,
+  log: Log,
+  environment: Readonly<Record<string, string | undefined>> = process.env,
+) {
+  const dir = environment.VCPKG_DOWNLOADS || join(o.vcpkg, "downloads")
   const start = Date.now()
   let active = true,
     checking = false
@@ -182,8 +194,8 @@ async function expectedElfMachine(
   root: string,
   o: Options,
   dbdir: string,
-  target = targetFacts(o),
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
+  target: ReturnType<typeof targetFacts>,
+  host: EngineHost,
 ): Promise<{ code: number; name: string } | undefined> {
   if (o.mode !== "CMake") return undefined
   if (target.kind === "cross") return elfMachineForTarget(target.triple ?? "")
@@ -236,7 +248,7 @@ export async function preflight(
   isolated = false,
   overwriteCache = false,
   locate: ProgramLocator = hostPrograms,
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
+  host: EngineHost = currentHost(),
 ) {
   const strategy = modeStrategy(o.mode)
   if (strategy.preflight === "none") return
@@ -353,7 +365,7 @@ export async function preflight(
     if (o.useVcpkg || o.ports.length) {
       const state = await dependencyEnvironment(root, host)
       if (state.warning) throw Error(state.warning)
-      const check = await probeVcpkg(o.vcpkg)
+      const check = await probeVcpkg(o.vcpkg, 6000, host.env ?? process.env)
       if (check.state !== "ready")
         throw Error("vcpkg " + check.message + "，请查看工具链页面")
       if (!(await exists(join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"))))
@@ -419,7 +431,7 @@ export async function applyConfig(
   log: Log,
   intent: ApplyIntent = {},
   hooks: EngineHooks = {},
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
+  host: EngineHost = currentHost(),
 ) {
   const run = runner(log, hooks.process)
   const strategy = modeStrategy(o.mode)
@@ -477,7 +489,10 @@ export async function applyConfig(
   }
   if (intent.scope === "dependencies") {
     if (!allowsDependencies(p) || !intent.cmake) throw Error("请先授权编辑目标所在的 CMakeLists.txt")
-    const stop = !systemOnly && o.useVcpkg ? watchDownloads(o, log) : undefined
+    const stop =
+      !systemOnly && o.useVcpkg
+        ? watchDownloads(o, log, host.env ?? process.env)
+        : undefined
     try {
       await checkAdditions(p, o, intent.cmake, plan, log, save)
     } finally {
@@ -494,7 +509,9 @@ export async function applyConfig(
     let actualBuild: string | undefined
     if (hooks.configure) {
       const stop =
-        o.useVcpkg || o.ports.length ? watchDownloads(o, log) : undefined
+        o.useVcpkg || o.ports.length
+          ? watchDownloads(o, log, host.env ?? process.env)
+          : undefined
       try {
         const modified = changes.find((c) => c.file === presetPath(p))
         const refresh = modified
@@ -519,7 +536,7 @@ export async function applyConfig(
         await safe(root, o.directory + "/.cmake/api/v1/query/codemodel-v2"),
         "",
       )
-      await run(root, "cmake", cmakeArgs(p, o), 1800000, buildEnv(o))
+      await run(root, "cmake", cmakeArgs(p, o, host), 1800000, buildEnv(o))
       actualBuild = join(root, o.directory)
     }
     if (p.cmakeGraph?.selected.build) {
@@ -679,7 +696,7 @@ export async function verify(
   o: Options,
   log: Log,
   hooks: EngineHooks = {},
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
+  host: EngineHost = currentHost(),
 ) {
   const run = runner(log, hooks.process)
   const root = p.root,
@@ -705,8 +722,10 @@ export async function verify(
     log("⚠ 未找到编译数据库（纯接口库或未导出），继续库/接口验证")
   }
   const sources: string[] = db
-    .map((x: any) => rel(root, joinOrAbsolute(x.directory, x.file)))
-    .filter((n: string) => !n.startsWith("../"))
+    .map((x: any) =>
+      projectRelative(root, joinOrAbsolute(x.directory, x.file)),
+    )
+    .filter((n: string | undefined): n is string => !!n && n !== ".")
   if (db.length) log("✓ 编译数据库 · " + db.length + " 条记录")
   const bins: string[] = []
   if (strategy.verify === "cmake") {

@@ -1,5 +1,5 @@
 import type { Options } from "../model"
-import { json, patch } from "../io"
+import { json, patch } from "../jsonc"
 import { addedPorts } from "./parse"
 import { checkPort } from "./commands"
 

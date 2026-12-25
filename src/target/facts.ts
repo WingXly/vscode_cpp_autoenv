@@ -1,5 +1,5 @@
 import type { Options } from "../model"
-import { currentHost, type HostEnvironment } from "../host/environment"
+import type { HostEnvironment } from "../host/environment"
 
 export type TargetKind = "native" | "cross" | "toolchain"
 
@@ -7,7 +7,8 @@ export type TargetKind = "native" | "cross" | "toolchain"
  * Pure target facts derived from project options. They never come from the
  * client or the host package manager. Fields stay optional where the target
  * is unknown (for example a custom toolchain); each consumer decides how to
- * treat an unknown value.
+ * treat an unknown value. No Node or host runtime is imported here, so the
+ * same rules can be shared with browser-side views.
  */
 export type TargetFacts = {
   kind: TargetKind
@@ -28,21 +29,26 @@ type TargetInput = Pick<
   "targetEnv" | "targetTriple" | "compiler" | "vcpkgTriplet"
 > & { targetEnv?: Options["targetEnv"] }
 
+export function targetKind(o: TargetInput | undefined): TargetKind {
+  const requested = o?.targetEnv ?? "native"
+  return requested === "cross" || requested === "toolchain"
+    ? requested
+    : "native"
+}
+
 /**
  * Derive target facts from build options. A custom toolchain may select its
  * own system, architecture and compiler later, so those fields are omitted.
  */
 export function targetFacts(
   o: TargetInput | undefined,
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet">,
 ): TargetFacts {
-  const requested = o?.targetEnv ?? "native"
-  const kind: TargetKind =
-    requested === "cross" || requested === "toolchain" ? requested : "native"
+  const kind = targetKind(o)
   if (kind === "toolchain") {
     return {
       kind,
-      vcpkgTriplet: (o?.vcpkgTriplet ?? "").trim() || undefined,
+      vcpkgTriplet: vcpkgTargetTriplet(o),
     }
   }
   if (kind === "cross") {
@@ -57,7 +63,7 @@ export function targetFacts(
           ? "Clang"
           : "GNU"
         : undefined,
-      vcpkgTriplet: (o?.vcpkgTriplet ?? "").trim() || undefined,
+      vcpkgTriplet: vcpkgTargetTriplet(o),
     }
   }
   return {
@@ -69,18 +75,24 @@ export function targetFacts(
         ? "Clang"
         : "GNU"
       : undefined,
-    vcpkgTriplet: host.defaultTriplet,
+    vcpkgTriplet: vcpkgTargetTriplet(o, undefined, host.defaultTriplet),
   }
 }
 
-/** Resolve the vcpkg target triplet for a project, preserving native overrides. */
+/**
+ * Single selection rule for the vcpkg target triplet. Native builds use the
+ * project's recorded native triplet (or an explicit fallback); cross and
+ * custom-toolchain builds use the configured target triplet, never the host
+ * override. No fallback means "unknown", which keeps browser callers honest.
+ */
 export function vcpkgTargetTriplet(
-  target: Pick<TargetFacts, "kind" | "vcpkgTriplet">,
+  o: TargetInput | undefined,
   dependencies?: { native?: string },
+  fallback?: string,
 ): string | undefined {
-  return target.kind === "native"
-    ? (dependencies?.native ?? target.vcpkgTriplet)
-    : target.vcpkgTriplet
+  return targetKind(o) === "native"
+    ? (dependencies?.native ?? fallback)
+    : (o?.vcpkgTriplet ?? "").trim() || undefined
 }
 
 /**

@@ -1,11 +1,13 @@
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import { randomUUID } from "node:crypto"
-import { parse, modify, applyEdits, ParseError } from "jsonc-parser"
 import { run as runProcess } from "./host/process"
+import { json, patch } from "./jsonc"
 
-// Non-interactive process execution lives in the host adapter; keep the
-// original import path for callers and tests.
+export { json, patch }
+
+// Compatibility alias for old tests/callers. Production modules import
+// run/ProcessRunner from host/process directly.
 export const run = runProcess
 export async function read(file: string) {
   try {
@@ -20,31 +22,6 @@ export async function exists(file: string) {
     () => true,
     () => false,
   )
-}
-export function json(raw: string | null) {
-  const errors: ParseError[] = []
-  const obj = parse(raw ?? "{}", errors, { allowTrailingComma: true })
-  if (errors.length || !obj || typeof obj !== "object" || Array.isArray(obj))
-    throw Error("配置文件解析失败，请检查 JSON 语法")
-  return obj
-}
-export function patch(raw: string | null, values: Record<string, unknown>) {
-  let text = raw ?? "{}\n"
-  json(text)
-  for (const [k, v] of Object.entries(values)) {
-    if (JSON.stringify(json(text)[k]) === JSON.stringify(v)) continue
-    text = applyEdits(
-      text,
-      modify(text, [k], v, {
-        formattingOptions: {
-          insertSpaces: true,
-          tabSize: 4,
-          eol: text.includes("\r\n") ? "\r\n" : "\n",
-        },
-      }),
-    )
-  }
-  return text
 }
 export function relative(p: string) {
   if (

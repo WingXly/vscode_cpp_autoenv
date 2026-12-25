@@ -22,7 +22,7 @@ import {
   sourceDirectory,
   previewCmakeModel,
 } from "./generate"
-import { scopeFor, preferenceKeys, type Scope } from "./scope"
+import { scopeFor, type Scope } from "./scope"
 import { applyConfig, verify } from "./engine"
 import type { ApplyIntent, EngineHooks } from "./engine"
 import {
@@ -39,8 +39,8 @@ import {
 import { collectDependencyFiles } from "./dependencyFiles"
 import { editLinks } from "./linking"
 import {
-  aptCommand,
   aptPreview,
+  linuxAptSource,
   search,
   usageFor,
   packageCatalog,
@@ -54,7 +54,7 @@ import {
 } from "./cmakeGraph"
 import { applyLocalEdit, type LocalEdit } from "./cmakeLocalEdit"
 import { initCmakeSyntax } from "./cmakeSyntax"
-import { currentHost, isLinuxHost } from "./host/environment"
+import { currentHost, hostAllowsWorkspaceOperations } from "./host/environment"
 import {
   aptSimulation,
   commandDisplay,
@@ -63,8 +63,16 @@ import {
 } from "./host/terminal"
 import { projectRelative } from "./host/paths"
 import { ProjectStateRepository } from "./state/projectState"
-import { decideRequest } from "./application/request"
+import {
+  decideRequest,
+  manualDraftOptions,
+  planScope,
+  verifyRequiresFull,
+  type RequestDecision,
+} from "./application/request"
 import { applyProject } from "./application/applyProject"
+import { vcpkgTargetTriplet } from "./target/facts"
+import { assertPreviewSelection, stalePreviewFile } from "./application/preview"
 const title = "vscode-cpp-autoenv"
 export function activate(ctx: v.ExtensionContext) {
   const host = currentHost(v.env.remoteName)
@@ -217,9 +225,8 @@ export function activate(ctx: v.ExtensionContext) {
           actualGenerator === "Unix Makefiles"
         )
           p.options.generator = actualGenerator
-        const rel = pathRelative(root, p.actualBuild).replace(/\\/g, "/")
-        if (!p.needsConfigure && rel && rel !== "." && !rel.startsWith("..") && !rel.startsWith("/"))
-          p.options.directory = rel
+        const rel = projectRelative(root, p.actualBuild)
+        if (!p.needsConfigure && rel && rel !== ".") p.options.directory = rel
       }
     }
     if (p.options.mode === "CMake") {
@@ -424,7 +431,7 @@ export function activate(ctx: v.ExtensionContext) {
     if (m.type === "scan" && roots().includes(m.root)) root = m.root
     if (!roots().includes(root)) root = roots()[0]
     if (!root) throw Error("请先打开一个 Linux 工程目录")
-    if (!v.workspace.isTrusted || !isLinuxHost(host))
+    if (!v.workspace.isTrusted || !hostAllowsWorkspaceOperations(host))
       throw Error("请在受信任的 Linux 工作区或 Remote SSH 窗口运行")
     if (m.type === "scan" || !project || project.root !== root) {
       const fresh = await scan(root)
@@ -453,11 +460,10 @@ export function activate(ctx: v.ExtensionContext) {
     if ((o.mode !== "CMake" || !allowsDependencies(p)) &&
         (m.type === "editLinks" || (m.type === "apt" && m.link) || m.type === "apply"))
       throw Error("请先应用并验证 CMake 配置，并确认目标文件可编辑")
-    if ((m.type === "preview" || m.type === "validate") && o.mode === "Manual") {
-      // Never persist a stale build or dependency draft when disabling management.
-      const preferences = Object.fromEntries(preferenceKeys.map(k => [k, o[k]]))
-      o = { ...p.options, ...preferences, mode: o.mode }
-    }
+    let decision: RequestDecision | undefined
+    if (m.type === "preview" || m.type === "validate" || m.type === "apply")
+      decision = decideRequest(m.type, p, { options: o, cmake: m.cmake })
+    else o = manualDraftOptions(p, o)
     switch (m.type) {
       case "discard": {
         const {plan, restored, rollback} = await discardPlan(
@@ -594,9 +600,9 @@ export function activate(ctx: v.ExtensionContext) {
         break
       }
       case "preview": {
-        const decision = decideRequest("preview", p, { options: o, cmake: m.cmake })
-        o = decision.options
-        preview = (await scopedPlan(p, o, decision.requested, m.cmake ? { cmake: m.cmake } : {}, host))
+        const d = decision!
+        o = d.options
+        preview = (await scopedPlan(p, o, planScope(d), m.cmake ? { cmake: m.cmake } : {}, host))
           .changes
         void send(
           "preview",
@@ -630,18 +636,17 @@ export function activate(ctx: v.ExtensionContext) {
       }
       case "apply":
       case "validate": {
-        const decision = decideRequest(m.type, p, { options: o, cmake: m.cmake })
-        o = decision.options
+        const d = decision!
+        o = d.options
         const omitted = new Set<string>(m.omitted ?? [])
-        if (omitted.size && !preview.some(c => !omitted.has(c.file)))
-          throw Error("请重新预览并至少保留一项更改")
-        const execution = decision.execution
+        assertPreviewSelection(preview, omitted)
+        const execution = d.execution
         if (execution === "none") return
-        for (const c of preview.filter(c => !omitted.has(c.file)))
-          if ((await read(join(root, c.file))) !== c.before) {
-            preview = []
-            throw Error("预览后文件发生变化，请重新检测并预览 " + c.file)
-          }
+        const stale = await stalePreviewFile(root, preview, omitted, read)
+        if (stale) {
+          preview = []
+          throw Error("预览后文件发生变化，请重新检测并预览 " + stale)
+        }
         preview = []
         try {
           project = await apply(
@@ -667,7 +672,7 @@ export function activate(ctx: v.ExtensionContext) {
       }
       case "verify": {
         const latest = await scan(root, false, undefined, true)
-        if ((latest.managed || latest.buildReady) && latest.needsConfigure) {
+        if (verifyRequiresFull(latest)) {
           project = await apply(latest, latest.options, "full")
           void send("project", project)
           break
@@ -678,7 +683,7 @@ export function activate(ctx: v.ExtensionContext) {
       case "checkVcpkg":
         void send("vcpkgCheck", {
           workspace: root,
-          check: await probeVcpkg(o.vcpkg),
+          check: await probeVcpkg(o.vcpkg, 6000, host.env),
         })
         break
       case "probe": {
@@ -717,11 +722,7 @@ export function activate(ctx: v.ExtensionContext) {
             !!m.installed,
             p.dependencies?.installed
               .filter(
-                (x) =>
-                  x.triplet ===
-                  (o.targetEnv === "native"
-                    ? p.dependencies?.native
-                    : o.vcpkgTriplet),
+                (x) => x.triplet === vcpkgTargetTriplet(o, p.dependencies),
               )
               .map((x) => x.name),
             host,
@@ -735,7 +736,7 @@ export function activate(ctx: v.ExtensionContext) {
         )
         break
       case "apt": {
-        const parts = aptCommand(m.action, m.name)
+        const parts = linuxAptSource.command(m.action, m.name)
         if (!m.link || m.action !== "install") {
           await terminal(parts, root, async () => {
             if (project === p) void send("refreshCatalog", root)
@@ -785,7 +786,7 @@ export function activate(ctx: v.ExtensionContext) {
       }
       case "tool": {
         if (m.name === "vcpkg") {
-          const state = await probeVcpkg(o.vcpkg)
+          const state = await probeVcpkg(o.vcpkg, 6000, host.env)
           if (state.state === "permission") {
             await terminal(["chmod", "u+x", "--", join(o.vcpkg, "vcpkg")], root)
             break
@@ -803,7 +804,7 @@ export function activate(ctx: v.ExtensionContext) {
             root,
           )
         } else if (Object.hasOwn(tools, m.name))
-          await terminal(aptCommand("install", tools[m.name]), root)
+          await terminal(linuxAptSource.command("install", tools[m.name]), root)
         break
       }
       case "batch": {
@@ -983,7 +984,7 @@ export function activate(ctx: v.ExtensionContext) {
         p.root !== m.root ||
         !roots().includes(p.root) ||
         !v.workspace.isTrusted ||
-        !isLinuxHost(host)
+        !hostAllowsWorkspaceOperations(host)
       )
         return
       const request = ++latestCatalog
@@ -1082,7 +1083,7 @@ export function activate(ctx: v.ExtensionContext) {
         void send("extensions")
         return send("busy", false)
       }
-      if (!roots().length || !isLinuxHost(host)) {
+      if (!roots().length || !hostAllowsWorkspaceOperations(host)) {
         void send(
           "error",
           "工程配置需要打开 Linux 工作区，请通过 Remote SSH 打开工程。",

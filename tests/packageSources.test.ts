@@ -23,6 +23,7 @@ function fakeSources(over: Partial<PackageSources> = {}): PackageSources {
       installed: async () => [{ name: "libfmt-dev", version: "9", arch: "amd64" }],
       search: async () => [pkg("libfmt-dev", { installed: true })],
       preview: async () => "模拟结果",
+      command: (action, name) => ["sudo", "apt-get", action, name],
       ...over.apt,
     },
     pkgConfig: {

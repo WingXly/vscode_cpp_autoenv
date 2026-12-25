@@ -6,11 +6,13 @@ import {
   type Options,
   type Package,
 } from "../model"
-import { json, read, run, safe } from "../io"
+import { json, read, safe } from "../io"
+import { run } from "../host/process"
 import { installedPackages, moduleOwners, usageMapping } from "./parse"
 import { aptCommand, checkPort } from "./commands"
 import { portForModule } from "../providers"
 import type { HostEnvironment } from "../host/environment"
+import { vcpkgTargetTriplet } from "../target/facts"
 
 export type InstalledDebian = { name: string; version: string; arch: string }
 
@@ -19,6 +21,8 @@ export interface AptSource {
   installed(root: string): Promise<InstalledDebian[]>
   search(root: string, q: string, installed: boolean): Promise<Package[]>
   preview(root: string, action: string, name: string): Promise<string>
+  /** Validated argv for the interactive install/remove command (never executed here). */
+  command(action: string, name: string): string[]
 }
 
 /** Read-only pkg-config visibility; installing belongs to the APT provider. */
@@ -258,9 +262,9 @@ async function vcpkgUsage(
   host: Pick<HostEnvironment, "defaultTriplet">,
 ): Promise<string> {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return ""
-  const triplet = o.targetEnv === "native" ? host.defaultTriplet : o.vcpkgTriplet
+  const triplet = vcpkgTargetTriplet(o, undefined, host.defaultTriplet)
   const paths = o.vcpkg ? [join(o.vcpkg, "ports", name, "usage")] : []
-  const dir = /^[\w-]+$/.test(triplet)
+  const dir = triplet && /^[\w-]+$/.test(triplet)
     ? join(root, envFolder, triplet, triplet, "share", name)
     : undefined
   if (dir) paths.unshift(join(dir, "usage"))
@@ -330,6 +334,7 @@ export const linuxAptSource: AptSource = {
   installed: installedDebian,
   search: aptSearch,
   preview: aptPreview,
+  command: aptCommand,
 }
 
 export const linuxPkgConfigSource: PkgConfigSource = {

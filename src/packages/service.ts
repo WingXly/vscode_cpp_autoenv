@@ -2,6 +2,7 @@ import type { PackageCatalog } from "../catalog"
 import type { Options, Package } from "../model"
 import { combinedResults } from "../providers"
 import { currentHost, type HostEnvironment } from "../host/environment"
+import { targetKind } from "../target/facts"
 import {
   linuxPackageSources,
   type PackageSources,
@@ -54,7 +55,7 @@ export async function searchPackages(
       searchPackages(root, o, "vcpkg", q, false, [], host, sources).catch(
         () => [],
       ),
-      o.targetEnv === "native"
+      targetKind(o) === "native"
         ? (q
             ? searchPackages(root, o, "pkg-config", q, false, [], host, sources)
             : sources.pkgConfig.visible(root)

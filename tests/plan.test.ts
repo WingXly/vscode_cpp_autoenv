@@ -30,8 +30,10 @@ import {
 } from "../src/cmake"
 import { firstConfigurePreset, selectPreset, configureOnce, ConfigurationFailed } from "../src/presets"
 import { discover } from "../src/inspect"
-import { manifest, dependencyEnvironment, nativeTriplet } from "../src/packages"
+import { manifest, dependencyEnvironment } from "../src/packages"
+import { currentHost } from "../src/host/environment"
 import { Plan } from "../src/io"
+const nativeTriplet = currentHost().defaultTriplet
 async function sample(options: Partial<Options> = {}) {
   const root = await mkdtemp(join(tmpdir(), "pack-plus-"))
   const p: Project = {

@@ -1,5 +1,6 @@
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
-import { read, run, safe } from "./io"
+import { read, safe } from "./io"
+import { run } from "./host/process"
 
 async function registeredDirectory(build: string, home: string, source: string) {
   const pending = [resolve(build)]

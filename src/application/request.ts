@@ -21,6 +21,19 @@ export type RequestDecision = {
 }
 
 /**
+ * Strip stale build/dependency drafts when working in Manual mode. Shared by
+ * all non-apply messages so the sidebar, search and preview see the same
+ * effective options as the old entry gate.
+ */
+export function manualDraftOptions(p: Project, options: Options): Options {
+  if (options.mode !== "Manual") return options
+  const preferences = Object.fromEntries(
+    preferenceKeys.map((key) => [key, options[key]]),
+  ) as Partial<Options>
+  return { ...p.options, ...preferences, mode: options.mode }
+}
+
+/**
  * Interpret a preview/validate/apply request without touching files or state.
  * Preview is display-only; apply is the explicit environment-restore entry,
  * so only apply promotes none/settings to configure. Validate promotes a
@@ -32,13 +45,8 @@ export function decideRequest(
   draft: RequestDraft,
 ): RequestDecision {
   let options = draft.options
-  if ((kind === "preview" || kind === "validate") && options.mode === "Manual") {
-    // Never persist a stale build or dependency draft when disabling management.
-    const preferences = Object.fromEntries(
-      preferenceKeys.map((key) => [key, options[key]]),
-    ) as Partial<Options>
-    options = { ...p.options, ...preferences, mode: options.mode }
-  }
+  if (kind === "preview" || kind === "validate")
+    options = manualDraftOptions(p, options)
   const requested = scopeFor(p, options, draft.cmake)
   const pendingConfigure =
     kind === "validate" &&
@@ -57,4 +65,14 @@ export function decideRequest(
 /** Preview plans its requested scope; validate/apply plan the executed scope. */
 export function planScope(decision: RequestDecision): Scope {
   return decision.kind === "preview" ? decision.requested : decision.execution
+}
+
+/**
+ * The standalone verify command re-applies when an already managed/built
+ * project is waiting for configuration; otherwise it only verifies.
+ */
+export function verifyRequiresFull(
+  p: Pick<Project, "managed" | "buildReady" | "needsConfigure">,
+): boolean {
+  return (!!p.managed || !!p.buildReady) && !!p.needsConfigure
 }

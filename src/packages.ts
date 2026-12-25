@@ -25,9 +25,6 @@ export {
   type VcpkgSource,
 } from "./packages/sources"
 
-/** Compatibility constant for native target triplet; new code accepts host facts. */
-export const nativeTriplet = currentHost().defaultTriplet
-
 export async function dependencyEnvironment(
   root: string,
   host: Pick<HostEnvironment, "defaultTriplet" | "hostTriplet"> = currentHost(),

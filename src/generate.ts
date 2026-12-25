@@ -19,7 +19,7 @@ import { isC, compilers, std } from "./inspect"
 import { manifest, list } from "./packages"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { currentHost, type HostEnvironment } from "./host/environment"
-import { targetFacts } from "./target/facts"
+import { targetFacts, vcpkgTargetTriplet } from "./target/facts"
 import { projectRelative } from "./host/paths"
 import { modeStrategy } from "./build/modes"
 import {
@@ -313,9 +313,11 @@ export function cmakeVars(
     // bootstrap host tools even when every requested port is already present
     // in the project environment. Set both states explicitly so a cached OFF
     // cannot leak into a later apply that actually needs an installation.
-    const targetTriplet = env === "native"
-      ? (p.dependencies?.native ?? host.defaultTriplet)
-      : target.vcpkgTriplet
+    const targetTriplet = vcpkgTargetTriplet(
+      o,
+      p.dependencies,
+      host.defaultTriplet,
+    )
     const installed = targetTriplet
       ? (p.dependencies?.installedByTarget?.[targetTriplet] ??
           (p.dependencies?.installed ?? []).filter((x) => x.triplet === targetTriplet))

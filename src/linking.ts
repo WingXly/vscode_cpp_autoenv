@@ -9,6 +9,7 @@ import {
 import { mappings, Options, Project, LinkChoice } from "./model"
 import { assertSources, portForModule, systemMatch } from "./providers"
 import { portRequirements } from "./platform"
+import { vcpkgTargetTriplet } from "./target/facts"
 
 export type DependencyEdit = { model: CmakeModel; options: Options }
 export const mappingFor = (p: Project, o: Options, name: string) =>
@@ -143,8 +144,7 @@ function local(model: CmakeModel, s: string) {
 }
 
 function projectContext(p: Project, o: Options) {
-  const triplet =
-    o.targetEnv === "native" ? p.dependencies?.native : o.vcpkgTriplet
+  const triplet = vcpkgTargetTriplet(o, p.dependencies)
   const installed = new Set(
     p.dependencies?.installed
       .filter((pkg) => pkg.triplet === triplet)

@@ -7,6 +7,7 @@ import {
 } from "./model"
 import { mappingFor,nativeLibs } from "./linking"
 import { declaresPackage, linkedTargets } from "./deps"
+import { vcpkgTargetTriplet } from "./target/facts"
 
 export type PackageCatalog = {
   apt: { name: string; version: string; arch: string }[]
@@ -101,8 +102,7 @@ export function libraryLists(
   const handledPackages = new Set(["PkgConfig"])
   const handledLinks = new Set<string>()
   const manifestOnly: string[] = []
-  const triplet =
-    o.targetEnv === "native" ? p.dependencies?.native : o.vcpkgTriplet
+    const triplet = vcpkgTargetTriplet(o, p.dependencies)
   const localPackages =
     p.dependencies?.installedByTarget?.[triplet ?? ""] ?? p.dependencies?.installed ?? []
   for (const name of o.ports) {

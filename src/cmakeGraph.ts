@@ -674,7 +674,12 @@ function defaultVars(
   const m = new Map<string, string | undefined>()
   const target = targetFacts(o, host)
   m.set("CMAKE_BUILD_TYPE", o?.build ?? "Debug")
-  if (target.triple) m.set("CMAKE_SYSTEM_PROCESSOR", target.arch)
+  // Preserve the legacy graph input: a residual targetTriple from an earlier
+  // cross selection still contributes the processor token, even though it
+  // does not make a native/toolchain target cross-compiling. This matches
+  // the pre-refactor graph and is pinned by the residual-triple test.
+  if (o?.targetTriple)
+    m.set("CMAKE_SYSTEM_PROCESSOR", o.targetTriple.split("-")[0])
   m.set(
     "CMAKE_CROSSCOMPILING",
     target.kind === "native"
