@@ -21,6 +21,7 @@ import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { currentHost, type HostEnvironment } from "./host/environment"
 import { targetFacts } from "./target/facts"
 import { projectRelative } from "./host/paths"
+import { modeStrategy } from "./build/modes"
 import {
   CmakeModel,
   CmakeScopedValue,
@@ -884,8 +885,9 @@ export async function planFor(
   intent: PlanIntent = {},
   host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
 ) {
-  if (o.mode === "Manual") return planEditor(p, o, new Plan(p.root))
-  if (o.mode === "CMake") {
+  const strategy = modeStrategy(o.mode)
+  if (strategy.plan === "manual") return planEditor(p, o, new Plan(p.root))
+  if (strategy.plan === "cmake") {
     await assertCmakeUnchanged(p)
     assertSources(p.options, o)
   }
@@ -902,10 +904,10 @@ export async function planFor(
   if (initial.created)
     await plan.put(initial.created.file, (s) => s ?? initial.created!.content)
 
-  if (o.mode === "CMake") return planCmake(p, o, plan, intent, source, entries, host)
+  if (strategy.plan === "cmake")
+    return planCmake(p, o, plan, intent, source, entries, host)
 
-  if (o.mode !== "CMake" && o.system.length)
-    throw Error("依赖自动链接需要 CMake 模式")
+  if (o.system.length) throw Error("依赖自动链接需要 CMake 模式")
   const commands: Command[] = [],
     launches: any[] = [],
     tasks: any[] = []
@@ -936,7 +938,7 @@ export async function planFor(
       ...(main ? { group: { kind: "build", isDefault: true } } : {}),
     })
   }
-  if (o.mode === "Make") {
+  if (strategy.plan === "make") {
     commands.push(call("Make", "make", "-j4"))
     launch("GDB", ws + (o.program || "bin/" + o.name), buildLabel)
   } else {
@@ -946,7 +948,7 @@ export async function planFor(
       "compile_commands.json",
       () => JSON.stringify(d.database, null, 2) + "\n",
     )
-    if (o.mode === "Active") {
+    if (strategy.plan === "active") {
       for (const c of [false, true]) {
         const s = source.find((f) => isC(f) === c)
         if (!s) continue
@@ -997,7 +999,7 @@ export async function planFor(
 }
 
 async function planEditor(p: Project, o: Options, plan: Plan) {
-  const manual = o.mode === "Manual"
+  const manual = modeStrategy(o.mode).plan === "manual"
   const settings: Record<string, unknown> = {
     "clangd.enable": o.clangd,
     "C_Cpp.intelliSenseEngine": o.clangd ? "disabled" : "default",

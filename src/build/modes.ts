@@ -1,0 +1,79 @@
+import type { Options } from "../model"
+
+export type ModeId = Options["mode"]
+
+/** How the mode turns project options into files/tasks. */
+export type ModePlanKind = "manual" | "cmake" | "direct" | "active" | "make"
+
+/** Which shared preflight checks apply before files are written. */
+export type ModePreflightKind = "none" | "safe" | "cmake" | "make"
+
+/** What happens after files are committed. */
+export type ModeApplyKind = "manual" | "cmake" | "make" | "databaseOnly"
+
+/** How build artifacts are produced and checked during verify. */
+export type ModeVerifyKind = "manual" | "cmake" | "make" | "direct"
+
+export type ModeStrategy = {
+  readonly id: ModeId
+  readonly plan: ModePlanKind
+  readonly preflight: ModePreflightKind
+  readonly apply: ModeApplyKind
+  readonly verify: ModeVerifyKind
+  /** Direct/Active verification entry selection; omitted for other modes. */
+  readonly verifyEntries?: "single" | "all"
+}
+
+/**
+ * One row per build mode. Keeping the differences in a strategy table avoids
+ * a platform x mode x compiler hierarchy: platform facts live in host/target
+ * modules and tool adapters; this table only selects build-mode behaviour.
+ */
+const strategies: Record<ModeId, ModeStrategy> = {
+  CMake: {
+    id: "CMake",
+    plan: "cmake",
+    preflight: "cmake",
+    apply: "cmake",
+    verify: "cmake",
+  },
+  Make: {
+    id: "Make",
+    plan: "make",
+    preflight: "make",
+    apply: "make",
+    verify: "make",
+  },
+  Direct: {
+    id: "Direct",
+    plan: "direct",
+    preflight: "safe",
+    apply: "databaseOnly",
+    verify: "direct",
+    verifyEntries: "single",
+  },
+  Active: {
+    id: "Active",
+    plan: "active",
+    preflight: "safe",
+    apply: "databaseOnly",
+    verify: "direct",
+    verifyEntries: "all",
+  },
+  Manual: {
+    id: "Manual",
+    plan: "manual",
+    preflight: "none",
+    apply: "manual",
+    verify: "manual",
+  },
+}
+
+export function modeStrategy(mode: ModeId): ModeStrategy {
+  return strategies[mode]
+}
+
+/** Ordered matrix kept public for the mode regression tests. */
+export function allModeStrategies(): readonly ModeStrategy[] {
+  return Object.values(strategies)
+}

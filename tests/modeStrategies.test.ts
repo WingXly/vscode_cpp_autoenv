@@ -1,0 +1,25 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { allModeStrategies, modeStrategy } from "../src/build/modes"
+
+test("构建模式策略矩阵区分计划、预检、提交后执行与验证方式", () => {
+  const matrix = Object.fromEntries(
+    allModeStrategies().map((s) => [
+      s.id,
+      [s.plan, s.preflight, s.apply, s.verify, s.verifyEntries ?? ""],
+    ]),
+  )
+  assert.deepEqual(matrix, {
+    CMake: ["cmake", "cmake", "cmake", "cmake", ""],
+    Make: ["make", "make", "make", "make", ""],
+    Direct: ["direct", "safe", "databaseOnly", "direct", "single"],
+    Active: ["active", "safe", "databaseOnly", "direct", "all"],
+    Manual: ["manual", "none", "manual", "manual", ""],
+  })
+})
+
+test("模式策略按每种模式独立选择，不受宿主和平台影响", () => {
+  for (const mode of ["CMake", "Make", "Direct", "Active", "Manual"] as const) {
+    assert.equal(modeStrategy(mode).id, mode)
+  }
+})

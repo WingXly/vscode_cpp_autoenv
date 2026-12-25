@@ -4,6 +4,7 @@ import { currentHost, type HostEnvironment } from "./host/environment"
 import { hostProcess, type ProcessRunner } from "./host/process"
 import { projectRelative } from "./host/paths"
 import { targetFacts, vcpkgHostTriplet } from "./target/facts"
+import { modeStrategy } from "./build/modes"
 import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
 import * as fs from "node:fs/promises"
@@ -237,10 +238,11 @@ export async function preflight(
   locate: ProgramLocator = hostPrograms,
   host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
 ) {
-  if (o.mode === "Manual") return
+  const strategy = modeStrategy(o.mode)
+  if (strategy.preflight === "none") return
   const root = p.root
   await safe(root, o.directory)
-  if (o.mode === "CMake") {
+  if (strategy.preflight === "cmake") {
     const dir = join(root, o.directory)
     let cache = isolated ? null : await read(join(dir, "CMakeCache.txt"))
     const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
@@ -360,7 +362,7 @@ export async function preflight(
       await safe(root, join(envFolder, triplet))
     }
   }
-  if (o.mode === "Make" && !p.make) throw Error("找不到 Makefile")
+  if (strategy.preflight === "make" && !p.make) throw Error("找不到 Makefile")
 }
 
 export function missingVcpkgPorts(
@@ -420,6 +422,7 @@ export async function applyConfig(
   host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
 ) {
   const run = runner(log, hooks.process)
+  const strategy = modeStrategy(o.mode)
   if (intent.scope === "none") return []
   const include = (c: {file: string}) => !intent.omitted?.has(c.file)
   if (intent.scope === "settings") {
@@ -453,7 +456,7 @@ export async function applyConfig(
   const root = p.root
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
-  if (intent.scope !== "dependencies" && o.mode === "CMake" && (o.useVcpkg || o.ports.length)) {
+  if (intent.scope !== "dependencies" && strategy.apply === "cmake" && (o.useVcpkg || o.ports.length)) {
     const triplet = cmakeVars(p, o, host).VCPKG_TARGET_TRIPLET
     const folder = await safe(root, join(envFolder, triplet))
     await fs.mkdir(folder, { recursive: true })
@@ -485,9 +488,9 @@ export async function applyConfig(
   log("已写入 " + changes.length + " 个文件")
   if (previous["clangd.enable"] !== o.clangd)
     log("语言服务设置已更新，建议重新加载窗口")
-  if (o.mode === "Manual" || intent.scope === "dependencies") return changes
+  if (strategy.apply === "manual" || intent.scope === "dependencies") return changes
   let db = join(root, "compile_commands.json")
-  if (o.mode === "CMake") {
+  if (strategy.apply === "cmake") {
     let actualBuild: string | undefined
     if (hooks.configure) {
       const stop =
@@ -602,7 +605,7 @@ export async function applyConfig(
       throw Error("未生成 compile_commands.json，请确认 CMake Tools 已成功配置")
     if (o.target && !p.targets.some((t) => t.name === o.target))
       throw Error("找不到选定目标 " + o.target)
-  } else if (o.mode === "Make") {
+  } else if (strategy.apply === "make") {
     if (p.versions.bear && !intent.omitted?.has("compile_commands.json")) {
       log("Bear 正在捕获 make -B 的完整编译命令…")
       await safe(root, "compile_commands.json")
@@ -680,10 +683,11 @@ export async function verify(
 ) {
   const run = runner(log, hooks.process)
   const root = p.root,
+    strategy = modeStrategy(o.mode),
     dbdir =
-      o.mode === "CMake" ? (p.actualBuild ?? join(root, o.directory)) : root
+      strategy.verify === "cmake" ? (p.actualBuild ?? join(root, o.directory)) : root
   const settings = json(await read(join(root, ".vscode/settings.json")))
-  if (o.mode === "CMake" && !p.managed && !p.buildReady &&
+  if (strategy.verify === "cmake" && !p.managed && !p.buildReady &&
       settings["clangd.enable"] === undefined && settings["C_Cpp.intelliSenseEngine"] === undefined)
     log("沿用工作区语言服务设置")
   else if (
@@ -692,12 +696,12 @@ export async function verify(
   )
     throw Error("语言服务设置不匹配，请重新应用")
   else log("✓ " + (o.clangd ? "clangd" : "IntelliSense") + " 已配置")
-  if (o.mode === "Manual") return
+  if (strategy.verify === "manual") return
   const db = JSON.parse(
     (await read(join(dbdir, "compile_commands.json"))) ?? "[]",
   )
   if (!db.length) {
-    if (o.mode !== "CMake") throw Error("未找到有效编译数据库")
+    if (strategy.verify !== "cmake") throw Error("未找到有效编译数据库")
     log("⚠ 未找到编译数据库（纯接口库或未导出），继续库/接口验证")
   }
   const sources: string[] = db
@@ -705,7 +709,7 @@ export async function verify(
     .filter((n: string) => !n.startsWith("../"))
   if (db.length) log("✓ 编译数据库 · " + db.length + " 条记录")
   const bins: string[] = []
-  if (o.mode === "CMake") {
+  if (strategy.verify === "cmake") {
     if (p.cmakeGraph?.selected.build) {
       const home = (await read(join(dbdir,"CMakeCache.txt")))?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
       if (!home || resolve(home)!==resolve(root,sourceDirectory(p)))
@@ -727,11 +731,11 @@ export async function verify(
     if (!db.length && !(await interfaceOnly(dbdir)))
       throw Error("未找到有效编译数据库")
     if (!bins.length) log("✓ 构建成功 · 无可执行目标，按库工程验证")
-  } else if (o.mode === "Make") {
+  } else if (strategy.verify === "make") {
     await run(root, "make", ["-j4"])
     bins.push(o.program || "bin/" + o.name)
   } else {
-    const active = o.mode === "Active" ? p.entries : [""]
+    const active = strategy.verifyEntries === "all" ? p.entries : [""]
     if (!active.length) throw Error("找不到 main() 入口")
     for (const entry of active) {
       const d = direct(p, o, p.source, entry)
@@ -742,14 +746,14 @@ export async function verify(
   log("✓ 构建成功")
   const target = targetFacts(o, host)
   const expectedElf = await expectedElfMachine(root, o, dbdir, target, host)
-  if (o.mode === "CMake" && !expectedElf)
+  if (strategy.verify === "cmake" && !expectedElf)
     log("⚠ 无法识别目标架构，跳过 ELF 架构检查")
-  const crossTarget = o.mode === "CMake" && target.kind !== "native"
+  const crossTarget = strategy.verify === "cmake" && target.kind !== "native"
   if (crossTarget && o.crossGdbSkip !== false)
     log("⚠ 交叉编译或自定义 Toolchain 目标，跳过本机 GDB 符号检查")
   for (const file of bins) {
     if (!(await exists(join(root, file)))) {
-      if (o.mode !== "CMake") throw Error("未找到调试程序 " + file)
+      if (strategy.verify !== "cmake") throw Error("未找到调试程序 " + file)
       log("⚠ 未找到调试程序（可能未包含在默认构建中），跳过符号检查 · " + file)
       continue
     }
@@ -807,7 +811,7 @@ export async function verify(
     const drivers = await compilerDrivers(root, o, dbdir)
     const optional = new Set<string>()
     const required = new Set<string>()
-    if (o.mode === "CMake") {
+  if (strategy.verify === "cmake") {
       for (const target of p.cmake?.targets ?? []) {
         const set = target.flags?.includes("EXCLUDE_FROM_ALL")
           ? optional
