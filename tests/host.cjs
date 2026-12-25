@@ -3,7 +3,7 @@ const fs = require("node:fs")
 const assert = require("node:assert/strict")
 exports.run = async function () {
   const ext = vscode.extensions.getExtension(
-    "WingXly.vscode-cpp-autoenv",
+    "WingXly.vscode-cpp-autoenv2",
   )
   assert(ext)
   await vscode.commands.executeCommand("cppPlus.open")
