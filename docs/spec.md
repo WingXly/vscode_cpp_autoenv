@@ -159,3 +159,7 @@ IF YOU ARE AN AI AGENT, YOU HAVE READ PERMISSION AND DO NOT HAVE MODIFY PERMISSI
 6. 同步项目依赖页面。
 7. 对于无法识别的目标，在输入时直接提示，并保留手动链接入口。
 8. 多文件工程中，依赖清单应归属于生成入口，链接声明归属于定义该目标的 CMakeLists。
+
+## 17. 2026/12/25
+
+严格遵循设计模式对项目代码进行重构，以便后续的跨平台移植和多语言设计。
