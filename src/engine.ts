@@ -107,7 +107,25 @@ export type EngineHooks = {
   ) => Promise<string | void>
   build?: (p: Project, o: Options, log: Log) => Promise<void>
 }
-export type ApplyIntent = PlanIntent & { scope?: Scope; omitted?: ReadonlySet<string> }
+export type ApplyIntent = PlanIntent & {
+  scope?: Scope
+  omitted?: ReadonlySet<string>
+  /** Confirmed by the user after CacheConflictError: clear the old cache and reconfigure in place. */
+  overwriteCache?: boolean
+}
+
+export class CacheConflictError extends Error {
+  constructor(
+    public dir: string,
+    public actualHome: string | undefined,
+    public actualGenerator: string | undefined,
+    public wantedHome: string,
+    public wantedGenerator: string,
+  ) {
+    super("已有缓存属于其他工程或生成器，请换一个构建目录")
+    this.name = "CacheConflictError"
+  }
+}
 
 const ELF_MACHINE_NAMES: Record<number, string> = {
   3: "x86",
@@ -203,23 +221,41 @@ async function executables(
   }
   return result
 }
-export async function preflight(p: Project, o: Options, isolated = false) {
+export async function preflight(
+  p: Project,
+  o: Options,
+  isolated = false,
+  overwriteCache = false,
+) {
   if (o.mode === "Manual") return
   const root = p.root
   await safe(root, o.directory)
   if (o.mode === "CMake") {
     const dir = join(root, o.directory)
-    const cache = isolated ? null : await read(join(dir, "CMakeCache.txt"))
+    let cache = isolated ? null : await read(join(dir, "CMakeCache.txt"))
     const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
     const generator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.*)$/m)?.[1]
     const sourceDir = p.cmakeGraph?.selected.build
       ? resolve(root, dirname(p.cmakeGraph.selected.build))
       : root
-    if (
+    const conflict =
       (home && resolve(home) !== resolve(sourceDir)) ||
       (generator && generator !== o.generator)
-    )
-      throw Error("已有缓存属于其他工程或生成器，请换一个构建目录")
+    if (conflict) {
+      if (!overwriteCache)
+        throw new CacheConflictError(
+          dir,
+          home,
+          generator,
+          sourceDir,
+          o.generator,
+        )
+      // A confirmed overwrite removes only CMake's own cache/state. Build
+      // artifacts and unrelated files in the directory are left untouched.
+      await fs.rm(join(dir, "CMakeCache.txt"), { force: true })
+      await fs.rm(join(dir, "CMakeFiles"), { recursive: true, force: true })
+      cache = null
+    }
     if (cache && compileConfigActive(p, o)) {
       const vars = cmakeVars(p, o)
       const configured = await configuredCompilers(root, dir)
@@ -395,7 +431,12 @@ export async function applyConfig(
   if (o.directory !== initialDir) log("已切换到独立构建目录 · " + o.directory)
   const delta = intent.scope === "dependencies" && intent.cmake && additions(p, o, intent.cmake)
   const systemOnly = delta && !delta.ports.length && delta.libs.every(lib => lib.startsWith("PkgConfig::"))
-  await preflight(p, systemOnly ? { ...o, useVcpkg: false, ports: [] } : o, !!delta)
+  await preflight(
+    p,
+    systemOnly ? { ...o, useVcpkg: false, ports: [] } : o,
+    !!delta,
+    !!intent.overwriteCache,
+  )
   const plan = scoped || await planFor(p, o, intent)
   plan.changes = plan.changes.filter(include)
   const root = p.root

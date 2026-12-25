@@ -25,7 +25,7 @@ import {
   previewCmakeModel,
 } from "./generate"
 import { scopeFor, preferenceKeys, type Scope } from "./scope"
-import { applyConfig, verify } from "./engine"
+import { applyConfig, CacheConflictError, verify } from "./engine"
 import type { ApplyIntent, EngineHooks } from "./engine"
 import {
   buildWithCMakeTools,
@@ -321,14 +321,49 @@ export function activate(ctx: v.ExtensionContext) {
     const before = p.managed ? await readPresets() : []
     if (p.managed && cmakeRevisionOf(await assertCmakeUnchanged(p), before) !== p.cmakeRevision)
       throw Error("CMake 工程已变化，请重新检测")
-    const changes = await applyConfig(p, o, snapshot(p.root), log, { ...intent, scope }, {
-      ...hooks,
-      beforeCommit: files => checkEditors(p.root, files),
-      onCommitted: async () => {
-        await ctx.workspaceState.update(k + ".before", previous ?? null)
-        await ctx.workspaceState.update(k + ".failedWrite", true)
-      },
-    })
+    const runApply = (overwriteCache: boolean) =>
+      applyConfig(
+        p,
+        o,
+        snapshot(p.root),
+        log,
+        { ...intent, scope, ...(overwriteCache ? { overwriteCache: true } : {}) },
+        {
+          ...hooks,
+          beforeCommit: files => checkEditors(p.root, files),
+          onCommitted: async () => {
+            await ctx.workspaceState.update(k + ".before", previous ?? null)
+            await ctx.workspaceState.update(k + ".failedWrite", true)
+          },
+        },
+      )
+    let changes
+    try {
+      changes = await runApply(false)
+    } catch (e) {
+      if (!(e instanceof CacheConflictError)) throw e
+      const actual = [
+        e.actualHome ? "源目录：" + e.actualHome : "",
+        e.actualGenerator ? "生成器：" + e.actualGenerator : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+      const accepted = await dialog(
+        "构建目录已有其他工程或生成器的缓存，是否覆盖缓存？",
+        "覆盖缓存",
+        "构建目录：" +
+          (pathRelative(p.root, e.dir) || ".") +
+          "\n" +
+          (actual ? "现有缓存：\n" + actual + "\n" : "") +
+          "当前入口源目录：" +
+          e.wantedHome +
+          "\n当前生成器：" +
+          e.wantedGenerator +
+          "\n\n覆盖会删除该目录下的 CMakeCache.txt 和 CMakeFiles，然后重新配置；不会删除其他构建产物。",
+      )
+      if (!accepted) throw Error("已保留原缓存，未应用更改")
+      changes = await runApply(true)
+    }
     if (intent.omitted?.has(".vscode/settings.json")) {
       const {clangd, tidy, format, args} = p.options
       o = { ...o, clangd, tidy, format, args }
