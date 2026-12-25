@@ -1090,6 +1090,11 @@ export function activate(ctx: v.ExtensionContext) {
     }
     if (manual && (m.type === "verify" || m.type === "batch")) return
     if (m.type === "dashboard") return void open()
+    if (m.type === "copySnippet" && typeof m.text === "string") {
+      await v.env.clipboard.writeText(m.text)
+      void v.window.showInformationMessage("已复制 CMake 片段")
+      return
+    }
     if (m.type === "notice" && typeof m.message === "string")
       return v.window.showErrorMessage(m.message)
     if (m.type === "install") return installer.request(m.id)

@@ -21,7 +21,7 @@ import {
 import { portRequirements } from "./platform"
 import { aptPorts, portForModule, systemMatch } from "./providers"
 import { assetCaches, proxies } from "./mirror"
-import { linkSnippet } from "./deps"
+import { DependencyBody, LinkEditor, ModuleChoice } from "./dependencyDialog"
 import { CmakeGraphView } from "./cmakeGraphView"
 import React, { useEffect, useState } from "react"
 import type { Inventory, Status } from "./installer"
@@ -529,152 +529,6 @@ function CmakeStructure({
   )
 }
 type Manager = "pkg-config" | "vcpkg"
-function LinkEditor({
-  name,
-  provider,
-  manual,
-  actionLabel,
-  model,
-  initial,
-  onSave,
-  onCancel,
-}: {
-  name: string
-  provider: Manager
-  manual: boolean
-  actionLabel: string
-  model: CmakeModel
-  initial: string
-  onSave: (text: string, choices: LinkChoice[]) => void
-  onCancel: () => void
-}) {
-  const [first, ...rest] = initial.trim().split(/\s+/)
-  const [pkg, setPkg] = useState(first || name)
-  const [libs, setLibs] = useState(rest.join(" "))
-  const invalid =
-    provider === "vcpkg" &&
-    (!/^[\w.+-]+$/.test(pkg.trim()) ||
-      !libs
-        .trim()
-        .split(/\s+/)
-        .every((x) => /^[\w.:+-]+$/.test(x)))
-  const existingLinks = linkedTargets(model, rest)
-  const [choices, choose] = useState<LinkChoice[]>(() =>
-    !existingLinks.length && model.targets.length === 1
-      ? [{ target: model.targets[0].name, scope: "PRIVATE" }]
-      : existingLinks,
-  )
-  const unlink = !choices.length && existingLinks.length > 0
-  let snippet = ""
-  if (manual && choices.length && !invalid) {
-    try {
-      snippet = linkSnippet(
-        model,
-        provider === "pkg-config" ? name : "",
-        pkg.trim() + " " + libs.trim(),
-        choices,
-      )
-    } catch (e) {
-      snippet = "# " + (e as Error).message
-    }
-  }
-  return (
-    <div className="link-editor">
-      <h3>{manual ? "链接片段" : "链接到目标"}</h3>
-      {provider === "vcpkg" && (
-        <details open={!initial}>
-          <summary>高级 · CMake 映射</summary>
-          <div className="grid">
-            <label className="field">
-              <span>CMake 包名</span>
-              <input
-                value={pkg}
-                onChange={(e) => setPkg(e.target.value)}
-                placeholder="fmt"
-              />
-            </label>
-            <label className="field">
-              <span>导入目标（空格分隔）</span>
-              <input
-                value={libs}
-                onChange={(e) => setLibs(e.target.value)}
-                placeholder="fmt::fmt"
-              />
-            </label>
-          </div>
-        </details>
-      )}
-      {manual && <p>将片段手动合并到 CMakeLists.txt。</p>}
-      {model.targets.map((t) => {
-        const selected = choices.find((x) => x.target === t.name)
-        return (
-          <div className="row link-choice" key={t.name}>
-            <label>
-              <input
-                type="checkbox"
-                checked={!!selected}
-                onChange={(e) =>
-                  choose(
-                    e.target.checked
-                      ? [
-                          ...choices,
-                          existingLinks.find((c) => c.target === t.name) ?? {
-                            target: t.name,
-                            scope: "PRIVATE",
-                          },
-                        ]
-                      : choices.filter((x) => x.target !== t.name),
-                  )
-                }
-              />
-              {t.name}
-            </label>
-            <span className="spacer" />
-            <Picker
-              label={t.name + " 链接作用域"}
-              disabled={!selected}
-              value={selected?.scope ?? "PRIVATE"}
-              items={["PRIVATE", "PUBLIC", "INTERFACE"]}
-              onChange={(scope) =>
-                choose(
-                  choices.map((x) =>
-                    x.target === t.name
-                      ? { ...x, scope: scope as LinkChoice["scope"] }
-                      : x,
-                  ),
-                )
-              }
-            />
-          </div>
-        )
-      })}
-      {manual && choices.length > 0 && !invalid && (
-        <pre className="snippet">{snippet || "所选目标已有这些链接"}</pre>
-      )}
-      <div className="row wrap end">
-        {invalid && choices.length > 0 && (
-          <small className="warn">请填写有效的包名和导入目标</small>
-        )}
-        <button onClick={onCancel}>{manual ? "关闭" : "取消"}</button>
-        {!manual && (
-          <button
-            className="primary"
-            disabled={!unlink && (!choices.length || invalid)}
-            onClick={() =>
-              onSave(
-                provider === "vcpkg" ? pkg.trim() + " " + libs.trim() : initial,
-                choices,
-              )
-            }
-          >
-            {unlink ? "解除全部链接" : actionLabel}
-          </button>
-        )}
-      </div>
-    </div>
-  )
-}
-
 function PackageRow({
   name,
   meta,
@@ -715,14 +569,13 @@ function PackageRow({
       </button>
       {open && (
         <Modal title={name} onDismiss={onToggle}>
-          <div className="dependency-body">
-            <div className="row wrap package-meta">
-              <span>{meta}</span>
-              {summary}
-            </div>
-            {description && <p>{description}</p>}
+          <DependencyBody
+            meta={meta}
+            summary={summary}
+            description={description}
+          >
             {children}
-          </div>
+          </DependencyBody>
         </Modal>
       )}
     </div>
@@ -769,21 +622,28 @@ function LibraryList({
             onToggle={() => edit(editing === key ? "" : key)}
             summary={
               missing.has(pkg.name) ? (
-                <span className="needs-attention">{readOnly ? "未检测到" : "待安装"}</span>
+                <span className="needs-attention">
+                  {readOnly ? "未检测到" : "待安装"}
+                </span>
               ) : null
             }
           >
-            {pkg.sources.map(({ kind, detail }) => (
-              <div key={kind + detail} className="source-name">
-                <b>{kind}</b>
-                <small>{detail}</small>
-              </div>
-            ))}
-            {managers.map((kind) => (
-              <React.Fragment key={kind}>
-                {details(pkg.name, kind)}
-              </React.Fragment>
-            ))}
+            <details className="dep-details">
+              <summary>
+                依赖来源 <small>{pkg.sources.length}</small>
+              </summary>
+              {pkg.sources.map(({ kind, detail }) => (
+                <div key={kind + detail} className="source-name">
+                  <b>{kind}</b>
+                  <small>{detail}</small>
+                </div>
+              ))}
+            </details>
+            <ModuleChoice
+              items={managers}
+              label="管理来源"
+              render={(kind) => details(pkg.name, kind as Manager)}
+            />
             {!managers.length && (
               <p>
                 此依赖由 CMakeLists.txt 声明。请在 CMake 工程结构中查看链接。
@@ -794,7 +654,9 @@ function LibraryList({
       })}
       {!libraries.length && (
         <div className="package-empty">
-          {readOnly ? "未识别到项目依赖" : "在上方搜索库名，选择要链接的工程目标。"}
+          {readOnly
+            ? "未识别到项目依赖"
+            : "在上方搜索库名，选择要链接的工程目标。"}
         </div>
       )}
     </section>
@@ -1443,7 +1305,7 @@ function App() {
       owner?: string
     } = {},
   ) {
-    if (!doc || lockedLinks) return null
+    if (!doc) return null
     const searchResult = location === "search"
     const system = provider === "pkg-config"
     const key = system ? "pkg:" + name : name
@@ -1509,20 +1371,27 @@ function App() {
                   : globalVersion
                     ? "全局已安装"
                     : "未安装"
+    const resolveLink = (value: string, choices: LinkChoice[]) => {
+      if (choices.length && (conflict || hostOnly))
+        throw Error("请先解决来源或架构冲突")
+      return bindDependency(
+        p!,
+        { model: doc, options: o },
+        system,
+        name,
+        value,
+        choices,
+      )
+    }
     const save = (value: string, choices: LinkChoice[]) => {
       try {
-        if (choices.length && (conflict || hostOnly))
-          throw Error("请先解决来源或架构冲突")
-        const next = bindDependency(
-          p!,
-          { model: doc, options: o },
-          system,
-          name,
-          value,
-          choices,
-        )
-        if (instantLink && choices.length && scopeFor(p!, next.options, next.model) === "dependencies") {
-          send("validate", {options: next.options, cmake: next.model})
+        const next = resolveLink(value, choices)
+        if (
+          instantLink &&
+          choices.length &&
+          scopeFor(p!, next.options, next.model) === "dependencies"
+        ) {
+          send("validate", { options: next.options, cmake: next.model })
           edit("")
           return
         }
@@ -1537,16 +1406,16 @@ function App() {
     const summary = (
       <span
         className={
-          state?.missing || state?.unresolved || (system && !available)
+          state?.missing || state?.unresolved || !available
             ? "needs-attention"
-            : ""
+            : "installed"
         }
       >
         {status}
       </span>
     )
     const open = editing === editorKey
-    const dismiss = () => edit(backend === "APT" && owner ? "apt:" + owner : "")
+    const dismiss = () => edit("")
     const original = p?.linkBase && linkedTargets(p.linkBase, libs).length > 0
     const canLink =
       !original &&
@@ -1558,11 +1427,32 @@ function App() {
     const canInstall = !system && !declared && !conflict
     const pendingRemoval =
       !system && !declared && p?.options.ports.includes(name)
-    const actionLabel = !instantLink ? "加入草稿" : linked
-      ? "保存链接"
-      : system || available || declared
-        ? "添加到项目"
-        : "安装并链接"
+    const actionLabel = !instantLink
+      ? "加入草稿"
+      : linked
+        ? "保存链接"
+        : system || available || declared
+          ? "添加到项目"
+          : "安装并链接"
+    const more: { label: string; run: () => void }[] = []
+    if (!lockedLinks) {
+      if (canInstall)
+        more.push({
+          label: pendingRemoval
+            ? "撤销移除"
+            : versionsHere.has(name)
+              ? "加入清单"
+              : "仅安装",
+          run: () => portChange(name, false),
+        })
+      if (linked && !original)
+        more.push({ label: "解除链接", run: () => save(initial, []) })
+      if (canRemove && !linked)
+        more.push({
+          label: !p?.options.ports.includes(name) ? "取消添加" : "移出清单",
+          run: () => portChange(name, true),
+        })
+    }
     const body = (
       <>
         {!searchResult && (!available || pendingRemoval) && (
@@ -1600,11 +1490,25 @@ function App() {
         {original && <p>原有链接由手写 CMakeLists.txt 管理。</p>}
         {canLink && (
           <LinkEditor
+            readOnly={lockedLinks}
             name={name}
             provider={provider}
-            manual={lockedLinks}
-            model={writableTargets ? {...doc,targets:doc.targets.filter(t=>writableTargets.includes(t.name) ||
-              targets.some(c=>c.target===t.name))} : doc}
+            key={editorKey}
+            more={more}
+            copy={(text) => host.postMessage({ type: "copySnippet", text })}
+            resolve={(text, choices) => resolveLink(text, choices).model}
+            model={
+              !lockedLinks && writableTargets
+                ? {
+                    ...doc,
+                    targets: doc.targets.filter(
+                      (t) =>
+                        writableTargets.includes(t.name) ||
+                        targets.some((c) => c.target === t.name),
+                    ),
+                  }
+                : doc
+            }
             initial={initial}
             onSave={save}
             actionLabel={actionLabel}
@@ -1612,30 +1516,13 @@ function App() {
           />
         )}
         {!doc.targets.length && <p>未检测到 CMake 目标。</p>}
-        {(canInstall || canRemove || (linked && !lockedLinks)) && (
+        {!canLink && more.length > 0 && (
           <div className="dependency-actions">
-            {canInstall && (
-              <button onClick={() => portChange(name, false)}>
-                {pendingRemoval
-                  ? "撤销移除"
-                  : versionsHere.has(name)
-                    ? "加入清单"
-                    : "仅安装"}
+            {more.map((item) => (
+              <button key={item.label} onClick={item.run}>
+                {item.label}
               </button>
-            )}
-            {linked && !lockedLinks && !original && (
-              <button onClick={() => save(initial, [])}>解除链接</button>
-            )}
-            {canRemove &&
-              (!linked ||
-                (lockedLinks && !p?.options.ports.includes(name))) && (
-                <button
-                  className="remove-package"
-                  onClick={() => portChange(name, true)}
-                >
-                  {!p?.options.ports.includes(name) ? "取消添加" : "移出清单"}
-                </button>
-              )}
+            ))}
           </div>
         )}
       </>
@@ -1648,7 +1535,9 @@ function App() {
         name={name}
         open={open}
         onToggle={() => (open ? dismiss() : edit(editorKey))}
-        meta={[provider, version].filter(Boolean).join("  ")}
+        meta={[provider, version, !system && triplet]
+          .filter(Boolean)
+          .join(" · ")}
         summary={pendingRemoval ? "待移除" : summary}
         description={description}
       >
@@ -1698,10 +1587,15 @@ function App() {
         {cm && x.installed && !modules.length && (
           <p>未找到 pkg-config 模块。</p>
         )}
-        {cm &&
-          modules.map((m) =>
-            packageRow(m, "pkg-config", { location: "search", owner: x.name }),
-          )}
+        {cm && x.installed && (
+          <ModuleChoice
+            items={modules}
+            label="pkg-config 模块"
+            render={(m) =>
+              packageRow(m, "pkg-config", { location: "detail", owner: x.name })
+            }
+          />
+        )}
         <div className="dependency-actions">
           {cm &&
             !lockedLinks &&
@@ -1732,17 +1626,15 @@ function App() {
         name={x.name}
         meta={["APT", x.version].filter(Boolean).join("  ")}
         description={x.description}
-        summary={x.installed ? "已安装" : "未安装"}
-        open={
-          editing === rowKey || editing.startsWith("search:" + x.name + ":")
-        }
-        onToggle={() =>
-          edit(
-            editing === rowKey || editing.startsWith("search:" + x.name + ":")
-              ? ""
-              : rowKey,
+        summary={
+          x.installed ? (
+            <span className="installed">已安装</span>
+          ) : (
+            <span className="needs-attention">未安装</span>
           )
         }
+        open={editing === rowKey}
+        onToggle={() => edit(editing === rowKey ? "" : rowKey)}
       >
         {body}
       </PackageRow>
@@ -2362,7 +2254,7 @@ function App() {
                   {results.map((x) =>
                     backend === "APT" && !(cm && lockedLinks) ? (
                       aptRow(x)
-                    ) : !cm || lockedLinks ? (
+                    ) : !cm || !doc || (lockedLinks && backend === "APT") ? (
                       <div className="item" key={x.name}>
                         <b>{x.name}</b>
                         <span>
@@ -2398,55 +2290,64 @@ function App() {
                     <p className="warn">{environment.warning}</p>
                   )}
                   <p>关闭后保留更改，应用时写入工程。</p>
-                  <div className="row wrap">
-                    <h3>项目环境</h3>
-                    <code>.venv_cxx</code>
-                    <span className="spacer" />
-                    {environment.exists && !environment.warning && (
-                      <button
-                        className="link"
-                        onClick={() => send("openEnvironment")}
-                      >
-                        {icon("folder-opened")} 打开目录
-                      </button>
-                    )}
-                  </div>
-                  {environment.platforms.length > 1 && (
-                    <small>{environment.platforms.join(" · ")}</small>
-                  )}
-                  <div className="grid">
-                    <label className="field">
-                      <span>选择镜像源</span>
-                      <Picker
-                        label="选择镜像源"
-                        value={custom ? "custom" : o.assetMirror || ""}
-                        items={[
-                          ["", "默认源"],
-                          ...assetCaches.map(([name, url]) => [url, name]),
-                          ...proxies.map((url) => [
-                            url,
-                            "GitHub 加速 · " + new URL(url).hostname,
-                          ]),
-                          ["custom", "自定义 SHA512 资产缓存"],
-                        ]}
-                        onChange={(v) => {
-                          setCustom(v === "custom")
-                          update({ assetMirror: v === "custom" ? "" : v })
-                        }}
-                      />
-                    </label>
-                    {custom &&
-                      field(
-                        "assetMirror",
-                        "HTTPS 缓存根地址",
-                        undefined,
-                        "https://mirror.example.org/vcpkg/",
+                  <details open>
+                    <summary>项目环境</summary>
+                    <div className="row wrap">
+                      <code>.venv_cxx</code>
+                      <span className="spacer" />
+                      {environment.exists && !environment.warning && (
+                        <button
+                          className="link"
+                          onClick={() => send("openEnvironment")}
+                        >
+                          {icon("folder-opened")} 打开目录
+                        </button>
                       )}
-                  </div>
-                  {proxies.includes(o.assetMirror) && (
-                    <p>下载地址会发送给第三方加速服务，仅用于公开依赖。</p>
-                  )}
-                  {toggle("systemBinaries", "vcpkg 使用系统工具")}
+                    </div>
+                    {environment.platforms.length > 1 && (
+                      <small>{environment.platforms.join(" · ")}</small>
+                    )}
+                  </details>
+                  <details>
+                    <summary>vcpkg 配置</summary>
+                    {field("vcpkg", "vcpkg 根目录")}
+                    {toggle("systemBinaries", "vcpkg 使用系统工具")}
+                  </details>
+                  <details>
+                    <summary>下载与网络</summary>
+                    <div className="grid">
+                      <label className="field">
+                        <span>选择镜像源</span>
+                        <Picker
+                          label="选择镜像源"
+                          value={custom ? "custom" : o.assetMirror || ""}
+                          items={[
+                            ["", "默认源"],
+                            ...assetCaches.map(([name, url]) => [url, name]),
+                            ...proxies.map((url) => [
+                              url,
+                              "GitHub 加速 · " + new URL(url).hostname,
+                            ]),
+                            ["custom", "自定义 SHA512 资产缓存"],
+                          ]}
+                          onChange={(v) => {
+                            setCustom(v === "custom")
+                            update({ assetMirror: v === "custom" ? "" : v })
+                          }}
+                        />
+                      </label>
+                      {custom &&
+                        field(
+                          "assetMirror",
+                          "HTTPS 缓存根地址",
+                          undefined,
+                          "https://mirror.example.org/vcpkg/",
+                        )}
+                    </div>
+                    {proxies.includes(o.assetMirror) && (
+                      <p>下载地址会发送给第三方加速服务，仅用于公开依赖。</p>
+                    )}
+                  </details>
                   <div className="row wrap end">
                     <button
                       disabled={!!environment.warning || !triplet}
