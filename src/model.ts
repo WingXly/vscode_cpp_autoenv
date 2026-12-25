@@ -1,11 +1,6 @@
 import type { CmakeModel, CmakeScope } from "./cmake"
 import type { CmakeGraph } from "./cmakeGraph"
-import { tools } from "./host/tools"
-import { modeStrategy } from "./build/modes"
-
-// Host tool mapping lives with the Linux host adapter; re-exported here for
-// existing callers and tests.
-export { tools }
+import { modeStrategy, type ModeId } from "./build/modes"
 
 export const pack = {
   "ms-vscode.cpptools-extension-pack": "C/C++ Extension Pack",
@@ -33,7 +28,7 @@ export type VcpkgCheck = {
 }
 export const defaults = {
   language: "C++",
-  mode: "CMake",
+  mode: "CMake" as ModeId,
   name: "app",
   target: "",
   type: "Executable",

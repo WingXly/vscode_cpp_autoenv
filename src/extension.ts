@@ -45,7 +45,9 @@ import {
   usageFor,
   packageCatalog,
 } from "./packages"
-import { Project, Options, pack, tools, envFolder } from "./model"
+import { Project, Options, pack, envFolder } from "./model"
+import { toolById } from "./tools"
+import { linuxToolInstaller } from "./host/tools"
 import {
   scanCmakeGraph,
   normalizeGraphPath,
@@ -72,6 +74,11 @@ import {
 import { applyProject, recoverApplyFailure } from "./application/applyProject"
 import { vcpkgTargetTriplet } from "./target/facts"
 import { assertPreviewSelection, stalePreviewFile } from "./application/preview"
+import { assertFileAuthorization } from "./application/writeGuards"
+import {
+  isActiveProject,
+  isLatestResponse,
+} from "./application/lateResponse"
 import { isModeId, modeStrategy } from "./build/modes"
 const title = "vscode-cpp-autoenv"
 export function activate(ctx: v.ExtensionContext) {
@@ -356,6 +363,7 @@ export function activate(ctx: v.ExtensionContext) {
     return applyProject(p, o, scope, intent, {
       checkEditors,
       workspaceRoots: roots,
+      isTrusted: () => v.workspace.isTrusted,
       state,
       snapshot,
       dialog,
@@ -501,7 +509,7 @@ export function activate(ctx: v.ExtensionContext) {
               .replace(/^boost::/, "boost-")
               .replaceAll("_", "-")
               .split("::")[0]
-            const hint = await usageFor(root, o, name)
+            const hint = await usageFor(root, o, name, host)
             if (hint) hints[name] = hint
           }
           const state = editLinks(
@@ -584,9 +592,12 @@ export function activate(ctx: v.ExtensionContext) {
             file + " · 变更预览",{viewColumn:v.ViewColumn.Beside,preview:true})
           const choice = await v.window.showInformationMessage(shared + "应用 " + file + " 的变更？","应用更改","取消")
           if (choice !== "应用更改") return
-          if (!v.workspace.isTrusted || !roots().includes(root) ||
-              !state.ownedFiles(root).includes(file))
-            throw Error("文件授权已变化")
+          assertFileAuthorization(
+            v.workspace.isTrusted,
+            roots().includes(root),
+            state.ownedFiles(root),
+            file,
+          )
           checkEditors(root,[file])
           const previous = state.options(root)
           await commit(
@@ -744,7 +755,7 @@ export function activate(ctx: v.ExtensionContext) {
         const parts = linuxAptSource.command(m.action, m.name)
         if (!m.link || m.action !== "install") {
           await terminal(parts, root, async () => {
-            if (project === p) void send("refreshCatalog", root)
+            if (isActiveProject(project, p)) void send("refreshCatalog", root)
           })
           break
         }
@@ -759,7 +770,7 @@ export function activate(ctx: v.ExtensionContext) {
               })
         if (!target) break
         await terminal(parts, root, async () => {
-          if (project === p) void send("refreshCatalog", root)
+          if (isActiveProject(project, p)) void send("refreshCatalog", root)
           const pkg = (await search(root, o, "APT", m.name, true, [], host)).find(
             (x) => x.name === m.name,
           )
@@ -776,7 +787,7 @@ export function activate(ctx: v.ExtensionContext) {
                   title: "选择 " + m.name + " 的链接模块",
                 })
           if (!module) return
-          if (project !== originalProject || !panel) {
+          if (!isActiveProject(project, originalProject) || !panel) {
             void v.window.showInformationMessage(
               m.name + " 已安装，工程已切换，请重新选择链接目标。",
             )
@@ -808,8 +819,13 @@ export function activate(ctx: v.ExtensionContext) {
             ],
             root,
           )
-        } else if (Object.hasOwn(tools, m.name))
-          await terminal(linuxAptSource.command("install", tools[m.name]), root)
+        } else {
+          const definition = toolById(m.name)
+          const command = definition
+            ? linuxToolInstaller.installCommand(definition.id)
+            : undefined
+          if (command) await terminal(command, root)
+        }
         break
       }
       case "batch": {
@@ -924,14 +940,14 @@ export function activate(ctx: v.ExtensionContext) {
     }
     if (m.type === "selectMode") {
       if (project && project.root === m.root && roots().includes(m.root) &&
-          ["CMake", "Manual", "Direct", "Active", "Make"].includes(m.mode)) {
+          isModeId(m.mode)) {
         await state.setMode(m.root, m.mode)
         updateMode(m.mode)
         preview = []
         if (modeStrategy(m.mode).cmake && !project.cmakeGraph && !busy) {
           const p=project
           const fresh=await scan(p.root)
-          if (project===p && selectedMode(p.root)==="CMake") {
+          if (isActiveProject(project, p) && selectedMode(p.root)==="CMake") {
             project=fresh
             void send("localResult",fresh)
           }
@@ -943,14 +959,14 @@ export function activate(ctx: v.ExtensionContext) {
       const p = project
       if (!p || m.root !== p.root || !roots().includes(p.root)) return
       const reply = (data: object) => {
-        if (p === project) void send("treeFiles", { root: p.root, request: m.request, ...data })
+        if (isActiveProject(project, p)) void send("treeFiles", { root: p.root, request: m.request, ...data })
       }
       try {
         if (!v.workspace.isTrusted) throw Error("请先信任工作区")
         if (m.type === "treeFiles") reply({ entries: await treeFiles(p.root, m.path) })
         else {
           const file = await treePath(p.root, m.path, false)
-          if (project === p) await v.window.showTextDocument(v.Uri.file(file), {preview:true})
+          if (isActiveProject(project, p)) await v.window.showTextDocument(v.Uri.file(file), {preview:true})
         }
       } catch (e) {
         const error = e instanceof Error ? e.message : String(e)
@@ -994,7 +1010,7 @@ export function activate(ctx: v.ExtensionContext) {
         return
       const request = ++latestCatalog
       const catalog = await packageCatalog(p.root, m.vcpkg)
-      if (project !== p || request !== latestCatalog) return
+      if (!isLatestResponse(request, latestCatalog, project, p, p.root)) return
       if (!catalog.unavailable.includes("pkg-config"))
         p.availableModules = catalog.modules.map((m) => m.name)
       void send("packageCatalog", { root: p.root, request: m.request, catalog })

@@ -31,7 +31,7 @@ const base = () => {
     state: new ProjectStateRepository(store, "/storage"),
   }
 }
-const option = (mode = "CMake"): Options => ({ ...defaults, mode })
+const option = (mode: Options["mode"] = "CMake"): Options => ({ ...defaults, mode })
 
 test("状态仓库保留旧键名、hash、快照路径与空串/undefined 哨兵", async () => {
   const { store, state } = base()

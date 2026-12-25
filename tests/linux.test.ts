@@ -131,7 +131,7 @@ const mixed = {
   "src/main.cpp":
     'extern "C" int value();\nint main() {return value() != 42;}\n',
 }
-for (const mode of ["CMake", "Direct"]) {
+for (const mode of ["CMake", "Direct"] as const) {
   test(mode + " 混合 C/C++ 与含空格路径", { skip: !linux }, async () => {
     const root = await fixture(mixed)
     const p = await setup(root, { mode, c: "17", cpp: "20" })
@@ -433,7 +433,7 @@ test(
     }
     const root = await fixture({ "main.cpp": starter })
     const p = await discover(root)
-    const o = {
+    const o: Options = {
       ...p.options,
       targetEnv: "cross",
       targetTriple: "arm-linux-gnueabihf",
@@ -462,7 +462,7 @@ test(
       t.skip("未安装 arm-linux-gnueabihf-g++-13")
       return
     }
-    const o = {
+    const o: Options = {
       ...defaults,
       mode: "CMake",
       targetEnv: "cross",

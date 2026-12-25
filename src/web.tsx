@@ -30,7 +30,6 @@ import type { Inventory, Status } from "./installer"
 import { createRoot } from "react-dom/client"
 import {
   pack,
-  tools,
   Options,
   Package,
   LinkChoice,
@@ -42,6 +41,7 @@ import {
   cVersions,
   cppVersions,
 } from "./model"
+import { toolById, toolPageDefinitions } from "./tools"
 import type { CmakeModel, CmakeScopedValue, CmakeTarget } from "./cmake"
 import {
   linkedTargets,
@@ -2417,7 +2417,7 @@ function App() {
           <section>
             <h2>Linux 工具链</h2>
             {needed
-              .filter((k) => !(k in tools) && k !== "vcpkg")
+              .filter((k) => !toolById(k))
               .map((k) => (
                 <div className="item" key={k}>
                   <b>{k}</b>
@@ -2455,14 +2455,12 @@ function App() {
               "vcpkg 使用系统工具",
               "下载 CMake 等工具失败时可开启。请先安装 zip、unzip、curl 和 Git。",
             )}
-            {Object.keys(tools)
-              .filter((k) => k !== "vcpkg")
-              .map((k) => (
-                <div className="item" key={k}>
-                  <b>{k}</b>
-                  {badge(p.versions[k])}
-                  {!p.versions[k] && (
-                    <button onClick={() => send("tool", { name: k })}>
+            {toolPageDefinitions.map((tool) => (
+                <div className="item" key={tool.id}>
+                  <b>{tool.id}</b>
+                  {badge(p.versions[tool.id])}
+                  {!p.versions[tool.id] && (
+                    <button onClick={() => send("tool", { name: tool.id })}>
                       安装
                     </button>
                   )}

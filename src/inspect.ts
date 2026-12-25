@@ -20,7 +20,6 @@ import { modeStrategy } from "./build/modes"
 import { CMAKE_MARKER, LEGACY_CMAKE_MARKER, cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
-  tools,
   defaults,
   Project,
   Options,
@@ -29,6 +28,7 @@ import {
   cVersions,
   cppVersions,
 } from "./model"
+import { toolDefinitions } from "./tools"
 export const ignored =
   /^(?:\.|build(?:[-_].*)?$|cmake-build-|bin$|obj$|out$|vendor$|dist$|third_party$|node_modules$|vcpkg(?:_installed)?$|CMakeFiles$)/
 export const isC = (file: string) => file.endsWith(".c")
@@ -362,7 +362,7 @@ export async function discover(
   const hasCppPlus = presetFiles.some((x) =>
     /"name"\s*:\s*"cpp-plus"/.test(x ?? ""),
   )
-  const o = {
+  const o: Options = {
     ...defaults,
     name: basename(root).replace(/[^a-zA-Z0-9_-]/g, "_") || "app",
     mode:
@@ -442,16 +442,20 @@ export async function discover(
   const vcpkgCheckPromise = probeVcpkg(o.vcpkg, 6000, host.env)
   const versions: Record<string, string> = {}
   await Promise.all(
-    Object.keys(tools)
-      .filter((t) => t !== "vcpkg")
-      .map(async (t) => {
+    toolDefinitions
+      .filter((definition) => definition.probe.kind === "version")
+      .map(async (definition) => {
+        const args =
+          definition.probe.kind === "version"
+            ? [...definition.probe.args]
+            : []
         const out = await run(
           root,
-          t,
-          [t === "zip" || t === "unzip" ? "-v" : "--version"],
+          definition.id,
+          args,
           6000,
         ).catch(() => "")
-        versions[t] =
+        versions[definition.id] =
           out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ||
           out.split("\n")[0].slice(0, 40)
       }),

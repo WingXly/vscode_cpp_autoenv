@@ -41,7 +41,7 @@ const hooks = { configure: stop, build: stop }
 test("自行管理不生成文件，首次配置和工具链变更完整验证，标准变更仅配置", async () => {
   const p = project(),
     o = p.options
-  const view = { ...o, mode: "Manual" }
+  const view = { ...o, mode: "Manual" as const }
   assert.deepEqual((await scopedPlan(p, view, scopeFor(p, view))).changes, [])
   assert.equal(scopeFor({ ...p, managed: false }, o), "full")
   assert.equal(scopeFor(p, o, p.cmake), "none")
@@ -63,7 +63,7 @@ test("自行管理不生成文件，首次配置和工具链变更完整验证�
     ...p,
     managed: false,
     existing: false,
-    options: { ...view, mode: "Direct" },
+    options: { ...view, mode: "Direct" as const },
   }
   assert.equal(scopeFor(other, view), "none")
   assert.equal(scopeFor(other, o), "full")

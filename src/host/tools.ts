@@ -1,8 +1,12 @@
+import { aptCommand } from "../packages/commands"
+import type { ToolId } from "../tools"
+
 /**
- * Host-tool identity to Debian package mapping. This belongs to the Linux
- * host adapter, not to package-source/linking rules or target facts.
+ * Linux install adapter for tools. Definition, detection and display do not
+ * depend on these Debian package names; future host adapters can map the same
+ * ToolId to their own channel without touching those modules.
  */
-export const tools: Record<string, string> = {
+export const linuxToolPackages: Partial<Record<ToolId, string>> = {
   gcc: "build-essential",
   "g++": "build-essential",
   clang: "clang",
@@ -21,4 +25,20 @@ export const tools: Record<string, string> = {
   curl: "curl",
   zip: "zip",
   unzip: "unzip",
+}
+
+export interface ToolInstallAdapter {
+  packageFor(id: ToolId): string | undefined
+  installCommand(id: ToolId): string[] | undefined
+}
+
+export const linuxToolInstaller: ToolInstallAdapter = {
+  packageFor: (id) =>
+    Object.hasOwn(linuxToolPackages, id) ? linuxToolPackages[id] : undefined,
+  installCommand: (id) => {
+    const pkg = Object.hasOwn(linuxToolPackages, id)
+      ? linuxToolPackages[id]
+      : undefined
+    return pkg ? aptCommand("install", pkg) : undefined
+  },
 }

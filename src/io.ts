@@ -77,11 +77,19 @@ async function replace(file: string, text: string | null, defaultMode = 0o644) {
   await fs.writeFile(tmp, text, { mode, flag: "wx" })
   await fs.rename(tmp, file)
 }
+/** Injectable single-file replacement used to exercise write failures. */
+export type CommitReplace = (
+  file: string,
+  text: string | null,
+  defaultMode?: number,
+) => Promise<void>
+
 export async function commit(
   root: string,
   changes: Change[],
   snapshot?: string,
   prior?: Change[],
+  replaceFile: CommitReplace = replace,
 ) {
   if (!changes.length) return
   for (const c of changes) {
@@ -91,7 +99,7 @@ export async function commit(
   const done: Change[] = []
   try {
     for (const c of changes) {
-      await replace(await safe(root, c.file), c.after)
+      await replaceFile(await safe(root, c.file), c.after)
       done.push(c)
     }
     if (snapshot) {
@@ -103,12 +111,12 @@ export async function commit(
         combined.set(c.file, initial ? { ...initial, after: c.after } : c)
       }
       const all = [...combined.values()]
-      await replace(snapshot, JSON.stringify({ root, changes: all }), 0o600)
+      await replaceFile(snapshot, JSON.stringify({ root, changes: all }), 0o600)
       if (prior) prior.splice(0, prior.length, ...all)
     }
   } catch (e) {
     for (const c of done.reverse())
-      await replace(await safe(root, c.file), c.before)
+      await replaceFile(await safe(root, c.file), c.before)
     throw e
   }
 }

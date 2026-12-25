@@ -52,3 +52,50 @@ test("缓存属于其他工程时先报冲突，确认覆盖后清理缓存并�
     await fs.rm(root, { recursive: true, force: true })
   }
 })
+
+test("覆盖缓存前才执行授权复核；复核失败时不删除任何缓存", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "cpp-plus-cache-auth-"))
+  try {
+    const build = join(root, "build")
+    await fs.mkdir(join(build, "CMakeFiles"), { recursive: true })
+    const cacheFile = join(build, "CMakeCache.txt")
+    await fs.writeFile(
+      cacheFile,
+      [
+        "CMAKE_HOME_DIRECTORY:INTERNAL=/other/project",
+        "CMAKE_GENERATOR:INTERNAL=Ninja",
+        "",
+      ].join("\n"),
+    )
+    const o = {
+      ...defaults,
+      mode: "CMake" as const,
+      directory: "build",
+      generator: "Ninja",
+    }
+    const p = {
+      root,
+      options: o,
+      existing: true,
+      cmakeGraph: {
+        files: [{ path: "CMakeLists.txt", hasProject: true }],
+        selected: { build: "CMakeLists.txt" },
+      },
+    } as unknown as Project
+    let authorized = 0
+    await assert.rejects(
+      preflight(p, o, false, true, undefined, undefined, async () => {
+        authorized++
+        assert.ok(await fs.stat(cacheFile), "复核时缓存仍应存在")
+        assert.ok(await fs.stat(join(build, "CMakeFiles")))
+        throw Error("workspace revoked")
+      }),
+      /workspace revoked/,
+    )
+    assert.equal(authorized, 1)
+    assert.ok(await fs.stat(cacheFile))
+    assert.ok(await fs.stat(join(build, "CMakeFiles")))
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})

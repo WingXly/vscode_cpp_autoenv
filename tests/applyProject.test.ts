@@ -59,6 +59,7 @@ function fixture() {
   const deps: ApplyProjectDeps = {
     checkEditors: (root, files) => events.push("check:" + (files?.length ?? "all")),
     workspaceRoots: () => ["/work/sample"],
+    isTrusted: () => true,
     state,
     snapshot: () => "/storage/snap.json",
     dialog: async () => {
@@ -238,4 +239,108 @@ test("失败恢复仅对 ConfigurationFailed 写回 options，并按阶段决定
     scan: scan as never,
   })
   assert.deepEqual(calls, [["/work/sample", true]])
+})
+
+test("缓存覆盖确认后工作区被移除或撤销信任：拒绝覆盖且不进入删除缓存的执行", async () => {
+  for (const revoke of ["workspace", "trust"] as const) {
+    const f = fixture()
+    let calls = 0
+    let deleted = false
+    f.deps.applyConfig = (async (
+      p: Project,
+      o: Options,
+      snap: string,
+      log: unknown,
+      intent: ApplyIntent,
+      hooks: EngineHooks,
+    ) => {
+      calls++
+      if (!intent.overwriteCache)
+        throw new CacheConflictError(
+          "/work/sample/build",
+          "/other",
+          "Ninja",
+          "/work/sample",
+          "Unix Makefiles",
+        )
+      await hooks.authorizeCacheOverwrite?.()
+      deleted = true
+      await hooks.onCommitted?.()
+      return []
+    }) as unknown as ApplyProjectDeps["applyConfig"]
+    f.deps.dialog = async () => {
+      if (revoke === "workspace") f.deps.workspaceRoots = () => []
+      else f.deps.isTrusted = () => false
+      return true
+    }
+    const p = project()
+    await f.state.setOptions("/work/sample", p.options)
+    await assert.rejects(
+      applyProject(p, { ...p.options, cpp: "23" }, "configure", {}, f.deps),
+      /工作区或信任状态已变化，已取消覆盖缓存/,
+      revoke,
+    )
+    assert.equal(calls, 1, revoke + " 不应再次进入 applyConfig")
+    assert.equal(deleted, false, revoke + " 不应删除缓存")
+    assert.equal(f.state.options("/work/sample")?.cpp, p.options.cpp)
+  }
+})
+
+test("提交文件前工作区被移除或撤销信任：拒绝写入且不记录 before/failedWrite", async () => {
+  const f = fixture()
+  let trusted = true
+  f.deps.isTrusted = () => trusted
+  f.deps.applyConfig = (async (
+    p: Project,
+    o: Options,
+    snap: string,
+    log: unknown,
+    intent: ApplyIntent,
+    hooks: EngineHooks,
+  ) => {
+    trusted = false
+    hooks.beforeCommit?.(["CMakeLists.txt"])
+    await hooks.onCommitted?.()
+    return [{ file: "CMakeLists.txt", before: "old", after: "new" }]
+  }) as unknown as ApplyProjectDeps["applyConfig"]
+  const p = project()
+  await f.state.setOptions("/work/sample", p.options)
+  f.store.writes.length = 0
+  await assert.rejects(
+    applyProject(p, { ...p.options, cpp: "23" }, "configure", {}, f.deps),
+    /工作区或信任状态已变化，已取消操作/,
+  )
+  assert.ok(!f.store.writes.some((w) => w.key.endsWith(".before")))
+  assert.ok(!f.store.writes.some((w) => w.key.endsWith(".failedWrite")))
+  assert.equal(f.state.options("/work/sample")?.cpp, p.options.cpp)
+})
+
+test("依赖提交前撤销文件授权：拒绝 CMakeLists 写入并保留原状态", async () => {
+  const f = fixture()
+  const p = project()
+  p.dependencyFiles = [
+    { file: "CMakeLists.txt", targets: ["app"] },
+  ] as unknown as Project["dependencyFiles"]
+  await f.state.setOptions("/work/sample", p.options)
+  await f.state.setOwnedFiles("/work/sample", ["CMakeLists.txt"])
+  f.deps.applyConfig = (async (
+    p: Project,
+    o: Options,
+    snap: string,
+    log: unknown,
+    intent: ApplyIntent,
+    hooks: EngineHooks,
+  ) => {
+    await f.state.setOwnedFiles("/work/sample", [])
+    hooks.beforeCommit?.(["CMakeLists.txt"])
+    await hooks.onCommitted?.()
+    return [{ file: "CMakeLists.txt", before: "old", after: "new" }]
+  }) as unknown as ApplyProjectDeps["applyConfig"]
+  await assert.rejects(
+    applyProject(p, { ...p.options, cpp: "23" }, "configure", {}, f.deps),
+    /编辑权限已变化/,
+  )
+  assert.equal(f.state.ownedFiles("/work/sample").length, 0)
+  assert.equal(f.state.failedWrite("/work/sample"), false)
+  assert.equal(f.state.options("/work/sample")?.cpp, p.options.cpp)
 })

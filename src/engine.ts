@@ -117,6 +117,8 @@ function watchDownloads(
 export type EngineHooks = {
   beforeCommit?: (files: string[]) => void
   onCommitted?: () => PromiseLike<void>
+  /** Re-checked immediately before removing a cache after overwrite confirmation. */
+  authorizeCacheOverwrite?: () => void | Promise<void>
   /** Non-interactive process adapter; tests can inject without changing PATH. */
   process?: ProcessRunner
   configure?: (
@@ -249,6 +251,7 @@ export async function preflight(
   overwriteCache = false,
   locate: ProgramLocator = hostPrograms,
   host: EngineHost = currentHost(),
+  authorizeOverwrite?: () => void | Promise<void>,
 ) {
   const strategy = modeStrategy(o.mode)
   if (strategy.preflight === "none") return
@@ -276,6 +279,7 @@ export async function preflight(
         )
       // A confirmed overwrite removes only CMake's own cache/state. Build
       // artifacts and unrelated files in the directory are left untouched.
+      await authorizeOverwrite?.()
       await fs.rm(join(dir, "CMakeCache.txt"), { force: true })
       await fs.rm(join(dir, "CMakeFiles"), { recursive: true, force: true })
       cache = null
@@ -459,6 +463,7 @@ export async function applyConfig(
     !!intent.overwriteCache,
     undefined,
     host,
+    hooks.authorizeCacheOverwrite,
   )
   const plan = scoped || await planFor(p, o, intent, host)
   if (plan.changes.some(c=>!include(c) && /(^|\/)(CMakeLists\.txt|CMakePresets\.json|vcpkg\.json)$/.test(c.file)) &&
@@ -494,7 +499,16 @@ export async function applyConfig(
         ? watchDownloads(o, log, host.env ?? process.env)
         : undefined
     try {
-      await checkAdditions(p, o, intent.cmake, plan, log, save)
+      await checkAdditions(
+        p,
+        o,
+        intent.cmake,
+        plan,
+        log,
+        save,
+        host,
+        hooks.process ?? hostProcess,
+      )
     } finally {
       stop?.()
     }

@@ -5,7 +5,8 @@ import { type CmakeModel, renderCmake } from "./cmake"
 import { boostComponents, mapping } from "./deps"
 import { buildEnv, cmakeVars, manifestPath, sourceDirectory } from "./generate"
 import { type Plan, exists, json, read, safe } from "./io"
-import { run } from "./host/process"
+import { hostProcess, type ProcessRunner } from "./host/process"
+import { currentHost, type HostEnvironment } from "./host/environment"
 import { mappingFor } from "./linking"
 import { envFolder, type Options, type Project } from "./model"
 import { installedPackages, usageFor } from "./packages"
@@ -33,6 +34,11 @@ export async function checkAdditions(
   plan: Plan,
   log: Log,
   save: () => Promise<void> = async () => {},
+  host: Pick<
+    HostEnvironment,
+    "arch" | "defaultTriplet" | "hostTriplet"
+  > = currentHost(),
+  process: ProcessRunner = hostProcess,
 ) {
   const added = additions(p, o, doc)
   if (!added) throw Error("依赖变更已失效，请重新预览")
@@ -68,7 +74,7 @@ export async function checkAdditions(
     for (const name of o.ports) {
       const spec = mapping(
         mappingFor(p, o, name) ||
-          (ports.has(name) ? await usageFor(p.root, o, name) : ""),
+          (ports.has(name) ? await usageFor(p.root, o, name, host) : ""),
       )
       if (!spec) {
         if (ports.has(name)) unresolved.push(name)
@@ -104,6 +110,7 @@ export async function checkAdditions(
     const vars = cmakeVars(
       p,
       ports.size ? o : { ...o, useVcpkg: false, ports: [] },
+      host,
     )
     const env = buildEnv(o)
     const { VCPKG_TARGET_TRIPLET: triplet, VCPKG_INSTALLED_DIR: destination } =
@@ -181,7 +188,7 @@ export async function checkAdditions(
     log("仅检查新增依赖 · " + [...ports, ...libs].join("、"))
     const execute = async (args: string[]) => {
       log("$ cmake " + args.join(" "))
-      const output = await run(dir, "cmake", args, 1800000, env, log.write)
+      const output = await process(dir, "cmake", args, 1800000, env, log.write)
       if (!log.write && output) log(output)
     }
     const configure = () =>
@@ -206,7 +213,12 @@ export async function checkAdditions(
       const count = libs.size
       for (const name of unresolved) {
         const spec = mapping(
-          await usageFor(installed === destination ? p.root : dir, o, name),
+          await usageFor(
+            installed === destination ? p.root : dir,
+            o,
+            name,
+            host,
+          ),
         )
         if (!spec) {
           log("已确认安装，未发现可自动检查的导入目标 · " + name)

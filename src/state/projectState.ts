@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import { join } from "node:path"
 import type { Options } from "../model"
 import type { Scope } from "../scope"
-import { modeStrategy } from "../build/modes"
+import { isModeId, modeStrategy, type ModeId } from "../build/modes"
 
 /** Minimal VS Code Memento surface; tests can substitute a serialising store. */
 export type StateStore = {
@@ -40,11 +40,10 @@ export class ProjectStateRepository {
     return this.store.get<Options>(this.key(root))
   }
 
-  selectedMode(root: string): string | undefined {
-    return (
-      this.store.get<string>(this.key(root, ".mode")) ??
-      this.options(root)?.mode
-    )
+  selectedMode(root: string): ModeId | undefined {
+    const stored = this.store.get<string>(this.key(root, ".mode"))
+    if (isModeId(stored)) return stored
+    return this.options(root)?.mode
   }
 
   buildEntry(root: string): string | undefined {

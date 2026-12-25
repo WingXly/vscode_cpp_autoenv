@@ -14,6 +14,14 @@ test("宿主相对路径身份按真实路径段判断，不用字符串前缀",
   assert.equal(projectRelative(root, dirname(root) + "/outside"), undefined)
 })
 
+test("仅在 Windows 宿主把路径分隔符转为正斜杠，Linux 保留名字中的反斜杠", () => {
+  const root = resolve("work", "cpp plus")
+  assert.equal(
+    projectRelative(root, join(root, "a\\b.cpp")),
+    process.platform === "win32" ? "a/b.cpp" : "a\\b.cpp",
+  )
+})
+
 test("CMake 图路径只做词法根内身份，根自身不是图节点，越界拒绝", () => {
   const root = resolve("work", "cpp plus")
   assert.equal(normalizeGraphPath(root, join(root, "app", "CMakeLists.txt")), "app/CMakeLists.txt")

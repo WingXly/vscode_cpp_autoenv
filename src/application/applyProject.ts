@@ -18,6 +18,7 @@ import type { HostEnvironment } from "../host/environment"
 import type { ProjectStateRepository } from "../state/projectState"
 import { modeStrategy } from "../build/modes"
 import { ConfigurationFailed } from "../presets"
+import { assertWorkspaceAccess } from "./writeGuards"
 
 /**
  * Dependencies supplied by the extension assembly. The application layer owns
@@ -28,6 +29,7 @@ import { ConfigurationFailed } from "../presets"
 export type ApplyProjectDeps = {
   checkEditors(root: string, files?: string[]): void
   workspaceRoots(): string[]
+  isTrusted(): boolean
   state: ProjectStateRepository
   snapshot(root: string): string
   dialog(message: string, label: string, detail?: string): Promise<boolean>
@@ -113,7 +115,19 @@ export async function applyProject(
       { ...intent, scope, ...(overwriteCache ? { overwriteCache: true } : {}) },
       {
         ...hooks,
+        authorizeCacheOverwrite: overwriteCache
+          ? () =>
+              assertWorkspaceAccess(
+                deps.isTrusted(),
+                deps.workspaceRoots().includes(p.root),
+                "工作区或信任状态已变化，已取消覆盖缓存",
+              )
+          : undefined,
         beforeCommit: (files) => {
+          assertWorkspaceAccess(
+            deps.isTrusted(),
+            deps.workspaceRoots().includes(p.root),
+          )
           checkEditors(p.root, files)
           if (p.dependencyFiles) {
             const owned = state.ownedFiles(p.root)
@@ -153,6 +167,11 @@ export async function applyProject(
         "\n\n覆盖会删除该目录下的 CMakeCache.txt 和 CMakeFiles，然后重新配置；不会删除其他构建产物。",
     )
     if (!accepted) throw Error("已保留原缓存，未应用更改")
+    assertWorkspaceAccess(
+      deps.isTrusted(),
+      deps.workspaceRoots().includes(p.root),
+      "工作区或信任状态已变化，已取消覆盖缓存",
+    )
     changes = await runApply(true)
   }
   if (intent.omitted?.has(".vscode/settings.json")) {

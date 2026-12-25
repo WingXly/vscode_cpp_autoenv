@@ -1,6 +1,6 @@
-import type { Options } from "../model"
-
-export type ModeId = Options["mode"]
+/** Single authoritative list of supported build modes. */
+export const MODE_IDS = ["CMake", "Make", "Direct", "Active", "Manual"] as const
+export type ModeId = (typeof MODE_IDS)[number]
 
 /** How the mode turns project options into files/tasks. */
 export type ModePlanKind = "manual" | "cmake" | "direct" | "active" | "make"
@@ -77,7 +77,9 @@ const strategies: Record<ModeId, ModeStrategy> = {
 }
 
 export function modeStrategy(mode: ModeId): ModeStrategy {
-  const strategy = strategies[mode]
+  const strategy = Object.hasOwn(strategies, mode)
+    ? strategies[mode]
+    : undefined
   if (!strategy) throw Error("未知构建模式 " + mode)
   return strategy
 }
