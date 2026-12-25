@@ -4,8 +4,10 @@ import { join } from "node:path"
 import { readdir, stat } from "node:fs/promises"
 import { Options, Package, envFolder, DependencyEnvironment } from "./model"
 import { read, run, Plan, patch, json, safe } from "./io"
-export const nativeTriplet =
-  (process.arch === "ia32" ? "x86" : process.arch) + "-linux"
+import { currentHost, type HostEnvironment } from "./host/environment"
+
+/** Compatibility constant for native target triplet; new code accepts host facts. */
+export const nativeTriplet = currentHost().defaultTriplet
 
 export function installedPackages(status: string | null) {
   const entries: DependencyEnvironment["installed"] = []
@@ -25,12 +27,13 @@ export function installedPackages(status: string | null) {
 
 export async function dependencyEnvironment(
   root: string,
+  host: Pick<HostEnvironment, "defaultTriplet" | "hostTriplet"> = currentHost(),
 ): Promise<DependencyEnvironment> {
   const empty = {
     platforms: [],
     exists: false,
-    native: nativeTriplet,
-    host: process.env.VCPKG_DEFAULT_HOST_TRIPLET || nativeTriplet,
+    native: host.defaultTriplet,
+    host: host.hostTriplet,
     installed: [],
   }
   try {
@@ -240,9 +243,14 @@ async function installedExport(dir: string) {
     ? configs[0].replace(/(?:Config|-config)\.cmake$/, "") + " " + [...libs][0]
     : ""
 }
-export async function usageFor(root: string, o: Options, name: string) {
+export async function usageFor(
+  root: string,
+  o: Options,
+  name: string,
+  host: Pick<HostEnvironment, "defaultTriplet"> = currentHost(),
+) {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return ""
-  const triplet = o.targetEnv === "native" ? nativeTriplet : o.vcpkgTriplet
+  const triplet = o.targetEnv === "native" ? host.defaultTriplet : o.vcpkgTriplet
   const paths = o.vcpkg ? [join(o.vcpkg, "ports", name, "usage")] : []
   const dir = /^[\w-]+$/.test(triplet)
     ? join(root, envFolder, triplet, triplet, "share", name)
@@ -270,13 +278,14 @@ export async function search(
   q: string,
   installed = false,
   local: string[] = [],
+  host: Pick<HostEnvironment, "defaultTriplet"> = currentHost(),
 ): Promise<Package[]> {
   const result: Package[] = []
   if (backend === "自动") {
     const [ports, system] = await Promise.all([
-      search(root, o, "vcpkg", q).catch(() => []),
+      search(root, o, "vcpkg", q, false, [], host).catch(() => []),
       o.targetEnv === "native"
-        ? (q ? search(root, o, "pkg-config", q) : systemPackages(root)).catch(
+        ? (q ? search(root, o, "pkg-config", q, false, [], host) : systemPackages(root)).catch(
             () => [],
           )
         : [],
@@ -366,7 +375,7 @@ export async function search(
       const item = json(await read(join(ports, checkPort(name), "vcpkg.json")))
       result.push({
         name,
-        cmakeHint: await usageFor(root, o, name),
+        cmakeHint: await usageFor(root, o, name, host),
         description: [item.description].flat().join(" ") || "vcpkg port",
         version:
           item.version ||

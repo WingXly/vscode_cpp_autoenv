@@ -12,6 +12,9 @@ import {
   type SyntaxNode,
 } from "./cmakeSyntax"
 import type { Options } from "./model"
+import { currentHost, type HostEnvironment } from "./host/environment"
+import { targetFacts } from "./target/facts"
+import { projectRelative } from "./host/paths"
 
 export type EntrySelection = { build?: string; test?: string }
 export type EntryRole = "build" | "test"
@@ -88,12 +91,6 @@ const SKIP_DIRS = new Set([
 
 function slash(s: string) {
   return s.replace(/\\/g, "/")
-}
-function inside(root: string, full: string) {
-  const r = rel(root, full)
-  return r && !r.startsWith("..") && !/^[A-Za-z]:/.test(r) && !r.startsWith("/")
-    ? slash(r)
-    : undefined
 }
 function conditionText(args: SyntaxArg[]) {
   if (!args.length) return ""
@@ -670,22 +667,28 @@ function branchStatusForEdge(parent: NodeRole, _condition?: string): NodeRole {
   return parent === "entry" ? "on" : parent
 }
 
-function defaultVars(o?: Options): Map<string, string | undefined> {
+function defaultVars(
+  o?: Options,
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+): Map<string, string | undefined> {
   const m = new Map<string, string | undefined>()
+  const target = targetFacts(o, host)
   m.set("CMAKE_BUILD_TYPE", o?.build ?? "Debug")
-  if (o?.targetTriple)
-    m.set("CMAKE_SYSTEM_PROCESSOR", o.targetTriple.split("-")[0])
-  const linux = o?.targetEnv !== "toolchain"
-  m.set("CMAKE_CROSSCOMPILING", linux ? (o?.targetEnv === "cross" ? "TRUE" : "FALSE") : undefined)
-  m.set("CMAKE_SYSTEM_NAME", linux ? "Linux" : undefined)
-  m.set("UNIX", linux ? "TRUE" : undefined)
-  m.set("LINUX", linux ? "TRUE" : undefined)
-  if (o?.compiler && o.targetEnv !== "toolchain")
+  if (target.triple) m.set("CMAKE_SYSTEM_PROCESSOR", target.arch)
+  m.set(
+    "CMAKE_CROSSCOMPILING",
+    target.kind === "native"
+      ? "FALSE"
+      : target.kind === "cross"
+        ? "TRUE"
+        : undefined,
+  )
+  m.set("CMAKE_SYSTEM_NAME", target.system)
+  m.set("UNIX", target.system ? "TRUE" : undefined)
+  m.set("LINUX", target.system ? "TRUE" : undefined)
+  if (target.compilerId)
     for (const lang of ["C", "CXX"])
-      m.set(
-        "CMAKE_" + lang + "_COMPILER_ID",
-        o.compiler === "Clang" ? "Clang" : "GNU",
-      )
+      m.set("CMAKE_" + lang + "_COMPILER_ID", target.compilerId)
   return m
 }
 
@@ -749,6 +752,7 @@ export async function scanCmakeGraph(
   preferred?: string,
   owned: string[] = [],
   actualBuild?: string,
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
 ): Promise<CmakeGraph> {
   await initCmakeSyntax()
   const paths = await findCmakeLists(root, options)
@@ -823,7 +827,7 @@ export async function scanCmakeGraph(
     const entry = selected[role]
     if (!entry) continue
     state.role = role
-    const vars = defaultVars(options)
+  const vars = defaultVars(options, host)
     if (actualBuild && entry === selected.build) {
       const cache = await fs
         .readFile(join(actualBuild, "CMakeCache.txt"), "utf8")
@@ -892,7 +896,7 @@ export async function scanCmakeGraph(
 /** Normalize a user-facing relative path, rejecting escapes outside root. */
 export function normalizeGraphPath(root: string, pathOrAbs: string) {
   const full = resolve(root, pathOrAbs)
-  return inside(root, full)
+  return projectRelative(root, full) || undefined
 }
 
 // Only accept a matching File API reply newer than its participating sources.

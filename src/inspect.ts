@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto"
 import { linkBase } from "./linkBlock"
-import { execFile } from "node:child_process"
 import type { VcpkgCheck } from "./model"
 import { addedPorts, dependencyEnvironment, usageFor } from "./packages"
 import * as fs from "node:fs/promises"
@@ -12,9 +11,10 @@ import {
   relative as fromRoot,
   resolve,
 } from "node:path"
-import { homedir } from "node:os"
 import { run, read, exists, json, relative } from "./io"
 import { managedPresetGenerator, managedPresetVariables } from "./presets"
+import { currentHost, type HostEnvironment } from "./host/environment"
+import { execRaw } from "./host/process"
 import { CMAKE_MARKER, LEGACY_CMAKE_MARKER, cmakeSemanticIssues, parseCmakeProject, renderCmake } from "./cmake"
 import type { CmakeModel } from "./cmake"
 import {
@@ -166,38 +166,26 @@ export async function probeVcpkg(
       return result("error", "目录不完整或不可读，请检查根目录")
     return result("missing", "未安装")
   }
-  return new Promise((resolveCheck) => {
-    execFile(
-      bin,
-      ["--version"],
-      {
-        timeout,
-        killSignal: "SIGKILL",
-        encoding: "utf8",
-        env: { ...process.env, VCPKG_DISABLE_METRICS: "1" },
-      },
-      (err, out, stderr) => {
-        if (err?.killed) return resolveCheck(result("timeout", "版本检测超时"))
-        if (err?.code === "EACCES")
-          return resolveCheck(result("permission", "缺少执行权限"))
-        if (err)
-          return resolveCheck(
-            result(
-              "error",
-              "版本检测失败 · " + (stderr || err.message).trim().slice(0, 150),
-            ),
-          )
-        const version = (out + stderr).match(
-          /\d{4}-\d\d-\d\d|\d+\.\d+(?:\.\d+)?/,
-        )?.[0]
-        resolveCheck(
-          version
-            ? result("ready", "已就绪 · " + version, version)
-            : result("error", "无法识别 vcpkg 版本"),
-        )
-      },
+  const { error: err, stdout: out, stderr } = await execRaw(
+    bin,
+    ["--version"],
+    {
+      timeout,
+      killSignal: "SIGKILL",
+      env: { ...process.env, VCPKG_DISABLE_METRICS: "1" },
+    },
+  )
+  if (err?.killed) return result("timeout", "版本检测超时")
+  if (err?.code === "EACCES") return result("permission", "缺少执行权限")
+  if (err)
+    return result(
+      "error",
+      "版本检测失败 · " + (stderr || err.message).trim().slice(0, 150),
     )
-  })
+  const version = (out + stderr).match(/\d{4}-\d\d-\d\d|\d+\.\d+(?:\.\d+)?/)?.[0]
+  return version
+    ? result("ready", "已就绪 · " + version, version)
+    : result("error", "无法识别 vcpkg 版本")
 }
 
 async function probeCompilerVersions(root: string, bins: string[]) {
@@ -310,6 +298,7 @@ export async function discover(
   folderList = [root],
   verifiedRevision?: string,
   presetRoot = root,
+  host: Pick<HostEnvironment, "home" | "env" | "defaultTriplet" | "hostTriplet"> = currentHost(),
 ): Promise<Project> {
   const source: string[] = [],
     entries: string[] = []
@@ -444,8 +433,8 @@ export async function discover(
   const bin = await run(root, "which", ["vcpkg"]).catch(() => "")
   if (!o.vcpkg)
     o.vcpkg =
-      process.env.VCPKG_ROOT ||
-      (bin ? dirname(await fs.realpath(bin.trim())) : join(homedir(), "vcpkg"))
+      host.env.VCPKG_ROOT ||
+      (bin ? dirname(await fs.realpath(bin.trim())) : join(host.home, "vcpkg"))
   const vcpkgCheckPromise = probeVcpkg(o.vcpkg)
   const versions: Record<string, string> = {}
   await Promise.all(
@@ -493,7 +482,7 @@ export async function discover(
     o,
     new Map([...roles].filter(([bin]) => !!versions[bin])),
   )
-  const dependencies = await dependencyEnvironment(root)
+  const dependencies = await dependencyEnvironment(root, host)
   const hintNames = [
     ...new Set([...o.ports, ...dependencies.installed.map((x) => x.name)]),
   ]
@@ -501,7 +490,7 @@ export async function discover(
   for (let i = 0; i < hintNames.length; i += 16)
     await Promise.all(
       hintNames.slice(i, i + 16).map(async (name) => {
-        const hint = await usageFor(root, o, name)
+        const hint = await usageFor(root, o, name, host)
         if (hint) packageHints[name] = hint
       }),
     )

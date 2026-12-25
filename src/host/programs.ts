@@ -1,4 +1,4 @@
-import { run as runProcess } from "../io"
+import { run as runProcess } from "./process"
 
 /** Executes one host command without a shell. */
 export type ProgramRunner = (

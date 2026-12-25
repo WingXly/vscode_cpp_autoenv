@@ -1,5 +1,9 @@
 import { portRequirements } from "./platform"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
+import { currentHost, type HostEnvironment } from "./host/environment"
+import { hostProcess, type ProcessRunner } from "./host/process"
+import { projectRelative } from "./host/paths"
+import { targetFacts, vcpkgHostTriplet } from "./target/facts"
 import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
 import * as fs from "node:fs/promises"
@@ -8,7 +12,6 @@ import { relative as relFile, run as execute, read, exists, commit, safe, json, 
 import {
   installedPackages,
   dependencyEnvironment,
-  nativeTriplet,
 } from "./packages"
 import { allowsDependencies, Project, Options, suggestedBuildDirectory, envFolder } from "./model"
 import { targets, ignored, isC, probeVcpkg } from "./inspect"
@@ -33,7 +36,7 @@ import {
 import type { CmakeModel } from "./cmake"
 export type Log = ((line: string) => void) & { write?: (chunk: string) => void }
 
-function runner(log: Log) {
+function runner(log: Log, process: ProcessRunner = hostProcess) {
   return async (
     cwd: string,
     file: string,
@@ -49,7 +52,7 @@ function runner(log: Log) {
             .join(" "),
       )
     try {
-      return await execute(cwd, file, args, timeout, env, log.write)
+      return await process(cwd, file, args, timeout, env, log.write)
     } finally {
       log.write?.("\n")
     }
@@ -101,6 +104,8 @@ function watchDownloads(o: Options, log: Log) {
 export type EngineHooks = {
   beforeCommit?: (files: string[]) => void
   onCommitted?: () => PromiseLike<void>
+  /** Non-interactive process adapter; tests can inject without changing PATH. */
+  process?: ProcessRunner
   configure?: (
     p: Project,
     o: Options,
@@ -176,11 +181,12 @@ async function expectedElfMachine(
   root: string,
   o: Options,
   dbdir: string,
+  target = targetFacts(o),
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
 ): Promise<{ code: number; name: string } | undefined> {
   if (o.mode !== "CMake") return undefined
-  const env = o.targetEnv ?? "native"
-  if (env === "cross") return elfMachineForTarget(o.targetTriple ?? "")
-  if (env === "native") return elfMachineForTarget(process.arch)
+  if (target.kind === "cross") return elfMachineForTarget(target.triple ?? "")
+  if (target.kind === "native") return elfMachineForTarget(host.arch)
   const binary = await configuredCompilers(root, dbdir)
   const compiler = binary.c || binary.cxx
   if (!compiler) return undefined
@@ -229,6 +235,7 @@ export async function preflight(
   isolated = false,
   overwriteCache = false,
   locate: ProgramLocator = hostPrograms,
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
 ) {
   if (o.mode === "Manual") return
   const root = p.root
@@ -260,7 +267,7 @@ export async function preflight(
       cache = null
     }
     if (cache && compileConfigActive(p, o)) {
-      const vars = cmakeVars(p, o)
+      const vars = cmakeVars(p, o, host)
       const configured = await configuredCompilers(root, dir)
       const cacheValues = new Map<string, string>()
       for (const line of cache.split(/\r?\n/)) {
@@ -342,14 +349,14 @@ export async function preflight(
         )
     }
     if (o.useVcpkg || o.ports.length) {
-      const state = await dependencyEnvironment(root)
+      const state = await dependencyEnvironment(root, host)
       if (state.warning) throw Error(state.warning)
       const check = await probeVcpkg(o.vcpkg)
       if (check.state !== "ready")
         throw Error("vcpkg " + check.message + "，请查看工具链页面")
       if (!(await exists(join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"))))
         throw Error("找不到 vcpkg.cmake，请检查 vcpkg 根目录")
-      const triplet = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
+      const triplet = cmakeVars(p, o, host).VCPKG_TARGET_TRIPLET
       await safe(root, join(envFolder, triplet))
     }
   }
@@ -379,11 +386,8 @@ export async function syncBuildDirectory(
   actualBuild: string,
 ) {
   actualBuild = resolve(root, actualBuild)
-  const relativeBuild = rel(root, actualBuild).replace(/\\/g, "/")
-  const inside =
-    !!relativeBuild &&
-    !/^\.\.(\/|$)/.test(relativeBuild) &&
-    !isAbsolute(relativeBuild)
+  const relativeBuild = projectRelative(root, actualBuild)
+  const inside = !!relativeBuild
   // 选项中的相对路径会用于写文件，外部目录仅用于读取和语言服务。
   if (inside) o.directory = relativeBuild
   const file = ".vscode/settings.json"
@@ -413,12 +417,13 @@ export async function applyConfig(
   log: Log,
   intent: ApplyIntent = {},
   hooks: EngineHooks = {},
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
 ) {
-  const run = runner(log)
+  const run = runner(log, hooks.process)
   if (intent.scope === "none") return []
   const include = (c: {file: string}) => !intent.omitted?.has(c.file)
   if (intent.scope === "settings") {
-    const plan = await scopedPlan(p, o, intent.scope, intent)
+    const plan = await scopedPlan(p, o, intent.scope, intent, host)
     plan.changes = plan.changes.filter(include)
     hooks.beforeCommit?.(plan.changes.map(c => c.file))
     await commit(p.root, plan.changes, snapshot)
@@ -427,8 +432,8 @@ export async function applyConfig(
     return plan.changes
   }
   const initialDir = o.directory
-  if (!intent.scope) await selectDirectory(p, o)
-  const scoped = intent.scope && await scopedPlan(p, o, intent.scope, intent)
+  if (!intent.scope) await selectDirectory(p, o, host)
+  const scoped = intent.scope && await scopedPlan(p, o, intent.scope, intent, host)
   if (o.directory !== initialDir) log("已切换到独立构建目录 · " + o.directory)
   const delta = intent.scope === "dependencies" && intent.cmake && additions(p, o, intent.cmake)
   const systemOnly = delta && !delta.ports.length && delta.libs.every(lib => lib.startsWith("PkgConfig::"))
@@ -437,8 +442,10 @@ export async function applyConfig(
     systemOnly ? { ...o, useVcpkg: false, ports: [] } : o,
     !!delta,
     !!intent.overwriteCache,
+    undefined,
+    host,
   )
-  const plan = scoped || await planFor(p, o, intent)
+  const plan = scoped || await planFor(p, o, intent, host)
   if (plan.changes.some(c=>!include(c) && /(^|\/)(CMakeLists\.txt|CMakePresets\.json|vcpkg\.json)$/.test(c.file)) &&
       (delta || (intent.cmake && JSON.stringify(p.cmake)!==JSON.stringify(intent.cmake))))
     throw Error("依赖声明、清单和预设必须一起应用")
@@ -447,7 +454,7 @@ export async function applyConfig(
   const previous = json(await read(join(root, ".vscode/settings.json")))
   const changes = plan.changes
   if (intent.scope !== "dependencies" && o.mode === "CMake" && (o.useVcpkg || o.ports.length)) {
-    const triplet = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
+    const triplet = cmakeVars(p, o, host).VCPKG_TARGET_TRIPLET
     const folder = await safe(root, join(envFolder, triplet))
     await fs.mkdir(folder, { recursive: true })
     const marker = await safe(root, join(envFolder, triplet, ".cpp-plus"))
@@ -537,7 +544,7 @@ export async function applyConfig(
       const location = cache
         ?.match(/^VCPKG_INSTALLED_DIR:[^=]+=(.+)$/m)?.[1]
         ?.trim()
-      const architecture = cmakeVars(p, o).VCPKG_TARGET_TRIPLET
+      const architecture = cmakeVars(p, o, host).VCPKG_TARGET_TRIPLET
       const target = cache
         ?.match(/^VCPKG_TARGET_TRIPLET:[^=]+=(.+)$/m)?.[1]
         ?.trim()
@@ -552,17 +559,18 @@ export async function applyConfig(
       const status = await read(
         await safe(root, join(envFolder, architecture, "vcpkg/status")),
       )
-      const host =
-        cache?.match(/^VCPKG_HOST_TRIPLET:[^=]+=(.+)$/m)?.[1]?.trim() ||
-        p.dependencies?.host ||
-        nativeTriplet
+      const hostTriplet = vcpkgHostTriplet(
+        cache?.match(/^VCPKG_HOST_TRIPLET:[^=]+=(.+)$/m)?.[1]?.trim(),
+        p.dependencies,
+        host,
+      )
       const requiredByTriplet = new Map<string, string[]>()
       for (const name of o.ports) {
         const { required, unknown } = portRequirements(
           p,
           name,
           architecture,
-          host,
+          hostTriplet,
         )
         for (const t of required) {
           if (!requiredByTriplet.has(t)) requiredByTriplet.set(t, [])
@@ -628,7 +636,7 @@ export async function applyConfig(
         if (bins.length === 1) o.program = bins[0]
         else log("检测到 " + bins.length + " 个可执行文件，请检查程序路径")
       }
-      const latest = await planFor(p, o)
+      const latest = await planFor(p, o, {}, host)
       const launch = latest.changes.filter(
         (c) => c.file === ".vscode/launch.json" && include(c),
       )
@@ -668,8 +676,9 @@ export async function verify(
   o: Options,
   log: Log,
   hooks: EngineHooks = {},
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet" | "hostTriplet"> = currentHost(),
 ) {
-  const run = runner(log)
+  const run = runner(log, hooks.process)
   const root = p.root,
     dbdir =
       o.mode === "CMake" ? (p.actualBuild ?? join(root, o.directory)) : root
@@ -731,11 +740,11 @@ export async function verify(
     }
   }
   log("✓ 构建成功")
-  const expectedElf = await expectedElfMachine(root, o, dbdir)
+  const target = targetFacts(o, host)
+  const expectedElf = await expectedElfMachine(root, o, dbdir, target, host)
   if (o.mode === "CMake" && !expectedElf)
     log("⚠ 无法识别目标架构，跳过 ELF 架构检查")
-  const crossTarget =
-    o.mode === "CMake" && (o.targetEnv ?? "native") !== "native"
+  const crossTarget = o.mode === "CMake" && target.kind !== "native"
   if (crossTarget && o.crossGdbSkip !== false)
     log("⚠ 交叉编译或自定义 Toolchain 目标，跳过本机 GDB 符号检查")
   for (const file of bins) {

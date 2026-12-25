@@ -1,5 +1,10 @@
 import type { CmakeModel, CmakeScope } from "./cmake"
 import type { CmakeGraph } from "./cmakeGraph"
+import { tools } from "./host/tools"
+
+// Host tool mapping lives with the Linux host adapter; re-exported here for
+// existing callers and tests.
+export { tools }
 
 export const pack = {
   "ms-vscode.cpptools-extension-pack": "C/C++ Extension Pack",
@@ -17,26 +22,6 @@ export const pack = {
   "mhutchie.git-graph": "Git Graph",
   "jeff-hykin.better-cpp-syntax": "Better C++ Syntax",
   "ms-vscode-remote.vscode-remote-extensionpack": "Remote Development",
-}
-export const tools: Record<string, string> = {
-  gcc: "build-essential",
-  "g++": "build-essential",
-  clang: "clang",
-  "clang++": "clang",
-  clangd: "clangd",
-  "clang-format": "clang-format",
-  "cmake-format": "cmake-format",
-  cmake: "cmake",
-  make: "make",
-  ninja: "ninja-build",
-  gdb: "gdb",
-  bear: "bear",
-  "pkg-config": "pkg-config",
-  vcpkg: "vcpkg",
-  git: "git",
-  curl: "curl",
-  zip: "zip",
-  unzip: "unzip",
 }
 export type LinkChoice = { target: string; scope: CmakeScope; libs?: string[] }
 export type VcpkgCheck = {

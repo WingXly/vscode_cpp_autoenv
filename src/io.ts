@@ -1,53 +1,12 @@
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
-import { execFile } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { parse, modify, applyEdits, ParseError } from "jsonc-parser"
-export function run(
-  cwd: string,
-  file: string,
-  args: string[],
-  timeout = 120000,
-  environment: Record<string, string> = {},
-  write?: (chunk: string) => void,
-): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      file,
-      args,
-      {
-        cwd,
-        timeout,
-        maxBuffer: 16 * 1024 * 1024,
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          LC_ALL: "C",
-          VCPKG_DISABLE_METRICS: "1",
-          ...environment,
-        },
-      },
-      (err, out, stderr) => {
-        if (err)
-          reject(
-            new Error(
-              [file, ...args].join(" ") +
-                "\n" +
-                (write && (stderr || out)
-                  ? "exit " + (err.signal ?? err.code)
-                  : (stderr + out || err.message).slice(-3500)),
-            ),
-          )
-        else resolve(out + stderr)
-      },
-    )
-    if (write) {
-      child.stdout?.setEncoding("utf8").on("data", write)
-      child.stderr?.setEncoding("utf8").on("data", write)
-    }
-    child.stdin?.end()
-  })
-}
+import { run as runProcess } from "./host/process"
+
+// Non-interactive process execution lives in the host adapter; keep the
+// original import path for callers and tests.
+export const run = runProcess
 export async function read(file: string) {
   try {
     return await fs.readFile(file, "utf8")

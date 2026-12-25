@@ -56,8 +56,17 @@ import {
 } from "./cmakeGraph"
 import { applyLocalEdit, type LocalEdit } from "./cmakeLocalEdit"
 import { initCmakeSyntax } from "./cmakeSyntax"
+import { currentHost, isLinuxHost } from "./host/environment"
+import {
+  aptSimulation,
+  commandDisplay,
+  interactiveShell,
+  terminalSucceeded,
+} from "./host/terminal"
+import { projectRelative } from "./host/paths"
 const title = "vscode-cpp-autoenv"
 export function activate(ctx: v.ExtensionContext) {
+  const host = currentHost(v.env.remoteName)
   const register = (name: string, run: () => any) =>
     ctx.subscriptions.push(v.commands.registerCommand("cppPlus." + name, run))
   let output: v.Terminal | undefined
@@ -174,6 +183,7 @@ export function activate(ctx: v.ExtensionContext) {
       roots(),
       ctx.workspaceState.get<string>(key(root) + ".verified"),
       source,
+      host,
     )
     p.buildPending = saved?.mode !== p.options.mode
     p.needsConfigure = !!ctx.workspaceState.get(key(root) + ".needsConfigure")
@@ -241,7 +251,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (storedBuild !== undefined) selection.build = storedBuild
         if (storedTest !== undefined) selection.test = storedTest
         const owned = ctx.workspaceState.get<string[]>(key(root) + ".ownedFiles") ?? []
-        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, detectedEntry ?? preferred, owned, p.needsConfigure ? undefined : p.actualBuild)
+        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, detectedEntry ?? preferred, owned, p.needsConfigure ? undefined : p.actualBuild, host)
         const entry = p.cmakeGraph.selected.build
         // Auto-discovery can select a nested source before a choice is persisted.
         if (!detectedEntry && entry && resolve(root, dirname(entry)) !== source)
@@ -318,15 +328,18 @@ export function activate(ctx: v.ExtensionContext) {
     p.canDiscard = !!ctx.workspaceState.get(k + ".failedWrite") ||
       (await legacyBackup(p, ctx.workspaceState.get<string>(k + ".backup"))) !== null
     p.env =
-      (v.env.remoteName ? v.env.remoteName + " · " : "") +
+      (host.remoteName ? host.remoteName + " · " : "") +
       "Linux " +
-      process.arch
+      host.arch
     return p
   }
   function checkEditors(root: string, files?: string[]) {
     const doc = v.workspace.textDocuments.find(
-      (d) => d.isDirty && d.uri.fsPath.startsWith(root + "/") &&
-        (!files || files.includes(pathRelative(root, d.uri.fsPath))),
+      (d) => {
+        if (!d.isDirty) return false
+        const rel = projectRelative(root, d.uri.fsPath)
+        return !!rel && (!files || files.includes(rel))
+      },
     )
     if (doc) throw Error("请先保存 " + basename(doc.fileName))
   }
@@ -384,6 +397,7 @@ export function activate(ctx: v.ExtensionContext) {
             await ctx.workspaceState.update(k + ".failedWrite", true)
           },
         },
+        host,
       )
     let changes
     try {
@@ -480,12 +494,11 @@ export function activate(ctx: v.ExtensionContext) {
     root: string,
     onSuccess?: () => Promise<void>,
   ) {
-    const display = parts
-      .map((a) => (/^[\w.+/-]+$/.test(a) ? a : JSON.stringify(a)))
-      .join(" ")
+    const display = commandDisplay(parts)
     let detail = display
-    if (parts[1] === "apt-get") {
-      const summary = await aptPreview(root, parts[2], parts[3])
+    const simulated = aptSimulation(parts)
+    if (simulated) {
+      const summary = await aptPreview(root, simulated.action, simulated.name)
       detail +=
         "\n\n" + summary + "\n\n请在终端核对最终清单，配置回滚不包含系统软件。"
     }
@@ -493,24 +506,18 @@ export function activate(ctx: v.ExtensionContext) {
     const t = v.window.createTerminal({
       name: title,
       cwd: root,
-      shellPath: "/bin/bash",
-      shellArgs: [
-        "-c",
-        ' "$@"; rc=$?; echo; echo "exit $rc"; ' +
-          (onSuccess ? 'if [ "$rc" = 0 ]; then exit 0; fi; ' : "") +
-          'read -rp "Enter to close"; exit "$rc"',
-        "cpp-plus",
-        ...parts,
-      ],
+      ...interactiveShell(parts, !!onSuccess),
     })
     if (onSuccess) {
       const listener = v.window.onDidCloseTerminal((closed) => {
         if (t !== closed) return
         listener.dispose()
         if (
-          closed.exitStatus?.code === 0 &&
-          v.workspace.isTrusted &&
-          roots().includes(root)
+          terminalSucceeded(
+            closed.exitStatus?.code,
+            v.workspace.isTrusted,
+            roots().includes(root),
+          )
         )
           void onSuccess().catch((e) => v.window.showWarningMessage(String(e)))
       })
@@ -523,7 +530,7 @@ export function activate(ctx: v.ExtensionContext) {
     if (m.type === "scan" && roots().includes(m.root)) root = m.root
     if (!roots().includes(root)) root = roots()[0]
     if (!root) throw Error("请先打开一个 Linux 工程目录")
-    if (!v.workspace.isTrusted || process.platform !== "linux")
+    if (!v.workspace.isTrusted || !isLinuxHost(host))
       throw Error("请在受信任的 Linux 工作区或 Remote SSH 窗口运行")
     if (m.type === "scan" || !project || project.root !== root) {
       const fresh = await scan(root)
@@ -705,7 +712,7 @@ export function activate(ctx: v.ExtensionContext) {
         break
       }
       case "preview": {
-        preview = (await scopedPlan(p, o, scope(), m.cmake ? { cmake: m.cmake } : {}))
+        preview = (await scopedPlan(p, o, scope(), m.cmake ? { cmake: m.cmake } : {}, host))
           .changes
         void send(
           "preview",
@@ -791,7 +798,7 @@ export function activate(ctx: v.ExtensionContext) {
           void send("project", project)
           break
         }
-        await verify(latest, latest.options, log, hooks)
+        await verify(latest, latest.options, log, hooks, host)
         break
       }
       case "checkVcpkg":
@@ -851,6 +858,7 @@ export function activate(ctx: v.ExtensionContext) {
                     : o.vcpkgTriplet),
               )
               .map((x) => x.name),
+            host,
           ),
         )
         break
@@ -880,7 +888,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (!target) break
         await terminal(parts, root, async () => {
           if (project === p) void send("refreshCatalog", root)
-          const pkg = (await search(root, o, "APT", m.name, true)).find(
+          const pkg = (await search(root, o, "APT", m.name, true, [], host)).find(
             (x) => x.name === m.name,
           )
           if (!pkg?.modules?.length) {
@@ -1010,6 +1018,7 @@ export function activate(ctx: v.ExtensionContext) {
           m.role === "test" ? p.cmakeGraph?.selected.build : undefined,
           owned,
           m.role==="test" && !p.needsConfigure ? p.actualBuild : undefined,
+          host,
         )
         await ctx.workspaceState.update(k, m.file ?? "")
         const changed = p.cmakeGraph?.selected.build !== graph.selected.build
@@ -1111,7 +1120,7 @@ export function activate(ctx: v.ExtensionContext) {
         p.root !== m.root ||
         !roots().includes(p.root) ||
         !v.workspace.isTrusted ||
-        process.platform !== "linux"
+        !isLinuxHost(host)
       )
         return
       const request = ++latestCatalog
@@ -1210,7 +1219,7 @@ export function activate(ctx: v.ExtensionContext) {
         void send("extensions")
         return send("busy", false)
       }
-      if (!roots().length || process.platform !== "linux") {
+      if (!roots().length || !isLinuxHost(host)) {
         void send(
           "error",
           "工程配置需要打开 Linux 工作区，请通过 Remote SSH 打开工程。",

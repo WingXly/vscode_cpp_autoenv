@@ -10,15 +10,17 @@ import {
   basename,
   posix,
   extname,
-  relative as rel,
   isAbsolute,
   resolve,
 } from "node:path"
 import { allowsDependencies, Options, Project, pack, envFolder, suggestedBuildDirectory } from "./model"
-import { Change, Plan, patch, json, relative, read, run, safe, exists } from "./io"
+import { Change, Plan, patch, json, relative, read, safe, exists } from "./io"
 import { isC, compilers, std } from "./inspect"
-import { manifest, list, nativeTriplet } from "./packages"
+import { manifest, list } from "./packages"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
+import { currentHost, type HostEnvironment } from "./host/environment"
+import { targetFacts } from "./target/facts"
+import { projectRelative } from "./host/paths"
 import {
   CmakeModel,
   CmakeScopedValue,
@@ -227,14 +229,19 @@ const resolvedPath = (root: string, value: string) =>
       )
     : ""
 
-export function cmakeVars(p: Project, o: Options) {
+export function cmakeVars(
+  p: Project,
+  o: Options,
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+) {
   const [cc, cxx] = compilers(o)
   const vars: Record<string, string> = {
     CMAKE_EXPORT_COMPILE_COMMANDS: "ON",
     CMAKE_BUILD_TYPE: o.build,
   }
   const active = compileConfigActive(p, o)
-  const env = o.targetEnv ?? "native"
+  const target = targetFacts(o, host)
+  const env = target.kind
   const cross = o.mode === "CMake" && env === "cross"
   const toolchain = active && o.mode === "CMake" && env === "toolchain"
   const vcpkg = o.useVcpkg || o.ports.length > 0
@@ -283,13 +290,13 @@ export function cmakeVars(p: Project, o: Options) {
     }
   }
   if (vcpkg) {
-    vars.VCPKG_TARGET_TRIPLET = nativeTriplet
+    vars.VCPKG_TARGET_TRIPLET = host.defaultTriplet
     vars.CMAKE_TOOLCHAIN_FILE = slash(
       join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"),
     )
     if (toolchain) vars.VCPKG_CHAINLOAD_TOOLCHAIN_FILE = toolchainFile
     if (env !== "native") {
-      const triplet = (o.vcpkgTriplet ?? "").trim()
+      const triplet = target.vcpkgTriplet ?? ""
       if (!triplet)
         throw Error(
           "交叉或自定义 Toolchain 使用 vcpkg 时需要填写 vcpkg 目标 triplet",
@@ -305,12 +312,12 @@ export function cmakeVars(p: Project, o: Options) {
     // bootstrap host tools even when every requested port is already present
     // in the project environment. Set both states explicitly so a cached OFF
     // cannot leak into a later apply that actually needs an installation.
-    const target = env === "native"
-      ? (p.dependencies?.native ?? nativeTriplet)
-      : (o.vcpkgTriplet ?? "").trim()
-    const installed = target
-      ? (p.dependencies?.installedByTarget?.[target] ??
-          (p.dependencies?.installed ?? []).filter((x) => x.triplet === target))
+    const targetTriplet = env === "native"
+      ? (p.dependencies?.native ?? host.defaultTriplet)
+      : target.vcpkgTriplet
+    const installed = targetTriplet
+      ? (p.dependencies?.installedByTarget?.[targetTriplet] ??
+          (p.dependencies?.installed ?? []).filter((x) => x.triplet === targetTriplet))
       : []
     const names = new Set(installed.map((x) => x.name))
     vars.VCPKG_MANIFEST_INSTALL = o.ports.every((name) => names.has(name))
@@ -329,7 +336,11 @@ export function presetPath(p: Project) {
   return posix.join(sourceDirectory(p), "CMakePresets.json")
 }
 
-export function cmakeArgs(p: Project, o: Options) {
+export function cmakeArgs(
+  p: Project,
+  o: Options,
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+) {
   return [
     "-S",
     sourceDirectory(p),
@@ -337,7 +348,7 @@ export function cmakeArgs(p: Project, o: Options) {
     o.directory,
     "-G",
     o.generator,
-    ...Object.entries(cmakeVars(p, o)).map(([k, v]) => "-D" + k + "=" + v),
+    ...Object.entries(cmakeVars(p, o, host)).map(([k, v]) => "-D" + k + "=" + v),
   ]
 }
 const profile = {
@@ -438,7 +449,11 @@ async function clearManaged(plan: Plan, file: string, key: string, id: string) {
   })
 }
 
-export async function selectDirectory(p: Project, o: Options) {
+export async function selectDirectory(
+  p: Project,
+  o: Options,
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+) {
   if (o.mode === "CMake" && p.cmakeGraph?.selected.build) {
     const base = o.directory
     for (let i=0; i<100; i++) {
@@ -461,7 +476,7 @@ export async function selectDirectory(p: Project, o: Options) {
   const currentResolved = current ? resolve(p.root, current) : ""
   const desiredResolved = resolve(p.root, desired)
   if (currentResolved === desiredResolved) {
-    const vars = cmakeVars(p, o)
+    const vars = cmakeVars(p, o, host)
     const installed = cache
       .match(/^VCPKG_INSTALLED_DIR:[^=]+=(.+)$/m)?.[1]
       ?.trim()
@@ -575,8 +590,8 @@ export function analysisSettings(
   drivers: string[] = [],
 ) {
   const path = resolve(root, build)
-  const sub = slash(rel(root, path))
-  const local = sub && !/^\.\.(\/|$)/.test(sub) && !isAbsolute(sub)
+  const sub = projectRelative(root, path) ?? ""
+  const local = !!sub
   const args = (old["clangd.arguments"] ?? []).filter(
     (a: string) =>
       !/^--(compile-commands-dir|clang-tidy|background-index|query-driver)(=|$)/.test(
@@ -620,6 +635,7 @@ async function planCmake(
   intent: PlanIntent,
   source: string[],
   entries: string[],
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
 ) {
   let model: CmakeModel
   if (!p.existing) {
@@ -662,7 +678,7 @@ async function planCmake(
     return plan
 
   await plan.put(presetPath(p), (s) => {
-    const vars = cmakeVars(p, o)
+    const vars = cmakeVars(p, o, host)
     if (useEnv)
       vars.VCPKG_INSTALLED_DIR =
         "${sourceDir}/" + envFolder + "/" + vars.VCPKG_TARGET_TRIPLET
@@ -780,7 +796,13 @@ async function ignoreEnvironment(plan: Plan, o: Options) {
     })
 }
 
-export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: PlanIntent = {}) {
+export async function scopedPlan(
+  p: Project,
+  o: Options,
+  scope: Scope,
+  intent: PlanIntent = {},
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+) {
   const plan = new Plan(p.root)
   if (scope === "none") return plan
   if (scope !== "settings") {
@@ -799,8 +821,8 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
         directory = base + "-" + i
       o.directory = directory
     }
-    if (scope !== "dependencies" || !p.options.useVcpkg) await selectDirectory(p, o)
-    return planFor(p, o, { ...intent, dependenciesOnly: scope === "dependencies" })
+  if (scope !== "dependencies" || !p.options.useVcpkg) await selectDirectory(p, o, host)
+  return planFor(p, o, { ...intent, dependenciesOnly: scope === "dependencies" }, host)
   }
   // A change to editor preferences must not regenerate the project, or
   // replace a user's compile database path / query drivers.
@@ -856,7 +878,12 @@ export async function scopedPlan(p: Project, o: Options, scope: Scope, intent: P
   return plan
 }
 
-export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
+export async function planFor(
+  p: Project,
+  o: Options,
+  intent: PlanIntent = {},
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+) {
   if (o.mode === "Manual") return planEditor(p, o, new Plan(p.root))
   if (o.mode === "CMake") {
     await assertCmakeUnchanged(p)
@@ -875,7 +902,7 @@ export async function planFor(p: Project, o: Options, intent: PlanIntent = {}) {
   if (initial.created)
     await plan.put(initial.created.file, (s) => s ?? initial.created!.content)
 
-  if (o.mode === "CMake") return planCmake(p, o, plan, intent, source, entries)
+  if (o.mode === "CMake") return planCmake(p, o, plan, intent, source, entries, host)
 
   if (o.mode !== "CMake" && o.system.length)
     throw Error("依赖自动链接需要 CMake 模式")
