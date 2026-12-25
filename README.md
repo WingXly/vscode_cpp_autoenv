@@ -24,13 +24,13 @@
 
 ## 效果演示
 
-更多演示详见[预览](media/preview/)
+### 更多演示详见 [preview](media/preview/)
 
-[安装依赖演示](media/demo-如何安装依赖.gif)
+![安装依赖演示](media/demo-如何安装依赖.gif)
 
 安装依赖演示
 
-[移除依赖演示](media/demo-如何移除依赖.gif)
+![移除依赖演示](media/demo-如何移除依赖.gif)
 
 移除依赖演示
 
