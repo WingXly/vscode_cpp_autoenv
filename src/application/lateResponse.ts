@@ -24,3 +24,18 @@ export function isLatestResponse<T extends { root: string }>(
     current!.root === root
   )
 }
+
+// Both path resolution and opening the editor can fail after a project switch.
+export async function openTreeFile(
+  active: () => boolean,
+  resolveFile: () => Promise<string>,
+  open: (file: string) => PromiseLike<unknown>,
+  report: (error: string) => void,
+) {
+  try {
+    const file = await resolveFile()
+    if (active()) await open(file)
+  } catch (error) {
+    if (active()) report(error instanceof Error ? error.message : String(error))
+  }
+}

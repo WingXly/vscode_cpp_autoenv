@@ -82,12 +82,14 @@ import { applyProject, recoverApplyFailure } from "./application/applyProject"
 import { vcpkgTargetTriplet } from "./target/facts"
 import { assertPreviewSelection, stalePreviewFile } from "./application/preview"
 import {
+  assertBatchChild,
   assertFileAuthorization,
   assertWorkspaceAccess,
 } from "./application/writeGuards"
 import {
   isActiveProject,
   isLatestResponse,
+  openTreeFile,
 } from "./application/lateResponse"
 import { isModeId, modeStrategy } from "./build/modes"
 const title = "vscode-cpp-autoenv"
@@ -370,9 +372,11 @@ export function activate(ctx: v.ExtensionContext) {
     o: Options,
     scope: Scope,
     intent: ApplyIntent = {},
+    batchParent?: string,
   ) {
     return applyProject(p, o, scope, intent, {
       checkEditors,
+      batchParent,
       workspaceRoots: roots,
       isTrusted: () => v.workspace.isTrusted,
       state,
@@ -872,12 +876,14 @@ export function activate(ctx: v.ExtensionContext) {
           return
         for (const f of selected) {
           try {
+            assertWorkspaceAccess(v.workspace.isTrusted, roots().includes(root))
+            await assertBatchChild(root, f.dir)
             const sub = await scan(f.dir)
             if (modeStrategy(sub.options.mode).cmake && !sub.managed && !sub.buildReady) {
               log("跳过未验证的 CMake 工程 · " + f.label)
               continue
             }
-            await apply(sub, sub.options, "configure")
+            await apply(sub, sub.options, "configure", {}, root)
             log("✓ " + f.label)
           } catch (e) {
             log("✗ " + f.label + " " + String(e))
@@ -987,14 +993,15 @@ export function activate(ctx: v.ExtensionContext) {
         }
         return
       }
-      try {
-        if (!v.workspace.isTrusted) throw Error("请先信任工作区")
-        const file = await treePath(p.root, m.path, false)
-        if (isActiveProject(project, p)) await v.window.showTextDocument(v.Uri.file(file), {preview:true})
-      } catch (e) {
-        void send("error", e instanceof Error ? e.message : String(e))
-      }
-      return
+      return openTreeFile(
+        () => isActiveProject(project, p) && roots().includes(p.root),
+        async () => {
+          if (!v.workspace.isTrusted) throw Error("请先信任工作区")
+          return treePath(p.root, m.path, false)
+        },
+        file => v.window.showTextDocument(v.Uri.file(file), { preview: true }),
+        error => void send("error", error),
+      )
     }
     if (m.type === "navigation") {
       if (project && m.nav.root === project.root && roots().includes(project.root)) {

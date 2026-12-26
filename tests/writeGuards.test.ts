@@ -4,7 +4,28 @@ import {
   assertFileAuthorization,
   assertWorkspaceAccess,
 } from "../src/application/writeGuards"
-import { isActiveProject, isLatestResponse } from "../src/application/lateResponse"
+import { isActiveProject, isLatestResponse, openTreeFile } from "../src/application/lateResponse"
+
+test("树文件解析和打开编辑器的迟到错误只通知原工程", async () => {
+  const initial = { root: "/a" }
+  let current = initial
+  const errors: string[] = []
+  const active = () => isActiveProject(current, initial)
+  const report = (error: string) => errors.push(error)
+  const fail = async () => { throw Error("文件已删除") }
+  const pending = openTreeFile(active, fail, async () => assert.fail(), report)
+  current = { root: "/b" }
+  await pending
+  current = initial
+  await openTreeFile(active, async () => "main.cpp", async () => {
+    current = { root: "/a" }
+    throw Error("无法打开编辑器")
+  }, report)
+  assert.deepEqual(errors, [])
+  current = initial
+  await openTreeFile(active, fail, async () => assert.fail(), report)
+  assert.deepEqual(errors, ["文件已删除"])
+})
 
 test("确认期间撤销文件授权：确认前后的授权检查使用新状态", () => {
   let trusted = true

@@ -18,7 +18,7 @@ import type { HostEnvironment } from "../host/environment"
 import type { ProjectStateRepository } from "../state/projectState"
 import { modeStrategy } from "../build/modes"
 import { ConfigurationFailed } from "../presets"
-import { assertWorkspaceAccess } from "./writeGuards"
+import { assertBatchChild, assertWorkspaceAccess } from "./writeGuards"
 
 /**
  * Dependencies supplied by the extension assembly. The application layer owns
@@ -29,6 +29,7 @@ import { assertWorkspaceAccess } from "./writeGuards"
 export type ApplyProjectDeps = {
   checkEditors(root: string, files?: string[]): void
   workspaceRoots(): string[]
+  batchParent?: string
   isTrusted(): boolean
   state: ProjectStateRepository
   snapshot(root: string): string
@@ -106,6 +107,19 @@ export async function applyProject(
     cmakeRevisionOf(await assertCmakeUnchanged(p), before) !== p.cmakeRevision
   )
     throw Error("CMake 工程已变化，请重新检测")
+  const authorizeWorkspace = async (message?: string) => {
+    const parent = deps.batchParent
+    if (parent) await assertBatchChild(parent, p.root)
+    const roots = deps.workspaceRoots()
+    // CMake Tools still requires a separately opened workspace folder.
+    assertWorkspaceAccess(
+      deps.isTrusted(),
+      roots.includes(parent ?? p.root) && (!strategy.cmake || roots.includes(p.root)),
+      message,
+    )
+  }
+  const authorizeCache = () =>
+    authorizeWorkspace("工作区或信任状态已变化，已取消覆盖缓存")
   const runApply = (overwriteCache: boolean) =>
     deps.applyConfig(
       p,
@@ -115,19 +129,9 @@ export async function applyProject(
       { ...intent, scope, ...(overwriteCache ? { overwriteCache: true } : {}) },
       {
         ...hooks,
-        authorizeCacheOverwrite: overwriteCache
-          ? () =>
-              assertWorkspaceAccess(
-                deps.isTrusted(),
-                deps.workspaceRoots().includes(p.root),
-                "工作区或信任状态已变化，已取消覆盖缓存",
-              )
-          : undefined,
-        beforeCommit: (files) => {
-          assertWorkspaceAccess(
-            deps.isTrusted(),
-            deps.workspaceRoots().includes(p.root),
-          )
+        authorizeCacheOverwrite: overwriteCache ? authorizeCache : undefined,
+        beforeCommit: async (files) => {
+          await authorizeWorkspace()
           checkEditors(p.root, files)
           if (p.dependencyFiles) {
             const owned = state.ownedFiles(p.root)
@@ -167,11 +171,7 @@ export async function applyProject(
         "\n\n覆盖会删除该目录下的 CMakeCache.txt 和 CMakeFiles，然后重新配置；不会删除其他构建产物。",
     )
     if (!accepted) throw Error("已保留原缓存，未应用更改")
-    assertWorkspaceAccess(
-      deps.isTrusted(),
-      deps.workspaceRoots().includes(p.root),
-      "工作区或信任状态已变化，已取消覆盖缓存",
-    )
+    await authorizeCache()
     changes = await runApply(true)
   }
   if (intent.omitted?.has(".vscode/settings.json")) {

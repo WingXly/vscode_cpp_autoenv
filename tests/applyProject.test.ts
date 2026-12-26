@@ -89,7 +89,7 @@ function fixture() {
     ) => {
       applyCalls.push({ overwrite: !!intent.overwriteCache, scope: intent.scope })
       events.push("apply:" + intent.scope + (intent.overwriteCache ? ":overwrite" : ""))
-      hooks.beforeCommit?.(["CMakeLists.txt"])
+      await hooks.beforeCommit?.(["CMakeLists.txt"])
       await hooks.onCommitted?.()
       return [{ file: "CMakeLists.txt", before: "old", after: "new" }]
     }) as unknown as ApplyProjectDeps["applyConfig"],
@@ -308,7 +308,7 @@ test("提交文件前工作区被移除或撤销信任：拒绝写入且不记�
     hooks: EngineHooks,
   ) => {
     trusted = false
-    hooks.beforeCommit?.(["CMakeLists.txt"])
+    await hooks.beforeCommit?.(["CMakeLists.txt"])
     await hooks.onCommitted?.()
     return [{ file: "CMakeLists.txt", before: "old", after: "new" }]
   }) as unknown as ApplyProjectDeps["applyConfig"]
@@ -341,7 +341,7 @@ test("依赖提交前撤销文件授权：拒绝 CMakeLists 写入并保留原�
     hooks: EngineHooks,
   ) => {
     await f.state.setOwnedFiles("/work/sample", [])
-    hooks.beforeCommit?.(["CMakeLists.txt"])
+    await hooks.beforeCommit?.(["CMakeLists.txt"])
     await hooks.onCommitted?.()
     return [{ file: "CMakeLists.txt", before: "old", after: "new" }]
   }) as unknown as ApplyProjectDeps["applyConfig"]
@@ -416,6 +416,62 @@ test("真实 applyProject→applyConfig→preflight：确认后复核失败时�
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }
+})
+
+test("批量配置允许父工作区内的非 CMake 子项目，CMake 仍须独立打开", async t => {
+  const parent = await fs.mkdtemp(join(tmpdir(), "cpp-batch-"))
+  t.after(() => fs.rm(parent, { recursive: true, force: true }))
+  for (const mode of ["Make", "Direct", "Active", "CMake"] as const) {
+    const root = join(parent, mode)
+    await fs.mkdir(root)
+    await fs.writeFile(join(root, "main.cpp"), "int main() {}\n")
+    if (mode === "Make") {
+      await fs.writeFile(join(root, "Makefile"), "all:\n")
+      await fs.writeFile(join(root, "compile_commands.json"), "[]")
+    }
+    const p = { ...project({ mode }), root, make: mode === "Make", existing: false }
+    const deps: ApplyProjectDeps = {
+      ...fixture().deps,
+      batchParent: parent,
+      workspaceRoots: () => [parent],
+      applyConfig,
+      snapshot: () => join(parent, mode + ".json"),
+      scan: async () => p,
+    }
+    const apply = () => applyProject(p, p.options, "configure", {}, deps)
+    const settings = join(root, ".vscode/settings.json")
+    if (mode === "CMake") {
+      await assert.rejects(apply(), /独立的工作区/)
+      await assert.rejects(fs.stat(settings), { code: "ENOENT" })
+    } else {
+      await apply()
+      assert.ok((await fs.stat(settings)).isFile())
+    }
+  }
+})
+
+test("批量配置提交前拒绝已移除的父工作区、越界目录和替换后的链接", async t => {
+  const base = await fs.mkdtemp(join(tmpdir(), "cpp-batch-guard-"))
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const parent = join(base, "workspace")
+  const root = join(parent, "app")
+  const outside = join(base, "workspace-other", "app")
+  await fs.mkdir(root, { recursive: true })
+  await fs.mkdir(outside, { recursive: true })
+  const f = fixture()
+  const p = { ...project({ mode: "Direct" }), root }
+  f.deps.batchParent = parent
+  f.deps.workspaceRoots = () => []
+  const apply = () => applyProject(p, p.options, "configure", {}, f.deps)
+  await assert.rejects(apply(), /工作区或信任状态/)
+  f.deps.workspaceRoots = () => [parent]
+  p.root = outside
+  await assert.rejects(apply(), /子项目已不属于/)
+  p.root = root
+  await fs.rename(root, join(parent, "original"))
+  await fs.symlink(outside, root, process.platform === "win32" ? "junction" : "dir")
+  await assert.rejects(apply(), /子项目已不属于/)
+  assert.equal(f.store.writes.length, 0)
 })
 
 test("配置后同步构建目录的二次提交同样在写入前复核授权", async () => {

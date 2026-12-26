@@ -115,7 +115,7 @@ function watchDownloads(
   }
 }
 export type EngineHooks = {
-  beforeCommit?: (files: string[]) => void
+  beforeCommit?: (files: string[]) => void | Promise<void>
   onCommitted?: () => PromiseLike<void>
   /** Re-checked immediately before removing a cache after overwrite confirmation. */
   authorizeCacheOverwrite?: () => void | Promise<void>
@@ -446,7 +446,7 @@ export async function applyConfig(
   if (intent.scope === "settings") {
     const plan = await scopedPlan(p, o, intent.scope, intent, host)
     plan.changes = plan.changes.filter(include)
-    hooks.beforeCommit?.(plan.changes.map(c => c.file))
+    await hooks.beforeCommit?.(plan.changes.map(c => c.file))
     await commit(p.root, plan.changes, snapshot)
     if (plan.changes.length) await hooks.onCommitted?.()
     log("已更新设置，未执行项目配置或构建")
@@ -495,9 +495,10 @@ export async function applyConfig(
         (o.systemBinaries ? " · 使用系统工具" : " · 自动获取构建工具"),
     )
   }
+  const authorizeChanges = () => hooks.beforeCommit?.(changes.map(c => c.file))
   const save = async () => {
     if (delta) await assertCmakeUnchanged(p)
-    hooks.beforeCommit?.(changes.map(c => c.file))
+    await authorizeChanges()
     await commit(root, changes, snapshot)
   }
   if (intent.scope === "dependencies") {
@@ -516,6 +517,7 @@ export async function applyConfig(
         save,
         host,
         hooks.process ?? hostProcess,
+        authorizeChanges,
       )
     } finally {
       stop?.()

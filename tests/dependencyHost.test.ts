@@ -65,6 +65,33 @@ test("新增依赖的独立验证继承注入的宿主信息和进程执行器",
       }
       return ""
     }
+    // Revoke access while the temporary build is running. Neither creating
+    // a live environment nor moving the previous one aside is allowed.
+    const live = join(root, envFolder, host.defaultTriplet)
+    const previous = join(live, "keep.txt")
+    for (const existing of [false, true]) {
+      if (existing) {
+        await fs.mkdir(live, { recursive: true })
+        await fs.writeFile(previous, "original")
+      }
+      let saved = false
+      await assert.rejects(
+        checkAdditions(p, o, doc, plan, () => {}, async () => {
+          saved = true
+        }, host, process, async () => {
+          if (!calls.length) return
+          if (existing) assert.equal(await fs.readFile(previous, "utf8"), "original")
+          else await assert.rejects(fs.stat(join(root, envFolder)), { code: "ENOENT" })
+          throw Error("workspace revoked")
+        }),
+        /workspace revoked/,
+      )
+      assert.equal(saved, false)
+      assert.equal(calls.length, 2)
+      await assert.rejects(fs.stat(join(live, "vcpkg/status")), { code: "ENOENT" })
+      if (existing) assert.equal(await fs.readFile(previous, "utf8"), "original")
+      calls.length = 0
+    }
     await checkAdditions(p, o, doc, plan, () => {}, async () => {}, host, process)
 
     assert.equal(calls.length, 2, "独立验证只应执行 configure 与 build")

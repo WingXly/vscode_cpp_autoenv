@@ -39,10 +39,12 @@ export async function checkAdditions(
     "arch" | "defaultTriplet" | "hostTriplet"
   > = currentHost(),
   process: ProcessRunner = hostProcess,
+  authorizeWrite?: () => void | Promise<void>,
 ) {
   const added = additions(p, o, doc)
   if (!added) throw Error("依赖变更已失效，请重新预览")
   // Keep staged installs on the project filesystem for atomic promotion.
+  if (o.ports.length) await authorizeWrite?.()
   const dir = await fs.mkdtemp(
     join(o.ports.length ? p.root : tmpdir(), ".cppplus-check-"),
   )
@@ -252,6 +254,9 @@ export async function checkAdditions(
       (await read(await safe(destination, "vcpkg/status"))) !== originalStatus
     )
       throw Error("检查期间项目依赖环境已变化，请重新检测")
+    // Installation and compilation may have taken long enough for access to
+    // change. Check before touching the live environment, then again in save.
+    await authorizeWrite?.()
     const created = await fs.mkdir(parent, { recursive: true })
     const backup = join(dir, "previous")
     if (hadEnvironment) await fs.rename(destination, backup)

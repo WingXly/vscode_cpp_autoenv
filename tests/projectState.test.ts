@@ -4,6 +4,9 @@ import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { ProjectStateRepository, type StateStore } from "../src/state/projectState"
 import { defaults, type Options } from "../src/model"
+import { discover } from "../src/inspect"
+import * as fs from "node:fs/promises"
+import { tmpdir } from "node:os"
 
 class FakeStore implements StateStore {
   data: Record<string, any> = {}
@@ -32,6 +35,25 @@ const base = () => {
   }
 }
 const option = (mode: Options["mode"] = "CMake"): Options => ({ ...defaults, mode })
+
+test("非法持久化模式不覆盖 Makefile 自动检测，保留其他偏好", async t => {
+  const dir = await fs.mkdtemp(join(tmpdir(), "cpp-mode-"))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  await fs.writeFile(join(dir, "Makefile"), "all:\n")
+  const { state, store } = base()
+  const key = state.projectKey(dir)
+  await store.update(key, { ...defaults, mode: "constructor", cpp: "23" })
+  for (const value of [undefined, "obsolete"]) {
+    await store.update(key + ".mode", value)
+    assert.equal(state.selectedMode(dir), undefined)
+    assert.equal(Object.hasOwn(state.options(dir)!, "mode"), false)
+  }
+  const p = await discover(dir, state.options(dir))
+  assert.equal(p.options.mode, "Make")
+  assert.equal(p.options.cpp, "23")
+  await state.setMode(dir, "Active")
+  assert.equal(state.selectedMode(dir), "Active")
+})
 
 test("状态仓库保留旧键名、hash、快照路径与空串/undefined 哨兵", async () => {
   const { store, state } = base()

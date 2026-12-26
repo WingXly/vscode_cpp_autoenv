@@ -36,8 +36,13 @@ export class ProjectStateRepository {
     return join(this.storageDir, this.projectKey(root) + ".json")
   }
 
-  options(root: string): Options | undefined {
-    return this.store.get<Options>(this.key(root))
+  options(root: string): Partial<Options> | undefined {
+    const saved = this.store.get<Partial<Options>>(this.key(root))
+    if (!saved || isModeId(saved.mode)) return saved
+    // A missing key lets discover() keep its detected mode. Do not mutate
+    // the workspace store or overwrite the detected value with undefined.
+    const { mode, ...preferences } = saved
+    return preferences
   }
 
   selectedMode(root: string): ModeId | undefined {
@@ -79,8 +84,8 @@ export class ProjectStateRepository {
     return this.store.get<string>(this.key(root, ".backup"))
   }
 
-  before(root: string): Options | null | undefined {
-    return this.store.get<Options | null>(this.key(root, ".before"))
+  before(root: string): Partial<Options> | null | undefined {
+    return this.store.get<Partial<Options> | null>(this.key(root, ".before"))
   }
 
   dependencySource(root: string): string | undefined {
@@ -128,7 +133,7 @@ export class ProjectStateRepository {
   /** Write-ahead record after project files were committed. */
   async recordFilesCommitted(
     root: string,
-    previous: Options | undefined,
+    previous: Partial<Options> | undefined,
   ): Promise<void> {
     await this.store.update(this.key(root, ".before"), previous ?? null)
     await this.store.update(this.key(root, ".failedWrite"), true)
@@ -137,7 +142,7 @@ export class ProjectStateRepository {
   /** Local edit records the previous options without marking a failed write. */
   async recordLocalCommit(
     root: string,
-    previous: Options | undefined,
+    previous: Partial<Options> | undefined,
   ): Promise<void> {
     await this.store.update(this.key(root, ".before"), previous ?? null)
   }
