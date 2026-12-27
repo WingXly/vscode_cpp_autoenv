@@ -4,7 +4,7 @@
   "icon": "media/icon.png",
   "publisher": "WingXly",
   "description": "Windows / Linux C/C++ 工程配置、clangd 与 IntelliSense 切换、调试和软件包管理",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/WingXly/vscode_cpp_packpp.git"
@@ -29,6 +29,33 @@
   },
   "main": "./dist/extension.js",
   "contributes": {
+    "configuration": {
+      "title": "C/C++ AutoEnv · 外观",
+      "properties": {
+        "cppPlus.animations": {
+          "type": "string",
+          "scope": "window",
+          "default": "auto",
+          "enum": ["auto", "full", "light", "off"],
+          "enumItemLabels": ["跟随 VS Code", "完整", "轻量", "关闭"],
+          "enumDescriptions": [
+            "跟随 VS Code 和系统的减少动态效果偏好。",
+            "启用全部动效，包括画布移动和缩放。",
+            "仅使用淡入淡出和颜色过渡。",
+            "关闭所有动效，直接显示最终状态。"
+          ],
+          "description": "控制 C/C++ AutoEnv 开发面板的动画效果，立即生效。"
+        },
+        "cppPlus.animationSpeed": {
+          "type": "string",
+          "scope": "window",
+          "default": "normal",
+          "enum": ["fast", "normal", "slow"],
+          "enumItemLabels": ["快速", "标准", "舒缓"],
+          "description": "调整开发面板的动画速度。快速、标准和舒缓的动画耗时分别为标准的 65%、100% 和 140%。"
+        }
+      }
+    },
     "commands": [
       {
         "command": "cppPlus.pickTest",

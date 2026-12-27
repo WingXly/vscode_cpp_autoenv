@@ -1,0 +1,66 @@
+/* Keep direct manipulation (pan and wheel zoom) outside CSS transitions. */
+:root {
+  --quick: calc(120ms * var(--duration-factor, 1));
+  --normal: calc(180ms * var(--duration-factor, 1));
+  --ease-out: cubic-bezier(.2,.75,.25,1);
+}
+:is([data-motion="full"], [data-motion="light"]) {
+  & :is(button, input, textarea, summary, .switch, .picker-menu [role=option], .tree-branch, .dependency-row, .graph-node) {
+    transition: background-color var(--quick), border-color var(--quick),
+      color var(--quick), box-shadow var(--quick), opacity var(--quick);
+  }
+  & .cg-scene path { transition: opacity var(--quick), stroke-width var(--quick); }
+  & :is(.picker-menu, .tree-popup, .cg-context) {
+    animation: enter-menu calc(140ms * var(--duration-factor)) var(--ease-out);
+  }
+  & .project-modal[open] { animation: enter-modal calc(200ms * var(--duration-factor)) var(--ease-out); }
+  & .project-modal[open]::backdrop { animation: fade-in var(--normal); }
+  & .project-modal[data-closing]::backdrop { transition: background-color var(--quick); background-color: transparent; }
+  & input[type=checkbox]:checked { animation: tick var(--quick); }
+  & details[open] > :not(summary), & .target-properties:not([hidden]) {
+    animation: fade-in var(--normal);
+  }
+}
+[data-motion="full"] {
+  --menu-offset: 4px;
+  --start-scale: .98;
+  & .switch:after { transition: left var(--normal) var(--ease-out), background-color var(--quick); }
+  & :is(.picker > .codicon-chevron-down, summary .codicon-chevron-right, .fold-target .codicon-chevron-right, .tree-node .codicon-chevron-right) {
+    transition: transform var(--normal) var(--ease-out);
+  }
+  & .picker[aria-expanded=true] > .codicon-chevron-down { transform: rotate(180deg); }
+  & :is(button.primary, .actions button, .modal-heading button) {
+    transition: background-color var(--quick), border-color var(--quick),
+      color var(--quick), opacity var(--quick), scale calc(100ms * var(--duration-factor));
+    &:enabled:active { scale: .97; }
+  }
+  & .actions .codicon-loading { animation: spin calc(950ms * var(--duration-factor)) linear infinite; }
+  & .progress { animation: loading calc(1400ms * var(--duration-factor)) linear infinite; width: 35%; }
+  & .cg-scene .graph-node {
+    transition: left var(--normal) var(--ease-out), top var(--normal) var(--ease-out),
+      background-color var(--quick), border-color var(--quick), opacity var(--quick);
+  }
+  & .cg-scene path { transition: d var(--normal) var(--ease-out), opacity var(--quick), stroke-width var(--quick); }
+  @supports (interpolate-size: allow-keywords) {
+    & :is(.settings, .dep-info, .env-options) details::details-content {
+      interpolate-size: allow-keywords;
+      block-size: 0;
+      overflow: clip;
+      transition: block-size var(--normal) var(--ease-out), content-visibility var(--normal) allow-discrete;
+    }
+    & :is(.settings, .dep-info, .env-options) details[open]::details-content { block-size: auto; }
+  }
+}
+:is(.fold-target,.tree-node)[aria-expanded=true] .codicon-chevron-right { transform: rotate(90deg); }
+.actions .codicon-check { color: var(--vscode-testing-iconPassed, #59db94); }
+.actions button.primary:has(.codicon-check) { background: #187448; opacity: 1; }
+.actions button.primary .codicon-check { color: white; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes tick { from { opacity: .55; } }
+@keyframes enter-menu {
+  from { opacity: 0; translate: 0 var(--offset, var(--menu-offset, 0px)); }
+}
+@keyframes enter-modal {
+  from { opacity: 0; scale: var(--start-scale, 1); }
+}

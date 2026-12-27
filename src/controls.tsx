@@ -1,5 +1,6 @@
 import React, { useId, useLayoutEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { animate } from "./motion"
 
 type PickerProps = {
   display?: React.ReactNode
@@ -65,6 +66,7 @@ export function Picker({
       const above = r.top - edge - gap,
         below = height - r.bottom - edge - gap
       const up = below < Math.min(menu.scrollHeight + 2, 320) && above > below
+      menu.style.setProperty("--offset", up ? "var(--menu-offset, 0px)" : "calc(-1 * var(--menu-offset, 0px))")
       menu.style.maxHeight =
         Math.max(0, Math.min(320, up ? above : below)) + "px"
       menu.style.left =
@@ -196,6 +198,22 @@ export function Picker({
   )
 }
 
+export function dismissModal(trigger: HTMLElement, close: () => void) {
+  const dialog = trigger.closest("dialog")
+  if (!dialog) return close()
+  if (dialog.dataset.closing) return
+  const exit = animate(dialog,
+    [{ opacity: 1, scale: 1 }, { opacity: 0, scale: .98 }], 130,
+    [{ opacity: 1 }, { opacity: 0 }])
+  if (!exit) return close()
+  dialog.dataset.closing = "true"
+  dialog.inert = true
+  const finish = () => {
+    if (dialog.isConnected) close()
+  }
+  exit.finished.then(finish, finish)
+}
+
 export function Modal({
   title,
   onDismiss,
@@ -220,13 +238,13 @@ export function Modal({
       onCancel={(e) => {
         e.preventDefault()
         e.stopPropagation()
-        onDismiss()
+        dismissModal(e.currentTarget, onDismiss)
       }}
     >
       <div className="row modal-heading">
         <h2 id={id}>{title}</h2>
         <span className="spacer" />
-        <button aria-label="关闭" type="button" onClick={onDismiss}>
+        <button aria-label="关闭" type="button" onClick={(e) => dismissModal(e.currentTarget, onDismiss)}>
           <i className="codicon codicon-close" />
         </button>
       </div>

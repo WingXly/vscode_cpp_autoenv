@@ -24,6 +24,7 @@ import {
 } from "./generate"
 import { scopeFor, type Scope } from "./scope"
 import { applyConfig, verify } from "./engine"
+import { createTerminalLog } from "./downloadProgress"
 import type { ApplyIntent, EngineHooks } from "./engine"
 import {
   buildWithCMakeTools,
@@ -59,6 +60,7 @@ import {
   isWebviewMessage,
   type HostDispatchMessage,
   type HostEventArg,
+  type HostEventMap,
   type InternalCommandType,
   type TreeFilesData,
 } from "./messages"
@@ -108,6 +110,7 @@ export function activate(ctx: v.ExtensionContext) {
   let shown = false
   const writer = new v.EventEmitter<string>()
   let pending: string[] | undefined
+  let columns = 60
   const write = (chunk: string) => {
     if (!output) {
       pending = []
@@ -115,11 +118,15 @@ export function activate(ctx: v.ExtensionContext) {
         name: title + " · 输出",
         pty: {
           onDidWrite: writer.event,
-          open() {
+          open(size: v.TerminalDimensions | undefined) {
             if (output !== terminal) return
+            columns = size?.columns ?? 60
             const buffered = pending
             pending = undefined
             if (buffered?.length) writer.fire(buffered.join(""))
+          },
+          setDimensions(size: v.TerminalDimensions) {
+            if (output === terminal) columns = size.columns
           },
           close() {
             if (output === terminal) output = undefined
@@ -192,7 +199,15 @@ export function activate(ctx: v.ExtensionContext) {
     (items) => void send("inventory", items),
   )
   ctx.subscriptions.push(v.extensions.onDidChange(() => installer.refresh()))
-  const log = Object.assign((line: string) => write(line + "\n"), { write })
+  const log = createTerminalLog(
+    write,
+    () => !output || pending ? 0 : columns,
+    () => {
+      const mode = v.workspace.getConfiguration("cppPlus").get<string>("animations", "auto")
+      return mode === "full" || (mode === "auto" &&
+        v.workspace.getConfiguration("workbench").get("reduceMotion") !== "on")
+    },
+  )
   const hooks: EngineHooks = {
     configure: (p, _o, write, refresh) =>
       configureWithCMakeTools(p.root, write, refresh),
@@ -514,6 +529,7 @@ export function activate(ctx: v.ExtensionContext) {
         preview = []
         project = await scan(root)
         void send("project", project)
+        void send("feedback", "discarded")
         break
       }
       case "editLinks": {
@@ -709,6 +725,7 @@ export function activate(ctx: v.ExtensionContext) {
           throw e
         }
         void send("project", project)
+        void send("feedback", "applied")
         break
       }
       case "verify": {
@@ -1035,6 +1052,7 @@ export function activate(ctx: v.ExtensionContext) {
     if (m.type === "dashboard") return void open()
     if (m.type === "copySnippet" && typeof m.text === "string") {
       await v.env.clipboard.writeText(m.text)
+      void send("feedback", "copied")
       void v.window.showInformationMessage("已复制 CMake 片段")
       return
     }
@@ -1138,10 +1156,22 @@ export function activate(ctx: v.ExtensionContext) {
       },
     )
     const web = panel.webview
+    const syncMotion = () => {
+      const config = v.workspace.getConfiguration("cppPlus")
+      void send("motion", {
+        mode: config.get<HostEventMap["motion"]["mode"]>("animations", "auto"),
+        speed: config.get<HostEventMap["motion"]["speed"]>("animationSpeed", "normal"),
+      })
+    }
+    const settings = v.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("cppPlus.animations") ||
+          event.affectsConfiguration("cppPlus.animationSpeed")) syncMotion()
+    })
     const uri = (name: string) =>
       web.asWebviewUri(v.Uri.joinPath(ctx.extensionUri, "dist", name))
     const nonce = randomBytes(24).toString("hex")
     panel.onDidDispose(() => {
+      settings.dispose()
       panel = undefined
       ready = false
       destination = undefined
@@ -1154,6 +1184,7 @@ export function activate(ctx: v.ExtensionContext) {
       if (!isWebviewMessage(raw)) return
       if (raw.type !== "ready") return dispatch(raw)
       ready = true
+      syncMotion()
       installer.refresh()
       if (initial === "extensions" && !destination) {
         void send("extensions")

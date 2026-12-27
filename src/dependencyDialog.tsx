@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useContext, createContext } from "react"
 import { createPortal } from "react-dom"
-import { Picker } from "./controls"
+import { dismissModal, Picker } from "./controls"
+import type { HostEvent } from "./messages"
 import type { CmakeModel, CmakeTarget } from "./cmake"
 import type { LinkChoice } from "./model"
 import { linkedTargets, mapping, linkSnippet } from "./deps"
@@ -299,6 +300,21 @@ export function LinkEditor({
   copy: (text: string) => void
 }) {
   const slots = useContext(Slots)
+  const [copied, setCopied] = useState(false)
+  React.useEffect(() => {
+    let timer: number
+    function receive({ data }: MessageEvent<HostEvent>) {
+      if (data.type !== "feedback" || data.data !== "copied") return
+      setCopied(true)
+      clearTimeout(timer)
+      timer = window.setTimeout(() => setCopied(false), 1500)
+    }
+    window.addEventListener("message", receive)
+    return () => {
+      window.removeEventListener("message", receive)
+      clearTimeout(timer)
+    }
+  }, [])
   const [first, ...rest] = initial.trim().split(/\s+/)
   const system = provider === "pkg-config"
   const [pkg, setPkg] = useState(first || name)
@@ -375,7 +391,7 @@ export function LinkEditor({
               <small>所选目标的链接片段</small>
               <span className="spacer" />
               <button className="link" onClick={() => copy(preview.text)}>
-                {icon("copy")} 复制
+                {icon(copied ? "check" : "copy")} 复制
               </button>
             </div>
             <pre className="dep-code">
@@ -423,14 +439,14 @@ export function LinkEditor({
               />
             )}
             <span className="spacer" />
-            <button onClick={onCancel}>取消</button>
+            <button onClick={(e) => dismissModal(e.currentTarget, onCancel)}>取消</button>
             {readOnly ? (
               <button
                 className="primary"
                 disabled={!preview.text}
                 onClick={() => copy(preview.text)}
               >
-                复制 CMake 代码
+                {icon(copied ? "check" : "copy")} 复制 CMake 代码
               </button>
             ) : (
               <button

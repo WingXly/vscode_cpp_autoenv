@@ -463,8 +463,7 @@ html { scroll-padding-bottom: 92px; }
   inset: 0 auto auto 0;
   height: 2px;
   background: var(--accent);
-  width: 35%;
-  animation: loading 1.4s linear infinite;
+  width: 100%;
 }
 @keyframes loading {
   from {
@@ -473,9 +472,6 @@ html { scroll-padding-bottom: 92px; }
   to {
     transform: translateX(300%);
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  .progress { animation: none; width: 100%; }
 }
 @media (max-width: 740px) {
   .settings { grid-template-columns: minmax(0,1fr); }

@@ -5,10 +5,13 @@ import React, {
   useRef,
   useState,
 } from "react"
+import { flushSync } from "react-dom"
 import type { CmakeTarget } from "./cmake"
 import { cppVersions, type Project } from "./model"
 import type { HostEvent, TreeRequest } from "./messages"
-import { Modal, Picker } from "./controls"
+import { dismissModal, Modal, Picker } from "./controls"
+import { animate, fullMotion } from "./motion"
+import { captureBranches, closeBranch, moveBranches, openBranch } from "./treeMotion"
 import {
   folderState,
   branch,
@@ -189,7 +192,7 @@ export function NewTarget({
           </div>
         )}
         <div className="row end">
-          <button type="button" onClick={close}>
+          <button type="button" onClick={(e) => dismissModal(e.currentTarget, close)}>
             取消
           </button>
           <button className="primary" disabled={!entry}>
@@ -233,6 +236,15 @@ export function FileTree({
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
+  const motions = useRef<Animation[]>([])
+  const pending = useRef<{ button: HTMLElement; opening: boolean; positions: Map<Element, number> } | null>(null)
+  const fitMotion = useRef<Animation | undefined>(undefined)
+  function interrupt() {
+    fitMotion.current?.cancel()
+    for (const motion of motions.current) motion.cancel()
+    motions.current = []
+    pending.current = null
+  }
   const anchor = useRef<{ button: HTMLElement; x: number; y: number } | null>(
     null,
   )
@@ -242,7 +254,10 @@ export function FileTree({
   >(undefined)
   const clamp = (n: number) =>
     Math.max(0.3, Math.min(2, Math.round(n * 100) / 100))
-  const adjust = (step: number) => scale((z) => clamp(z + step))
+  const adjust = (step: number) => {
+    interrupt()
+    scale((z) => clamp(z + step))
+  }
   useEffect(() => {
     const el = viewport.current!
     const observer = new IntersectionObserver(
@@ -374,8 +389,14 @@ export function FileTree({
   function toggleFolder(path: string, button: HTMLElement) {
     const box = viewport.current!.getBoundingClientRect()
     const r = button.getBoundingClientRect()
+    interrupt()
     anchor.current = { button, x: r.left - box.left, y: r.top - box.top }
     const next = button.getAttribute("aria-expanded") !== "true"
+    pending.current = { button, opening: next, positions: captureBranches(button) }
+    if (!next) {
+      const fade = closeBranch(button)
+      if (fade) motions.current.push(fade)
+    }
     expand((prev) => new Map(prev).set(path, next))
   }
 
@@ -417,6 +438,15 @@ export function FileTree({
       pin.y - box.clientTop - (node.top - tree.top),
       tree,
     )
+    const change = pending.current
+    if (change?.button === pin.button) {
+      const folder = store.folders.get(pin.button.dataset.path!)
+      if (change.opening && !folder?.entries && !folder?.error) return
+      pending.current = null
+      motions.current.push(...moveBranches(change.positions, zoom))
+      const enter = change.opening && openBranch(pin.button)
+      if (enter) motions.current.push(enter)
+    }
   })
 
   function renderNode(node: Branch, missing = false): React.ReactNode {
@@ -505,7 +535,7 @@ export function FileTree({
         >
           {directory &&
             !missing &&
-            glyph(open ? "chevron-down" : "chevron-right")}
+            glyph("chevron-right")}
           {glyph(
             missing
               ? "warning"
@@ -543,19 +573,26 @@ export function FileTree({
     )
   }
   const fit = () => {
+    interrupt()
+    const before = content.current!.getBoundingClientRect()
     resetPosition()
     const box = viewport.current!,
       body = content.current!
-    scale(
-      clamp(
-        Math.min(
-          1,
-          (box.clientWidth - 8) / body.offsetWidth,
-          (box.clientHeight - 8) / body.offsetHeight,
-        ),
-      ),
-    )
+    const next = clamp(Math.min(1, (box.clientWidth - 8) / body.offsetWidth,
+      (box.clientHeight - 8) / body.offsetHeight))
+    // Read the final rectangle after CSS zoom and auto margins have settled.
+    flushSync(() => scale(next))
     box.scrollTo(0, 0)
+    if (fullMotion()) {
+      const after = body.getBoundingClientRect()
+      const ratio = zoom / next
+      const x = before.left + before.width / 2 - (after.left + after.width / 2)
+      const y = before.top + before.height / 2 - (after.top + after.height / 2)
+      fitMotion.current = animate(body, [
+        { transform: "translate(" + x / next + "px," + y / next + "px) scale(" + ratio + ")" },
+        { transform: "none" },
+      ], 230)
+    }
   }
   const countPaths = (key: "sources" | "includes") =>
     new Set(
@@ -593,7 +630,7 @@ export function FileTree({
         </label>
         <div className="row tree-zoom">
           <Tool name="remove" label="缩小" action={() => adjust(-0.1)} />
-          <button title="重置缩放" onClick={() => scale(1)}>
+          <button title="重置缩放" onClick={() => { interrupt(); scale(1) }}>
             {Math.round(zoom * 100)}%
           </button>
           <Tool name="add" label="放大" action={() => adjust(0.1)} />
@@ -634,6 +671,7 @@ export function FileTree({
           )
             return
           e.preventDefault()
+          interrupt()
           el.setPointerCapture(e.pointerId)
           el.dataset.dragging = "true"
           const tree = content.current!.getBoundingClientRect()
@@ -761,7 +799,7 @@ export function TargetCard({
           className="fold-target"
           onClick={() => fold(!collapsed)}
         >
-          {!section && glyph(closed ? "chevron-right" : "chevron-down")}
+          {!section && glyph("chevron-right")}
           {glyph(target.type === "EXECUTABLE" ? "debug-start" : "library")}
           <b>{target.name}</b>
         </button>

@@ -88,6 +88,8 @@ type _AllWebviewTypes = Assert<
 
 // Every event the host can send, matching HostEventMap.
 const hostEventTypes = [
+  "motion",
+  "feedback",
   "project",
   "rescanned",
   "localResult",

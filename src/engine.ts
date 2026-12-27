@@ -41,7 +41,8 @@ import {
   PlanIntent,
 } from "./generate"
 import type { CmakeModel } from "./cmake"
-export type Log = ((line: string) => void) & { write?: (chunk: string) => void }
+import { watchDownloads, type Log } from "./downloadProgress"
+export type { Log } from "./downloadProgress"
 type EngineHost = Pick<
   HostEnvironment,
   "arch" | "defaultTriplet" | "hostTriplet"
@@ -67,53 +68,6 @@ function runner(log: Log, process: ProcessRunner = hostProcess) {
     } finally {
       log.write?.("\n")
     }
-  }
-}
-// CMake Tools can be silent while vcpkg fetches its own build tools.
-function watchDownloads(
-  o: Options,
-  log: Log,
-  environment: Readonly<Record<string, string | undefined>> = process.env,
-) {
-  const dir = environment.VCPKG_DOWNLOADS || join(o.vcpkg, "downloads")
-  const start = Date.now()
-  let active = true,
-    checking = false
-  const timer = setInterval(async () => {
-    if (checking) return
-    checking = true
-    try {
-      const parts = (await fs.readdir(dir).catch(() => [] as string[])).filter(
-        (x) => /^[\w.+-]+\.part$/.test(x),
-      )
-      const progress: string[] = []
-      for (const file of parts.slice(-50)) {
-        const info = await fs.stat(join(dir, file)).catch(() => null)
-        if (info && info.mtimeMs >= start)
-          progress.push(
-            file.replace(/\.\d+\.part$/, "") +
-              " · " +
-              (info.size / 1048576).toFixed(1) +
-              " MiB",
-          )
-      }
-      const seconds = Math.floor((Date.now() - start) / 1000)
-      if (active && (progress.length || seconds >= 60))
-        log(
-          "配置中 · " +
-            seconds +
-            " 秒 · " +
-            (progress.length
-              ? "vcpkg 下载目录 · " + progress.slice(-3).join("，")
-              : "请查看 CMake Tools 输出，检查构建进度或其他 vcpkg 进程是否占用锁"),
-        )
-    } finally {
-      checking = false
-    }
-  }, 15000)
-  return () => {
-    active = false
-    clearInterval(timer)
   }
 }
 export type EngineHooks = {
@@ -525,12 +479,12 @@ export async function applyConfig(
   let db = join(root, "compile_commands.json")
   if (strategy.apply === "cmake") {
     let actualBuild: string | undefined
-    if (hooks.configure) {
-      const stop =
-        o.useVcpkg || o.ports.length
-          ? watchDownloads(o, log, host.env ?? process.env)
-          : undefined
-      try {
+    const stop =
+      o.useVcpkg || o.ports.length
+        ? watchDownloads(o, log, host.env ?? process.env)
+        : undefined
+    try {
+      if (hooks.configure) {
         const modified = changes.find((c) => c.file === presetPath(p))
         const refresh = modified
           ? {
@@ -543,19 +497,19 @@ export async function applyConfig(
             }
           : undefined
         actualBuild = (await hooks.configure(p, o, log, refresh)) || undefined
-      } finally {
-        stop?.()
+      } else {
+        log("正在配置 CMake 并导出编译数据库…")
+        const q = await safe(root, o.directory + "/.cmake/api/v1/query")
+        await fs.mkdir(q, { recursive: true })
+        await fs.writeFile(
+          await safe(root, o.directory + "/.cmake/api/v1/query/codemodel-v2"),
+          "",
+        )
+        await run(root, "cmake", cmakeArgs(p, o, host), 1800000, buildEnv(o))
+        actualBuild = join(root, o.directory)
       }
-    } else {
-      log("正在配置 CMake 并导出编译数据库…")
-      const q = await safe(root, o.directory + "/.cmake/api/v1/query")
-      await fs.mkdir(q, { recursive: true })
-      await fs.writeFile(
-        await safe(root, o.directory + "/.cmake/api/v1/query/codemodel-v2"),
-        "",
-      )
-      await run(root, "cmake", cmakeArgs(p, o, host), 1800000, buildEnv(o))
-      actualBuild = join(root, o.directory)
+    } finally {
+      stop?.()
     }
     if (p.cmakeGraph?.selected.build) {
       const cache = await read(join(resolve(root, actualBuild || o.directory), "CMakeCache.txt"))

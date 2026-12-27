@@ -1,5 +1,6 @@
 import React, { useState, useLayoutEffect, useRef, useMemo } from "react"
 import { Modal, Picker } from "./controls"
+import { animate, fullMotion } from "./motion"
 import type {
   CmakeGraph,
   CmakeGraphNode,
@@ -151,6 +152,24 @@ function Diagram({ graph, root, onOpen, onSelect, busy }: Props) {
   const [index, select] = useState(0)
   const [menu, context] = useState<{ path: string; x: number; y: number }>()
   const [camera, move] = useState<Camera>({ x: 0, y: 0, z: 1 })
+  const [highlight, highlightNode] = useState("")
+  const layer = useRef<HTMLDivElement>(null)
+  const fitFrom = useRef("")
+  const flight = useRef<Animation | undefined>(undefined)
+  function interrupt() {
+    flight.current?.cancel()
+    fitFrom.current = ""
+  }
+  useLayoutEffect(() => {
+    const el = layer.current
+    const from = fitFrom.current
+    interrupt()
+    if (el && from) {
+      flight.current = animate(el, [{ transform: from }, { transform: el.style.transform }], 230)
+    }
+    return () => flight.current?.cancel()
+  }, [camera])
+  useLayoutEffect(() => highlightNode(""), [graph, all, full])
   const drag = useRef<{ x: number; y: number; camera: Camera } | null>(null)
   const hasEntry = graph.nodes.some(related)
   const term = query.trim().toLowerCase()
@@ -188,6 +207,7 @@ function Diagram({ graph, root, onOpen, onSelect, busy }: Props) {
     observer.observe(el)
     function wheel(e: WheelEvent) {
       e.preventDefault()
+      interrupt()
       const box = el.getBoundingClientRect()
       move((c) =>
         zoomAt(
@@ -279,7 +299,10 @@ function Diagram({ graph, root, onOpen, onSelect, busy }: Props) {
           <button aria-label="放大" title="放大" onClick={() => scale(1.2)}>
             {icon("add")}
           </button>
-          <button aria-label="适应画布" title="适应画布" onClick={fit}>
+          <button aria-label="适应画布" title="适应画布" onClick={() => {
+            if (fullMotion() && layer.current) fitFrom.current = getComputedStyle(layer.current).transform
+            fit()
+          }}>
             {icon("screen-normal")}
           </button>
           {!full && (
@@ -297,6 +320,7 @@ function Diagram({ graph, root, onOpen, onSelect, busy }: Props) {
         ref={viewport}
         className="directory-graph"
         onPointerDown={(e) => {
+          interrupt()
           if (e.button !== 0 || (e.target as HTMLElement).closest("button"))
             return
           context(undefined)
@@ -321,6 +345,7 @@ function Diagram({ graph, root, onOpen, onSelect, busy }: Props) {
         }}
       >
         <div
+          ref={layer}
           className="cg-scene"
           style={{
             width: scene.width,
@@ -353,10 +378,10 @@ function Diagram({ graph, root, onOpen, onSelect, busy }: Props) {
             </defs>
             {scene.lines.map(({ e, d }, i) => (
               <path
-                key={i}
+                key={JSON.stringify([e.from, e.to, e.role, e.line, i])}
                 d={d}
                 stroke={"var(--cg-" + e.role + ")"}
-                strokeWidth="1.7"
+                strokeWidth={highlight === e.from || highlight === e.to ? 2.6 : 1.7}
                 fill="none"
                 markerEnd={"url(#" + id + e.role + ")"}
                 strokeDasharray={
@@ -366,7 +391,7 @@ function Diagram({ graph, root, onOpen, onSelect, busy }: Props) {
                       ? "8 5"
                       : undefined
                 }
-                opacity={e.status === "off" ? 0.48 : 1}
+                opacity={highlight && highlight !== e.from && highlight !== e.to ? 0.16 : e.status === "off" ? 0.48 : 1}
               >
                 <title>
                   {e.from}:{e.line} → {e.to} · {status[e.status]} {e.condition}
@@ -390,6 +415,10 @@ function Diagram({ graph, root, onOpen, onSelect, busy }: Props) {
               <button
                 key={n.path}
                 className={"graph-node" + (n === hit ? " cg-match" : "")}
+                onMouseEnter={() => highlightNode(n.path)}
+                onMouseLeave={() => highlightNode("")}
+                onFocus={() => highlightNode(n.path)}
+                onBlur={() => highlightNode("")}
                 data-entry={entry.join(" ")}
                 data-state={
                   entry.length || active

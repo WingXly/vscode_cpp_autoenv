@@ -283,6 +283,11 @@ export type AptLinkedData = {
 
 /** Payload of every event the host sends to the Webview, keyed by `type`. */
 export type HostEventMap = {
+  motion: {
+    mode: "auto" | "full" | "light" | "off"
+    speed: "fast" | "normal" | "slow"
+  }
+  feedback: "copied" | "applied" | "discarded"
   project: Project
   rescanned: Project
   localResult: Project

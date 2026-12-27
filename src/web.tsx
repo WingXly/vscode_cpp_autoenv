@@ -61,6 +61,8 @@ import {
 import "@vscode/codicons/dist/codicon.css"
 import "./web.css"
 import "./projectTree.css"
+import "./motion.css"
+import { animate, configureMotion, flash, reveal, watchMotion } from "./motion"
 declare function acquireVsCodeApi(): { postMessage(message: WebviewToHost): void }
 const host = acquireVsCodeApi()
 const treePost = (message: TreeRequest) => host.postMessage(message)
@@ -612,8 +614,42 @@ function LibraryList({
   details: (name: string, provider: Manager) => React.ReactNode
   missing: Set<string>
 }) {
+  const list = React.useRef<HTMLElement>(null)
+  const previous = React.useRef<Map<string, HTMLElement> | null>(null)
+  React.useLayoutEffect(() => {
+    const section = list.current!
+    const rows = section.querySelectorAll<HTMLElement>(":scope > .dependency")
+    const next = new Map(libraries.map((lib, i) => [lib.name, rows[i]]))
+    const last = previous.current
+    previous.current = next
+    if (!last || document.documentElement.dataset.motion === "off") return
+    for (const [name, row] of next) {
+      if (last.has(name)) continue
+      flash(row, "rgba(56, 192, 120, .25)")
+    }
+    // Keep only a visual copy of a removed row. Its dialog and handlers
+    // must disappear immediately, even when the list is updated again.
+    for (const [name, row] of last) {
+      if (next.has(name)) continue
+      const copy = row.querySelector(".dependency-row")?.cloneNode(true) as HTMLElement | undefined
+      if (!copy) continue
+      copy.inert = true
+      copy.setAttribute("aria-hidden", "true")
+      const index = [...last.keys()].indexOf(name)
+      const ghost = document.createElement("div")
+      ghost.style.overflow = "hidden"
+      ghost.append(copy)
+      section.insertBefore(ghost, rows[index] ?? section.querySelector(":scope > .package-empty"))
+      const exit = animate(ghost, [
+        { height: ghost.offsetHeight + "px", opacity: 1 }, { height: "0px", opacity: 0 },
+      ], 160, [{ opacity: 1 }, { opacity: 0 }])
+      const remove = () => ghost.remove()
+      if (exit) exit.finished.then(remove, remove)
+      else remove()
+    }
+  }, [libraries])
   return (
-    <section aria-label="项目依赖" className="libraries">
+    <section aria-label="项目依赖" className="libraries" ref={list}>
       <div className="card-title">
         <h2>{icon("checklist")}项目依赖</h2>
         <span className="count">{libraries.length}</span>
@@ -679,6 +715,28 @@ function LibraryList({
 }
 
 function App() {
+  React.useLayoutEffect(watchMotion, [])
+  const [feedback, setFeedback] = useState("")
+  const beforeDiscard = React.useRef(new Map<Element, string>())
+  function controls() {
+    return new Map(Array.from(document.querySelectorAll(
+      ".settings input, .settings [aria-checked], .settings .picker",
+    ), el => [el, el instanceof HTMLInputElement ? el.value :
+      el.getAttribute("aria-checked") ?? el.textContent ?? ""] as const))
+  }
+  React.useLayoutEffect(() => {
+    if (feedback !== "applied" && feedback !== "discarded") return
+    if (feedback === "discarded") {
+      for (const [el, value] of controls()) {
+        if (beforeDiscard.current.has(el) && beforeDiscard.current.get(el) !== value) {
+          flash(el)
+        }
+      }
+      beforeDiscard.current.clear()
+    }
+    const timer = window.setTimeout(() => setFeedback(""), 1500)
+    return () => clearTimeout(timer)
+  }, [feedback])
   const [items, inventory] = useState<Inventory>({})
   const [scanned, set] = useState<Project>(),
     [o, opts] = useState(defaults),
@@ -769,6 +827,12 @@ function App() {
   )
   const route = React.useMemo(() => resolveRoute(page, nav), [page, nav])
   const { tab } = route
+  React.useLayoutEffect(() => {
+    const body = document.querySelector("main > fieldset:not([hidden])")
+    if (!body) return
+    const animation = reveal(body)
+    return () => animation?.cancel()
+  }, [tab, route.file, route.target, route.section, !!files])
   const [revision, refresh] = useState(0)
   const request = React.useRef(0)
   useEffect(() => {
@@ -822,6 +886,8 @@ function App() {
   const send = (...args: SendArg) => {
     const [type, data] = args
     if (busy) return
+    if (type === "discard") beforeDiscard.current = controls()
+    setFeedback(type === "validate" || type === "discard" ? type : "")
     wait(true)
     startupError("")
     // `type` and `data` narrow together from the tuple union; for `scan` the
@@ -962,6 +1028,11 @@ function App() {
     // `type` and `data` stay correlated when destructured from the HostEvent
     // union, so each branch below sees the payload belonging to its event.
     function receive({ data: { type, data } }: MessageEvent<HostEvent>) {
+      if (type === "motion") configureMotion(data)
+      if (type === "feedback" && data !== "copied") setFeedback(data)
+      if (type === "busy" && !data) {
+        setFeedback(prev => prev === "validate" || prev === "discard" ? "" : prev)
+      }
       if ((type === "rescanned" || type === "entryChanged") && current && current.root === data.root) {
         if (type === "entryChanged") {
           const previous = current
@@ -1754,9 +1825,12 @@ function App() {
                 <button onClick={() => send("diff", { file })}>查看差异</button>
                 <button
                   type="button"
-                  onClick={() => omit(prev => prev.includes(file)
-                    ? prev.filter(name => name !== file)
-                    : [...prev, file])}
+                  onClick={(e) => {
+                    flash(e.currentTarget.parentElement!)
+                    omit(prev => prev.includes(file)
+                      ? prev.filter(name => name !== file)
+                      : [...prev, file])
+                  }}
                 >
                   {omitted.includes(file) ? "恢复更改" : "放弃更改"}
                 </button>
@@ -2531,7 +2605,7 @@ function App() {
           title="放弃未应用的修改"
           onClick={() => send("discard")}
         >
-          {icon("discard")} 放弃更改
+          {icon(feedback === "discarded" ? "check" : busy && feedback === "discard" ? "loading" : "discard")} 放弃更改
         </button>
         {files ? (
           <button disabled={busy} onClick={() => show(null)}>
@@ -2547,7 +2621,7 @@ function App() {
           className="primary"
           onClick={() => send("validate")}
         >
-          {icon("play")} {scope === "full" || pendingConfigure ? "应用并验证" : "应用更改"}
+          {icon(feedback === "applied" ? "check" : busy && feedback === "validate" ? "loading" : "play")} {scope === "full" || pendingConfigure ? "应用并验证" : "应用更改"}
         </button>
       </footer>
     </main>
