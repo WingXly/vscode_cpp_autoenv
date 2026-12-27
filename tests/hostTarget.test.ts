@@ -224,6 +224,28 @@ async function fixture(t: TestContext) {
   return root
 }
 
+test("静态图 DEFINED 区分未定义、已定义和待判定 ABI", async t=>{
+  await initCmakeSyntax()
+  const root=await fixture(t)
+  const flags=["WIN32","UNIX","LINUX","MSVC","MINGW"]
+  for(const flag of flags){
+    await mkdir(join(root,flag))
+    await writeFile(join(root,flag,"CMakeLists.txt"),"add_library("+flag+" INTERFACE)\n")
+  }
+  await writeFile(join(root,"CMakeLists.txt"),"project(demo CXX)\n"+flags.map(x=>
+    "if(DEFINED "+x+")\n  add_subdirectory("+x+")\nendif()\n").join(""))
+  const check=async(os:"linux"|"windows",triplet?:string,toolchain=false)=>{
+    const graph=await scanCmakeGraph(root,{...defaults,compiler:"Clang",targetEnv:toolchain?"toolchain":"native"},{},"CMakeLists.txt",[],undefined,
+      {...currentHost(undefined,{}, {os}),compilerTriplets: triplet ? {clang:triplet} : {}})
+    return flags.map(x=>graph.edges.find(edge=>edge.to===x+"/CMakeLists.txt")?.status)
+  }
+  assert.deepEqual(await check("linux"),["off","on","on","off","off"])
+  assert.deepEqual(await check("windows","x64-mingw-dynamic"),["on","off","off","off","on"])
+  assert.deepEqual(await check("windows","x64-windows"),["on","off","off","on","off"])
+  assert.deepEqual(await check("windows"),["on","off","off","unknown","unknown"])
+  assert.deepEqual(await check("windows",undefined,true),flags.map(()=>"unknown"))
+})
+
 test("静态图按目标条件区分本机、交叉与 Toolchain 未知", async t => {
   await initCmakeSyntax()
   const root = await fixture(t)

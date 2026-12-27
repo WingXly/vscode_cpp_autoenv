@@ -20,7 +20,8 @@ import {
 } from "./linking"
 import { portRequirements } from "./platform"
 import { modeStrategy } from "./build/modes"
-import { vcpkgTargetTriplet } from "./target/facts"
+import { workspaceName } from "./tree"
+import { vcpkgTargetTriplet, usesMsvcAbi } from "./target/facts"
 import { aptPorts, portForModule, systemMatch } from "./providers"
 import { assetCaches, proxies } from "./mirror"
 import { DependencyBody, LinkEditor, ModuleChoice } from "./dependencyDialog"
@@ -71,7 +72,6 @@ const graphPost = (message: object) => {
 const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
-const nameOf = (path: string) => path.split(/[\\/]/).pop()
 const labels: Record<Status, string> = {
   installed: "已安装",
   pending: "已完成 · 待确认",
@@ -506,10 +506,10 @@ function CmakeStructure({
         <button
           className="add-executable"
           disabled={!editable}
-          title={editable ? "新增可执行文件" : "请先应用并验证工程"}
+          title={editable ? "新增目标" : "请先应用并验证工程"}
           onClick={() => showOverlay("create")}
         >
-          {icon("add")}新增可执行文件
+          {icon("add")}新增目标
         </button>
       )}
       {!route.target && doc.packages.length > 0 && (
@@ -868,6 +868,12 @@ function App() {
       if (next.mode !== "CMake" || next.targetEnv !== "native") next.compiler = "GCC"
       else next.generator = "Ninja"
     }
+    if (usesMsvcAbi(next)) {
+      next.sanitize = ""
+      if (next.warnings.startsWith("-")) next.warnings = next.warnings.includes("-Werror") ? "/W4,/WX" : "/W4"
+    }
+    if (usesMsvcAbi(o) && !usesMsvcAbi(next) && next.warnings.startsWith("/"))
+      next.warnings = next.warnings.includes("/WX") ? "-Wall,-Wextra,-Werror" : "-Wall"
     if (p && part.mode && part.mode !== o.mode) {
       host.postMessage({ type: "selectMode", root: p.root, mode: part.mode })
       setEnvironmentOpen(false)
@@ -1673,12 +1679,13 @@ function App() {
       </PackageRow>
     )
   }
+  const vsdbg = !!p.windows && usesMsvcAbi(o, p.dependencies)
   const summary = [
-    ...(bins[1] ? [bins[1]] : []),
-    o.clangd ? "clangd" : o.compiler === "MSVC" ? "cl" : "gdb",
+    bins[1],
+    ...(o.clangd ? ["clangd"] : []),
     cm ? "cmake" : modeStrategy(o.mode).plan === "make" ? "make" : bins[0],
-    cm && o.generator === "Ninja" ? "ninja" : p.windows && cm ? "make" : "gdb",
-    ...(p.windows && o.compiler !== "MSVC" && o.targetEnv === "native" ? ["gdb"] : []),
+    ...(cm ? [o.generator === "Ninja" ? "ninja" : "make"] : []),
+    ...(!vsdbg && (!cm || o.targetEnv === "native") ? ["gdb"] : []),
   ]
   const needed = [...new Set(summary.filter(Boolean))]
   const missingTools = needed.filter((key) => !p.versions[key])
@@ -1696,7 +1703,7 @@ function App() {
         onChange={(root) => send("scan", { root })}
       />
     ) : (
-      <strong title={p.root}>{nameOf(p.root)}</strong>
+      <strong title={p.root}>{workspaceName(p.root)}</strong>
     )
   return (
     <main aria-busy={busy}>
@@ -1730,7 +1737,7 @@ function App() {
         <fieldset disabled={busy} className="preview">
           <div className="row project">
             {icon("folder-opened")}
-            <strong>{nameOf(p.root)}</strong>
+            <strong>{workspaceName(p.root)}</strong>
             <span className="path" title={p.root}>
               {p.root}
             </span>
@@ -2094,13 +2101,13 @@ function App() {
                     <details className="compile-options">
                       <summary>{icon("chevron-right")} 更多编译选项</summary>
                       <div className="grid">
-                        {field("warnings", "编译警告", [
+                        {field("warnings", "编译警告", usesMsvcAbi(o) ? ["/W3", "/W4", "/W4,/WX", ["", "默认"]] : [
                           "-Wall",
                           "-Wall,-Wextra",
                           "-Wall,-Wextra,-Werror",
                           ["", "默认"],
                         ])}
-                        {field("sanitize", "运行时检查", [
+                        {!usesMsvcAbi(o) && field("sanitize", "运行时检查", [
                           ["", "无"],
                           ["address", "ASan"],
                           ["undefined", "UBSan"],
@@ -2472,7 +2479,7 @@ function App() {
                   {check?.state === "timeout" ? "重试检测" : "检测 vcpkg"}
                 </button>
                 {check &&
-                  ["missing", "bootstrap", "permission"].includes(
+                  (!p.windows || check.state !== "permission") && ["missing", "bootstrap", "permission"].includes(
                     check.state,
                   ) && (
                     <button
@@ -2491,7 +2498,7 @@ function App() {
             {toggle(
               "systemBinaries",
               "vcpkg 使用系统工具",
-              "下载 CMake 等工具失败时可开启。请先安装 zip、unzip、curl 和 Git。",
+              p.windows ? "优先使用 PATH 中的构建工具。" : "下载 CMake 等工具失败时可开启。请先安装 zip、unzip、curl 和 Git。",
             )}
             {toolPageDefinitions.filter(tool => !p.windows || tool.id !== "bear").map((tool) => (
                 <div className="item" key={tool.id}>

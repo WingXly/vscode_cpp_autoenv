@@ -1,3 +1,5 @@
+import { systemPowerShell } from "./windowsPrograms"
+
 /**
  * Interactive terminal adapter. It builds the shell invocation and
  * close-success predicate only; VS Code owns the terminal lifecycle and the
@@ -40,24 +42,45 @@ export function interactiveShell(
   }
 }
 
-/** Pass native arguments as PowerShell literals, including spaces and apostrophes. */
+// PowerShell 5.1 loses empty arguments and trailing backslashes when invoking
+// native programs. Pass a command line using the Windows C runtime rules.
+function nativeArgument(arg: string) {
+  return '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, "$&$&") + '"'
+}
+
 export function windowsShell(
   parts: string[],
   closeOnSuccess = false,
 ): InteractiveLaunch {
-  const command = parts
-    .map((arg) => "'" + arg.replace(/'/g, "''") + "'")
-    .join(" ")
+  const [file, ...args] = parts
+  const literal = (arg: string) =>
+    "[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" +
+    Buffer.from(arg, "utf16le").toString("base64") +
+    "'))"
+  const bootstrap = /[\\/]bootstrap-vcpkg\.bat$/i.test(file)
+  if (bootstrap && (args.length !== 1 || args[0] !== "-disableMetrics"))
+    throw Error("vcpkg 初始化参数无效")
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "$ProgressPreference='SilentlyContinue'",
+    "$exe=" + literal(file),
+    bootstrap
+      ? "& $exe -disableMetrics; $rc=$LASTEXITCODE"
+      : "$info=New-Object System.Diagnostics.ProcessStartInfo; $info.UseShellExecute=$false; " +
+        "$info.FileName=$exe; $info.Arguments=" +
+        literal(args.map(nativeArgument).join(" ")) +
+        "; $p=[Diagnostics.Process]::Start($info); $p.WaitForExit(); $rc=$p.ExitCode",
+    closeOnSuccess ? "if ($rc -eq 0) { exit 0 }" : "",
+    "Read-Host 'Enter to close'; exit $rc",
+  ]
+    .filter(Boolean)
+    .join("; ")
   return {
-    shellPath: "powershell.exe",
+    shellPath: systemPowerShell,
     shellArgs: [
       "-NoProfile",
-      "-Command",
-      "$ErrorActionPreference='Stop'; & " +
-        command +
-        "; $rc=$LASTEXITCODE; " +
-        (closeOnSuccess ? "if ($rc -eq 0) { exit 0 }; " : "") +
-        "Read-Host 'Enter to close'; exit $rc",
+      "-EncodedCommand",
+      Buffer.from(script, "utf16le").toString("base64"),
     ],
   }
 }

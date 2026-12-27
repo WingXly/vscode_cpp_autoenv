@@ -1,5 +1,6 @@
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { read, safe } from "./io"
+import { sameHostPath } from "./host/paths"
 import { run } from "./host/process"
 
 async function registeredDirectory(build: string, home: string, source: string) {
@@ -12,7 +13,7 @@ async function registeredDirectory(build: string, home: string, source: string) 
     const file = await read(join(dir, "CTestTestfile.cmake"))
     if (!file) continue
     const origin = file.match(/^# Source directory: (.+)$/m)?.[1]
-    if (origin ? resolve(origin) === source : dir === resolve(build) && home === source)
+    if (origin ? sameHostPath(origin, source) : sameHostPath(dir, build) && sameHostPath(home, source))
       return dir
     // Follow CTest's registered binary directories, including custom add_subdirectory paths.
     for (const match of file.matchAll(/^\s*subdirs\(\s*"([^"]+)"\s*\)/gm)) {

@@ -18,7 +18,7 @@
 | 构建方式 | 行为 | 适用情况 |
 | --- | --- | --- |
 | **CMake** | 使用所选生成入口的源目录和插件维护的 `cpp-plus` Preset，通过 CMake Tools 配置、构建和验证；同时启用 CMake 工程结构与依赖管理。 | 常规 CMake 工程 |
-| **Make** | 编译参数由 Makefile 控制；验证时使用 Bear 捕获构建。 | 已有 Makefile 且希望继续使用 Make 的工程 |
+| **Make** | 编译参数由 Makefile 控制。Linux 可用 Bear 捕获编译命令。Windows 只在验证时运行 Make，沿用已有编译数据库。 | 已有 Makefile 且希望继续使用 Make 的工程 |
 | **编译所有 `main()` 函数** | 直接调用编译器编译识别到的各个入口。 | 源码范围明确、依赖简单的练习或小工程 |
 | **编译正在编辑的单个文件** | 直接编译当前编辑器中的源文件。 | 单文件练习、算法题或快速验证 |
 | **不管理项目构建** | 只更新编辑器偏好，不生成构建文件，也不管理编译设置和项目依赖。 | 由 ROS2、STM32 等外部工具链管理的工程 |
@@ -30,7 +30,7 @@
 - **目标环境**：本机编译、Linux / ELF 交叉编译、自定义 CMake Toolchain 文件。
 - **编译器与标准**：GCC、Clang 或自定义编译器；可选 C 标准 `90/99/11/17/23` 与 C++ 标准 `11/14/17/20/23/26`，并可探测编译器支持情况。
 - **交叉编译**：填写目标三元组、sysroot、工具链文件与 vcpkg 目标 triplet；切换目标环境时，页面会建议独立的构建目录。
-- **构建参数**：Ninja 或 Unix Makefiles、构建类型，以及构建目录。
+- **构建参数**：两端均支持 Ninja。Linux 另支持 Unix Makefiles，Windows 另支持 MinGW Makefiles。Clang 按目标 ABI 选择调试器。MSVC ABI 使用 `cppvsdbg`，MinGW ABI 使用 GDB。MSVC 仅用于本机 CMake + Ninja，请从 Visual Studio 开发者命令提示符启动 VS Code。
 - **新建工程的额外选项**：警告级别、ASan / UBSan / TSan、宏定义、头文件目录与附加编译选项。
 - 已有工程默认沿用自身设置；需要接管编译参数时，可显式指定编译器与标准。受管 Preset 只覆盖插件自己的 `cpp-plus` 项，其他 Preset 保持不变。
 
@@ -83,7 +83,7 @@ CMake 工程的实际配置、构建、调试与测试由 CMake Tools 执行，�
 
 ## 3. 项目依赖
 
-「项目依赖」页面同时回答两个问题：**这个项目用了哪些依赖**，以及**这台 Linux 主机或 SSH 目标上还能安装哪些依赖**。
+「项目依赖」页面同时回答两个问题：**这个项目用了哪些依赖**，以及**Windows、Linux 或 SSH 目标上还能安装哪些依赖**。
 
 - 左侧展示项目已识别的依赖，右侧展示当前主机或目标环境已安装的包。
 - 每个依赖以卡片呈现，展开后可查看它来自 vcpkg、pkg-config 还是 APT，以及目标、版本和链接状态。
@@ -103,7 +103,7 @@ CMake 工程的实际配置、构建、调试与测试由 CMake Tools 执行，�
 | --- | --- |
 | **vcpkg** | 维护 `vcpkg.json` 和项目环境，安装后生成对应的 `find_package` 与导入目标链接；支持 Boost 组件、triplet、镜像源和系统工具复用。 |
 | **pkg-config** | 复用系统已安装的开发包，生成 `pkg_check_modules(... IMPORTED_TARGET ...)` 与 `PkgConfig::...` 链接，并按目标平台核对模块可用性。 |
-| **APT** | 搜索、安装系统软件包；安装完成后可链接到目标。需要系统权限时会在终端中请求确认。 |
+| **APT（仅 Linux）** | 搜索、安装系统软件包；安装完成后可链接到目标。需要系统权限时会在终端中请求确认。 |
 
 ### 清单、CMake 与链接联动
 
@@ -138,7 +138,7 @@ CMake 工程的实际配置、构建、调试与测试由 CMake Tools 执行，�
 「应用并验证」用于需要完整检查的修改：
 
 - CMake 工程由 CMake Tools 配置和构建，然后检查 `compile_commands.json`、构建产物与调试程序。
-- 本机目标会检查 ELF 架构与 GDB 调试符号；clangd 开启时，会尝试用编译数据库解析 C/C++ 源文件。
+- 按目标检查 Windows PE 或 Linux ELF 产物。MSVC ABI 使用 cppvsdbg，MinGW 和 Linux 可用 GDB 检查调试符号。clangd 开启时，会尝试用编译数据库解析 C/C++ 源文件。
 - 交叉编译或自定义 Toolchain 默认跳过本机 GDB 符号检查；纯接口库不要求可执行文件，也不会因为缺少编译数据库而被误判失败。
 - 所有命令输出直接进入 VS Code 终端，页面只显示状态和简短错误。
 
@@ -154,12 +154,12 @@ CMake 工程的实际配置、构建、调试与测试由 CMake Tools 执行，�
 
 侧边栏的「工具」区域提供：打开开发面板、诊断当前项目、批量配置子项目、回滚上次配置、检查工具链、管理配套扩展。
 
-「检查工具链」会检测并显示以下 Linux 工具的状态与版本：
+「检查工具链」按工作区宿主检测工具。Windows 会检查 MinGW、开发者环境中的 MSVC 和可用的 WinGet 安装渠道。Linux 支持 Bear 与 APT。常用工具包括
 
 `gcc` / `g++`、`clang` / `clang++`、`clangd`、`clang-format`、`cmake-format`、`cmake`、`make`、`ninja`、`gdb`、`bear`、`pkg-config`、`vcpkg`、`git`、`curl`、`zip`、`unzip`。
 
-- 缺失的工具可直接安装；需要系统权限的步骤会在终端中请求确认。
-- vcpkg 可单独设置根目录并检测状态；缺失、尚未 bootstrap、执行权限不足或检测超时时，会提供对应的安装、继续安装、修复权限或重试操作。
+- 支持安装的工具会显示安装按钮。WinGet 安装后请重新加载窗口，必要时重启 VS Code 以刷新 PATH。
+- vcpkg 可单独设置根目录并检测状态；缺失、尚未 bootstrap、执行权限不足或检测超时时，会提供相应操作。执行权限修复仅适用于 Linux。
 - 「诊断当前项目」会重新扫描并按需重新配置、构建和验证；处于「不管理项目构建」模式时，诊断与批量配置入口会隐藏。
 
 ### 配套扩展

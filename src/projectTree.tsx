@@ -124,7 +124,7 @@ export function NewTarget({
   const [error, fail] = useState("")
   const cpp = !entry.endsWith(".c")
   return (
-    <Modal title="新增可执行文件" onDismiss={close}>
+    <Modal title="新增目标" onDismiss={close}>
       <form
         className="new-executable"
         onSubmit={(e) => {

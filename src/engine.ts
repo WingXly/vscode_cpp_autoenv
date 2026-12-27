@@ -1,14 +1,13 @@
-import { peArchitecture, windowsGdbSources } from "./host/windows"
+import { ensureWindowsCompilers, peArchitecture, windowsGdbSources, windowsTool, windowsTriplet } from "./host/windows"
 import { portRequirements } from "./platform"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { currentHost, type HostEnvironment } from "./host/environment"
 import {
   hostProcess,
-  run as execute,
   type ProcessRunner,
 } from "./host/process"
 import { projectRelative, sameHostPath } from "./host/paths"
-import { targetFacts, vcpkgHostTriplet, vcpkgTargetTriplet } from "./target/facts"
+import { targetFacts, vcpkgHostTriplet, compilerTriplet, usesMsvcAbi } from "./target/facts"
 import { assertNever, modeStrategy } from "./build/modes"
 import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
@@ -195,25 +194,12 @@ async function readElfMachine(file: string): Promise<number | undefined> {
   }
 }
 
-async function expectedElfMachine(
-  root: string,
-  o: Options,
-  dbdir: string,
-  target: ReturnType<typeof targetFacts>,
-  host: EngineHost,
-): Promise<{ code: number; name: string } | undefined> {
-  if (!modeStrategy(o.mode).cmake) return undefined
-  if (target.kind === "cross") return elfMachineForTarget(target.triple ?? "")
-  if (target.kind === "native") return elfMachineForTarget(host.arch)
+async function configuredTriple(root: string, dbdir: string, run: ProcessRunner) {
   const binary = await configuredCompilers(root, dbdir)
   const compiler = binary.c || binary.cxx
-  if (!compiler) return undefined
-  const triple = (
-    await execute(root, compiler, ["-dumpmachine"]).catch(() => "")
-  )
-    .trim()
-    .split(/\r?\n/)[0]
-  return triple ? elfMachineForTarget(triple) : undefined
+  if (!compiler) return ""
+  return (await run(root, compiler, ["-dumpmachine"], 4000).catch(() => ""))
+    .trim().split(/\r?\n/)[0]
 }
 
 async function executables(
@@ -459,6 +445,7 @@ export async function applyConfig(
     log("已更新设置，未执行项目配置或构建")
     return plan.changes
   }
+  await ensureWindowsCompilers(p, o)
   const initialDir = o.directory
   if (!intent.scope) await selectDirectory(p, o, host)
   const scoped = intent.scope && await scopedPlan(p, o, intent.scope, intent, host)
@@ -656,9 +643,7 @@ export async function applyConfig(
       throw Error("找不到选定目标 " + o.target)
   } else if (strategy.apply === "make") {
     const capture = p.versions.bear && !intent.omitted?.has("compile_commands.json")
-    if (p.windows) {
-      if (!o.program) await run(root, p.windows.make, ["-j4"])
-    } else if (capture) {
+    if (!p.windows && capture) {
       log("Bear 正在捕获 make -B 的完整编译命令…")
       await safe(root, "compile_commands.json")
       const staging = ".vscode/bear-" + Date.now() + ".json"
@@ -687,8 +672,6 @@ export async function applyConfig(
       } finally {
         await fs.rm(join(root, staging), { force: true })
       }
-    }
-    if (p.windows || capture) {
       if (!o.program) {
         const bins = await executables(root)
         if (bins.length === 1) o.program = bins[0]
@@ -700,7 +683,8 @@ export async function applyConfig(
       )
       await hooks.beforeCommit?.(launch.map((c) => c.file))
       await commit(root, launch, snapshot, changes)
-    } else if (!(await exists(db)))
+    } else if (p.windows) log("已生成 Make 任务，验证时构建")
+    else if (!(await exists(db)))
       throw Error("已生成 Make 任务。请安装 Bear 后再次应用以生成编译数据库")
     else log("当前沿用已有编译数据库。安装 Bear 可以重新捕获")
   } else if (strategy.apply !== "databaseOnly") {
@@ -792,8 +776,14 @@ export async function verify(
       throw Error("未找到有效编译数据库")
     if (!bins.length) log("✓ 构建成功 · 无可执行目标，按库工程验证")
   } else if (strategy.verify === "make") {
-    await run(root, p.windows?.make || "make", ["-j4"])
-    bins.push(executableName(p, o.program || "bin/" + o.name))
+    await run(root, windowsTool(p, "make"), ["-j4"])
+    const program = executableName(p, o.program || "bin/" + o.name)
+    if (p.windows && !o.program && !(await exists(resolve(root, program)))) {
+      const found = await executables(root)
+      if (found.length !== 1) throw Error("请指定 Make 生成的可执行文件路径")
+      bins.push(found[0])
+      log("检测到 " + found[0] + "，请将调试程序路径设为该文件")
+    } else bins.push(program)
   } else if (strategy.verify === "direct") {
     const active = strategy.verifyEntries === "all" ? p.entries : [""]
     if (!active.length) throw Error("找不到 main() 入口")
@@ -806,32 +796,35 @@ export async function verify(
     assertNever(strategy.verify)
   }
   log("✓ 构建成功")
-  const target = targetFacts(o, host)
-  const windows = !!p.windows && (strategy.verify !== "cmake" || target.kind === "native")
-  const expectedElf = windows ? undefined : await expectedElfMachine(root, o, dbdir, target, host)
+  const target = targetFacts(o, host, p.dependencies)
+  const windows = strategy.verify !== "cmake" ? !!p.windows : target.system === "Windows"
+  const triple = strategy.verify === "cmake" && target.kind === "toolchain"
+    ? await configuredTriple(root, dbdir, run) : target.triple
+  const expectedElf = !windows && strategy.verify === "cmake"
+    ? elfMachineForTarget(target.kind === "native" ? host.arch : triple ?? "") : undefined
   if (!windows && strategy.verify === "cmake" && !expectedElf)
-    log("⚠ 无法识别目标架构，跳过 ELF 架构检查")
+    log("⚠ 无法识别目标架构，跳过架构比对")
   const crossTarget = strategy.verify === "cmake" && target.kind !== "native"
   if (crossTarget && o.crossGdbSkip !== false)
     log("⚠ 交叉编译或自定义 Toolchain 目标，跳过本机 GDB 符号检查")
   for (const file of bins) {
     if (!(await exists(resolve(root, file)))) {
-      if (strategy.verify !== "cmake") throw Error("未找到调试程序 " + file)
+      if (strategy.verify !== "cmake" || crossTarget || o.target) throw Error("未找到调试程序 " + file)
       log("⚠ 未找到调试程序（可能未包含在默认构建中），跳过符号检查 · " + file)
       continue
     }
-    if (windows) {
-      const arch = await peArchitecture(resolve(root, file))
+    const arch = windows || target.kind === "toolchain"
+      ? await peArchitecture(resolve(root, file)) : undefined
+    if (windows || arch || (target.kind === "toolchain" && windowsTriplet(triple ?? ""))) {
       if (!arch) throw Error("无法识别 Windows PE 程序 · " + file)
-      const expected = p.dependencies?.compilerTriplets && (strategy.verify === "direct" ||
-        (strategy.verify === "cmake" && compileConfigActive(p, o)))
-        ? vcpkgTargetTriplet({ ...o, targetEnv: "native" }, { compilerTriplets: p.dependencies.compilerTriplets })?.split("-")[0]
-        : undefined
-      if (expected && arch !== expected) throw Error("目标架构不匹配：预期 " + expected + "，实际 " + arch)
+      const expected = target.kind === "toolchain"
+        ? windowsTriplet(triple ?? "")?.split("-")[0]
+        : strategy.verify === "direct" || (strategy.verify === "cmake" && compileConfigActive(p, o))
+          ? compilerTriplet(o, p.dependencies)?.split("-")[0] : undefined
+      if (expected && arch !== expected && !(expected === "arm64" && arch.startsWith("arm64"))) throw Error("目标架构不匹配：预期 " + expected + "，实际 " + arch)
       log("✓ 产物架构 · " + file + " · Windows PE " + arch)
-      if (o.compiler === "MSVC") continue
-    }
-    if (expectedElf) {
+      if (usesMsvcAbi(o, p.dependencies)) continue
+    } else if (expectedElf) {
       const actualMachine = await readElfMachine(resolve(root, file))
       if (actualMachine === undefined)
         throw Error("无法读取 ELF 架构信息 · " + file)
@@ -852,7 +845,7 @@ export async function verify(
     let out = ""
     try {
       out = p.windows
-        ? await windowsGdbSources(run, p.windows.gdb || "gdb", resolve(root, file))
+        ? await windowsGdbSources(run, windowsTool(p, "gdb"), resolve(root, file))
         : await run(root, "gdb", [
             "-nx",
             "-batch",
@@ -903,7 +896,7 @@ export async function verify(
       candidates.find(isC),
       candidates.find((s) => !isC(s)),
     ].filter(Boolean) as string[]) {
-      const result = await run(root, p.windows?.clangd || "clangd", [
+      const result = await run(root, windowsTool(p, "clangd"), [
         "--check=" + resolve(root, file),
         "--compile-commands-dir=" + dbdir,
         ...(drivers.length ? ["--query-driver=" + driverList(drivers)] : []),

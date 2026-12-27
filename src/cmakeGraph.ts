@@ -13,7 +13,7 @@ import {
 } from "./cmakeSyntax"
 import type { Options } from "./model"
 import { currentHost, type HostEnvironment } from "./host/environment"
-import { targetFacts } from "./target/facts"
+import { targetFacts, compilerTriplet, usesMsvcAbi } from "./target/facts"
 import { projectRelative, sameHostPath } from "./host/paths"
 
 export type EntrySelection = { build?: string; test?: string }
@@ -669,7 +669,7 @@ function branchStatusForEdge(parent: NodeRole, _condition?: string): NodeRole {
 
 function defaultVars(
   o?: Options,
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> & Partial<Pick<HostEnvironment, "os">> = currentHost(),
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> & Partial<Pick<HostEnvironment, "os">> & { compilerTriplets?: Record<string, string> } = currentHost(),
 ): Map<string, string | undefined> {
   const m = new Map<string, string | undefined>()
   const target = targetFacts(o, host)
@@ -689,12 +689,25 @@ function defaultVars(
         : undefined,
   )
   m.set("CMAKE_SYSTEM_NAME", target.system)
-  const linux = target.system === "Linux"
-  m.set("UNIX", target.system ? (linux ? "TRUE" : "FALSE") : undefined)
-  m.set("LINUX", target.system ? (linux ? "TRUE" : "FALSE") : undefined)
-  m.set("WIN32", target.system ? (linux ? "FALSE" : "TRUE") : undefined)
-  m.set("MSVC", target.compilerId ? (target.compilerId === "MSVC" ? "TRUE" : "FALSE") : undefined)
-  m.set("MINGW", target.system ? (!linux && target.compilerId === "GNU" ? "TRUE" : "FALSE") : undefined)
+  // Unset platform flags are absent (DEFINED must be false). Map entries
+  // with undefined values mean we cannot decide without configuring.
+  if (target.system === "Linux") {
+    m.set("UNIX", "TRUE")
+    m.set("LINUX", "TRUE")
+  } else if (target.system === "Windows") {
+    m.set("WIN32", "TRUE")
+    const triplet = target.kind === "cross" ? target.triple : o && compilerTriplet(o, host)
+    if (triplet && /mingw|windows-gnu/i.test(triplet)) m.set("MINGW", "TRUE")
+    else if (target.kind === "cross" ? /windows-msvc/i.test(triplet ?? "") : o && usesMsvcAbi(o, host))
+      m.set("MSVC", "TRUE")
+    else if (o?.compiler === "GCC") m.set("MINGW", "TRUE")
+    else {
+      m.set("MSVC", undefined)
+      m.set("MINGW", undefined)
+    }
+  } else {
+    for (const key of ["UNIX","LINUX","WIN32","MINGW","MSVC"]) m.set(key, undefined)
+  }
   if (target.compilerId)
     for (const lang of ["C", "CXX"])
       m.set("CMAKE_" + lang + "_COMPILER_ID", target.compilerId)
@@ -761,7 +774,7 @@ export async function scanCmakeGraph(
   preferred?: string,
   owned: string[] = [],
   actualBuild?: string,
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> & Partial<Pick<HostEnvironment, "os">> = currentHost(),
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> & Partial<Pick<HostEnvironment, "os">> & { compilerTriplets?: Record<string, string> } = currentHost(),
 ): Promise<CmakeGraph> {
   await initCmakeSyntax()
   const paths = await findCmakeLists(root, options)

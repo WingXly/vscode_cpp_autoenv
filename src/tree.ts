@@ -80,8 +80,14 @@ export function previewTargets(
   })
 }
 
+export function workspaceName(root: string) {
+  // A remote Linux workspace may literally include a backslash in its name.
+  const separator = /^(?:[a-z]:[\\/]|\\\\)/i.test(root) ? /[\\/]/ : "/"
+  return root.split(separator).pop() || root
+}
+
 export function targetTree(root: string, targets: TreeTarget[]) {
-  const tree = branch(root.split(/[\\/]/).pop() || root, ".", true)
+  const tree = branch(workspaceName(root), ".", true)
   const outside = new Set<string>()
   for (const t of targets) {
     function add(item: CmakeScopedValue, directory: boolean) {

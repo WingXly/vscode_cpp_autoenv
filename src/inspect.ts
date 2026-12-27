@@ -1,5 +1,6 @@
 import { compilerTriplets, windowsTools } from "./host/windows"
 import { vcpkgTargetTriplet } from "./target/facts"
+import { projectRelative, sameHostPath } from "./host/paths"
 import { createHash } from "node:crypto"
 import { linkBase } from "./linkBlock"
 import type { VcpkgCheck } from "./model"
@@ -87,7 +88,11 @@ function restoreCompileFromPreset(
           : "native"
   o.targetEnv = env
   if (env === "native") {
-    if (ccName.startsWith("clang") || cxxName.startsWith("clang"))
+    if (ccName === "clang-cl" || cxxName === "clang-cl") {
+      o.compiler = "Custom"
+      o.cc = cc || cxx
+      o.cxx = cxx || cc
+    } else if (ccName.startsWith("clang") || cxxName.startsWith("clang"))
       o.compiler = "Clang"
     else if (ccName === "cl" && cxxName === "cl") o.compiler = "MSVC"
     else if (ccName === "gcc" && cxxName === "g++") o.compiler = "GCC"
@@ -311,6 +316,8 @@ export async function discover(
   host: Pick<HostEnvironment, "home" | "env" | "defaultTriplet" | "hostTriplet"> & { os?: HostEnvironment["os"]; storage?: string; clangdPath?: string } = currentHost(),
   programs: ProgramLocator = hostPrograms,
 ): Promise<Project> {
+  if (host.os === "windows" && saved.directory)
+    saved = { ...saved, directory: saved.directory.replace(/\\/g, "/").replace(/\/+$/, "") }
   const source: string[] = [],
     entries: string[] = []
   async function walk(sub: string) {
@@ -319,7 +326,7 @@ export async function discover(
     })) {
       if (ignored.test(item.name)) continue
       const name = sub ? sub + "/" + item.name : item.name
-      if (item.isDirectory() && name !== saved.directory) await walk(name)
+      if (item.isDirectory() && (!saved.directory || !sameHostPath(join(root, name), join(root, saved.directory)))) await walk(name)
       if (item.isFile() && /\.(?:c|C|cpp|cc|cxx)$/.test(item.name)) {
         source.push(name)
         const content = (await read(join(root, name)))?.replace(
@@ -450,7 +457,18 @@ export async function discover(
     root, programs, host.storage ?? (host.env.APPDATA && join(host.env.APPDATA, "Code/User/globalStorage")),
     host.clangdPath ?? settings["clangd.path"],
   ) : undefined
-  const vcpkgCheckPromise = probeVcpkg(o.vcpkg, 6000, host.env)
+  if (windows && o.mode === "Make" && !o.program) {
+    for (const name of ["GNUmakefile", "makefile", "Makefile"]) {
+      const text = await read(join(root, name))
+      if (!text) continue
+      const outputs = [...text.matchAll(/^([\w./-]+\.exe)\s*:/gim)].map(m => m[1])
+      if (outputs.length === 1 && !outputs[0].includes("..") && !isAbsolute(outputs[0])) o.program = outputs[0]
+      break
+    }
+  }
+  const vcpkgCheckPromise = windows && projectRelative(root, o.vcpkg) !== undefined
+    ? Promise.resolve<VcpkgCheck>({root: o.vcpkg, state: "error", message: "扫描跳过工程内程序，请手动检测 vcpkg"})
+    : probeVcpkg(o.vcpkg, 6000, host.env)
   const versions: Record<string, string> = {}
   await Promise.all(
     toolDefinitions
@@ -460,13 +478,12 @@ export async function discover(
           definition.probe.kind === "version"
             ? [...definition.probe.args]
             : []
-        const out = await run(
-          root,
-          (windows && (definition.id === "make" || definition.id === "clangd" || definition.id === "gdb")
-            ? windows[definition.id] : undefined) || definition.id,
-          args,
-          6000,
-        ).catch(() => "")
+        const id = definition.id
+        const command = !windows ? id :
+          (id === "make" || id === "clangd" || id === "gdb") ? windows[id] :
+          await programs.locate(id, root)
+        if (windows && command) windows.paths[id] = command
+        const out = command ? await run(root, command, args, 6000).catch(() => "") : ""
         versions[definition.id] =
           out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] ||
           out.split("\n")[0].slice(0, 40)
@@ -475,7 +492,8 @@ export async function discover(
   const vcpkgCheck = await vcpkgCheckPromise
   versions.vcpkg = vcpkgCheck.version ?? ""
   if (windows) {
-    if (await programs.locate("cl", root))
+    windows.paths.cl = await programs.locate("cl", root)
+    if (windows.paths.cl)
       Object.assign(versions, await probeCompilerVersions(root, ["cl"]))
     if (!saved.compiler && !presetVars && !versions.gcc) {
       if (versions.cl && o.mode === "CMake") o.compiler = "MSVC"
@@ -483,6 +501,15 @@ export async function discover(
     }
   }
   const roles = compilerRoles(o, true)
+  if (windows) {
+    for (const name of roles.keys()) {
+      if (isAbsolute(name) && projectRelative(root, name) !== undefined) {
+        roles.delete(name)
+        continue
+      }
+      windows.paths[name] ||= await programs.locate(name, root)
+    }
+  }
   Object.assign(
     versions,
     await probeCompilerVersions(
@@ -516,8 +543,8 @@ export async function discover(
   if (windows) {
     dependencies.compilerTriplets = await compilerTriplets(root,
       [...roles.keys()].filter(bin => bin !== "cl" && versions[bin]))
-    const arch = host.env.VSCMD_ARG_TGT_ARCH
-    if (arch && /^(x64|x86|arm64|arm)$/.test(arch)) dependencies.compilerTriplets.cl = arch + "-windows"
+    const arch = host.env.VSCMD_ARG_TGT_ARCH ?? host.defaultTriplet.split("-")[0]
+    if (arch && /^(x64|x86|arm64|arm64ec|arm64x|arm)$/.test(arch)) dependencies.compilerTriplets.cl = arch + "-windows"
   }
   const nativeHost = { ...host, defaultTriplet: vcpkgTargetTriplet(o, dependencies) ?? host.defaultTriplet }
   const hintNames = [

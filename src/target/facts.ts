@@ -1,6 +1,38 @@
 import type { Options, DependencyEnvironment } from "../model"
 import type { HostEnvironment } from "../host/environment"
 
+type Triplets = Partial<
+  Pick<DependencyEnvironment, "native" | "compilerTriplets">
+>
+
+export function isWindowsTriple(triple: string) {
+  return /mingw|windows|win32|msvc|cygwin/i.test(triple)
+}
+
+export function compilerTriplet(o: TargetInput, dependencies?: Triplets) {
+  const triplets = dependencies?.compilerTriplets
+  if (!triplets) return
+  const bins =
+    o.compiler === "GCC"
+      ? ["gcc", "g++"]
+      : o.compiler === "Clang"
+        ? ["clang", "clang++"]
+        : o.compiler === "MSVC"
+          ? ["cl"]
+          : [o.cc, o.cxx]
+  for (const bin of bins)
+    if (bin && Object.hasOwn(triplets, bin)) return triplets[bin]
+}
+
+export function usesMsvcAbi(o: TargetInput, dependencies?: Triplets) {
+  return (
+    o.compiler === "MSVC" ||
+    (o.compiler === "Custom" &&
+      /(?:^|[\\/])(?:clang-cl|cl)(?:\.exe)?$/i.test(o.cc ?? "")) ||
+    /-windows(?:-|$)/.test(compilerTriplet(o, dependencies) ?? "")
+  )
+}
+
 export type TargetKind = "native" | "cross" | "toolchain"
 
 /**
@@ -44,7 +76,9 @@ export function targetKind(o: TargetInput | undefined): TargetKind {
 export function targetFacts(
   o: TargetInput | undefined,
   host: Pick<HostEnvironment, "arch" | "defaultTriplet"> &
-    Partial<Pick<HostEnvironment, "os">>,
+    Partial<Pick<HostEnvironment, "os">> &
+    Triplets,
+  dependencies: Triplets = host,
 ): TargetFacts {
   const kind = targetKind(o)
   if (kind === "toolchain") {
@@ -57,7 +91,7 @@ export function targetFacts(
     const triple = (o?.targetTriple ?? "").trim()
     return {
       kind,
-      system: "Linux",
+      system: isWindowsTriple(triple) ? "Windows" : "Linux",
       arch: triple ? triple.split("-")[0] : undefined,
       triple: triple || undefined,
       compilerId: o?.compiler
@@ -68,19 +102,26 @@ export function targetFacts(
       vcpkgTriplet: vcpkgTargetTriplet(o),
     }
   }
+  const triplet = o && compilerTriplet(o, dependencies)
   return {
     kind: "native",
     system: host.os === "windows" ? "Windows" : "Linux",
-    arch: host.arch,
+    arch: triplet?.split("-")[0] ?? host.arch,
     compilerId:
-      o?.compiler === "MSVC"
-        ? "MSVC"
-        : o?.compiler
-          ? o.compiler === "Clang"
-            ? "Clang"
-            : "GNU"
-          : undefined,
-    vcpkgTriplet: vcpkgTargetTriplet(o, undefined, host.defaultTriplet),
+      o?.compiler === "Custom" && host.os === "windows"
+        ? /clang/i.test(o.cc ?? o.cxx ?? "")
+          ? "Clang"
+          : triplet?.includes("mingw")
+            ? "GNU"
+            : undefined
+        : o?.compiler === "MSVC"
+          ? "MSVC"
+          : o?.compiler
+            ? o.compiler === "Clang"
+              ? "Clang"
+              : "GNU"
+            : undefined,
+    vcpkgTriplet: vcpkgTargetTriplet(o, dependencies, host.defaultTriplet),
   }
 }
 
@@ -92,27 +133,14 @@ export function targetFacts(
  */
 export function vcpkgTargetTriplet(
   o: TargetInput | undefined,
-  dependencies?: Partial<
-    Pick<DependencyEnvironment, "native" | "compilerTriplets">
-  >,
+  dependencies?: Triplets,
   fallback?: string,
 ): string | undefined {
   if (targetKind(o) !== "native")
     return (o?.vcpkgTriplet ?? "").trim() || undefined
-  const triplets = dependencies?.compilerTriplets
-  if (triplets && o) {
-    const bins =
-      o.compiler === "GCC"
-        ? ["gcc", "g++"]
-        : o.compiler === "Clang"
-          ? ["clang", "clang++"]
-          : o.compiler === "MSVC"
-            ? ["cl"]
-            : [o.cc, o.cxx]
-    for (const bin of bins)
-      if (bin && Object.hasOwn(triplets, bin)) return triplets[bin]
-  }
-  return dependencies?.native ?? fallback
+  return (
+    (o && compilerTriplet(o, dependencies)) ?? dependencies?.native ?? fallback
+  )
 }
 
 /**

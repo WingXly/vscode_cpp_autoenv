@@ -82,7 +82,7 @@ test("树上编辑保留作用域和外部路径，过滤构建目录", () => {
     assert.ok(hiddenEntry({ name, directory: true }, name, "custom"))
   assert.ok(!hiddenEntry({ name: "src", directory: true }, "src", "custom"))
 })
-test("新增可执行文件可通过受管 CMake 往返校验，拒绝重复和非法名称", () => {
+test("新增目标可通过受管 CMake 往返校验，拒绝重复和非法名称", () => {
   const m = parseCmakeText(
     "project(sample LANGUAGES CXX)\nadd_executable(app main.cpp)",
   )

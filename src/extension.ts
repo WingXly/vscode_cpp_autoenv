@@ -63,6 +63,7 @@ import {
   type TreeFilesData,
 } from "./messages"
 import { initCmakeSyntax } from "./cmakeSyntax"
+import { windowsExecutable } from "./host/windowsPrograms"
 import { currentHost, hostAllowsWorkspaceOperations } from "./host/environment"
 import {
   aptSimulation,
@@ -281,7 +282,7 @@ export function activate(ctx: v.ExtensionContext) {
         if (storedBuild !== undefined) selection.build = storedBuild
         if (storedTest !== undefined) selection.test = storedTest
         const owned = state.ownedFiles(root)
-        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, detectedEntry ?? preferred, owned, p.needsConfigure ? undefined : p.actualBuild, host)
+        p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, detectedEntry ?? preferred, owned, p.needsConfigure ? undefined : p.actualBuild, { ...host, compilerTriplets: p.dependencies?.compilerTriplets })
         const entry = p.cmakeGraph.selected.build
         // Auto-discovery can select a nested source before a choice is persisted.
         if (!detectedEntry && entry && !sameHostPath(resolve(root, dirname(entry)), source))
@@ -420,6 +421,8 @@ export function activate(ctx: v.ExtensionContext) {
     root: string,
     onSuccess?: () => Promise<void>,
   ) {
+    if (windows && !/[\\/]bootstrap-vcpkg\.bat$/i.test(parts[0]))
+      parts = [await windowsExecutable(parts[0], root), ...parts.slice(1)]
     const display = commandDisplay(parts)
     let detail = display
     const simulated = aptSimulation(parts)
@@ -858,7 +861,11 @@ export function activate(ctx: v.ExtensionContext) {
           const command = definition
             ? (windows ? windowsToolInstaller : linuxToolInstaller).installCommand(definition.id)
             : undefined
-          if (command) await terminal(command, root)
+          if (command) await terminal(command, root, windows ? async () => {
+            const reload = await v.window.showInformationMessage(
+              "安装已完成，请重新加载窗口。若仍未检测到工具，请完全退出并重新启动 VS Code 以更新 PATH。", "重新加载窗口")
+            if (reload) await v.commands.executeCommand("workbench.action.reloadWindow")
+          } : undefined)
         }
         break
       }
@@ -940,7 +947,7 @@ export function activate(ctx: v.ExtensionContext) {
           m.role === "test" ? p.cmakeGraph?.selected.build : undefined,
           owned,
           m.role==="test" && !p.needsConfigure ? p.actualBuild : undefined,
-          host,
+          { ...host, compilerTriplets: p.dependencies?.compilerTriplets },
         )
         await state.setEntry(p.root, m.role, m.file ?? "")
         const changed = p.cmakeGraph?.selected.build !== graph.selected.build

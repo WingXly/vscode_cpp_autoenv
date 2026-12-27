@@ -1,21 +1,29 @@
 import * as fs from "node:fs/promises"
 import { join, isAbsolute } from "node:path"
 import type { ProgramLocator } from "./programs"
-import type { Project } from "../model"
+import { compilerBins, type Project, type Options } from "../model"
+import { isWindowsTriple } from "../target/facts"
+import { windowsExecutable } from "./windowsPrograms"
 import { windowsToolInstaller } from "./tools"
 import { TOOL_IDS } from "../tools"
 import { run, type ProcessRunner } from "./process"
+import { projectRelative } from "./paths"
 import { tmpdir } from "node:os"
 
 export function windowsTriplet(triple: string): string | undefined {
   const value = triple.trim().toLowerCase()
-  const arch = /^(x86_64|amd64)-/.test(value)
-    ? "x64"
-    : /^i[3-6]86-/.test(value)
-      ? "x86"
-      : /^(aarch64|arm64)-/.test(value)
-        ? "arm64"
-        : undefined
+  const cpu = value.split("-")[0]
+  const arch = /^(arm64ec|arm64x)$/.test(cpu)
+    ? cpu
+    : /^(x86_64|amd64|x64)$/.test(cpu)
+      ? "x64"
+      : /^(i[3-6]86|x86)$/.test(cpu)
+        ? "x86"
+        : /^(aarch64|arm64)$/.test(cpu)
+          ? "arm64"
+          : /^(arm|armv7.*)$/.test(cpu)
+            ? "arm"
+            : undefined
   if (!arch) return
   if (/mingw|windows-gnu/.test(value)) return arch + "-mingw-dynamic"
   if (/windows-msvc/.test(value)) return arch + "-windows"
@@ -52,19 +60,88 @@ export async function windowsTools(
     typeof configured === "string"
       ? configured.replaceAll("${workspaceFolder}", () => root)
       : ""
-  const [make, gdb, clangd] = await Promise.all([
+  const [mingw, gdb, clangd] = await Promise.all([
     programs.locate("mingw32-make", root),
     programs.locate("gdb", root),
-    programs.locate(isAbsolute(path) ? path : "clangd", root),
+    programs.locate(
+      isAbsolute(path) && projectRelative(root, path) === undefined
+        ? path
+        : "clangd",
+      root,
+    ),
   ])
   return {
     installable: (await programs.locate("winget", root))
       ? TOOL_IDS.filter((id) => windowsToolInstaller.packageFor(id))
       : [],
-    make: make || "make",
+    make: mingw || (await programs.locate("make", root)),
+    paths: {},
     gdb: gdb || undefined,
     clangd: clangd || (storage ? await bundledClangd(storage) : undefined),
   }
+}
+
+export function windowsTool(p: Project, tool: "make" | "clangd" | "gdb") {
+  if (!p.windows) return tool
+  const path = p.windows[tool]
+  if (!path || !isAbsolute(path))
+    throw Error("未找到 Windows 工具 " + tool + "，请检查 PATH 并重新检测")
+  return path
+}
+
+/** Resolve changed compiler selections before directory and dependency planning. */
+export async function ensureWindowsCompilers(p: Project, o: Options) {
+  if (
+    !p.windows ||
+    o.mode === "Manual" ||
+    o.mode === "Make" ||
+    (o.mode === "CMake" && o.targetEnv === "toolchain")
+  )
+    return
+  if (
+    o.mode === "CMake" &&
+    o.targetEnv === "cross" &&
+    isWindowsTriple(o.targetTriple)
+  )
+    throw Error(
+      "交叉编译模式仅支持 Linux / ELF。Windows 目标请使用自定义 CMake Toolchain。",
+    )
+  if (
+    o.mode === "CMake" &&
+    p.existing &&
+    !p.managed &&
+    !p.formatted &&
+    !o.standardOverride &&
+    o.compiler !== "Custom"
+  )
+    return
+  const bins = [...new Set(compilerBins(o).filter(Boolean))]
+  const { paths } = p.windows
+  const missing = bins.filter(
+    (bin) => !Object.hasOwn(paths, bin) || !paths[bin],
+  )
+  for (const bin of missing) {
+    if (isAbsolute(bin) && projectRelative(p.root, bin) !== undefined)
+      throw Error("请使用工作区外的编译器绝对路径")
+    paths[bin] = await windowsExecutable(bin, p.root)
+  }
+  if (
+    o.compiler !== "Custom" ||
+    !p.dependencies ||
+    (o.mode === "CMake" && o.targetEnv !== "native")
+  )
+    return
+  const known = (p.dependencies.compilerTriplets ??= {})
+  const pending = bins.filter((bin) => !Object.hasOwn(known, bin))
+  if (pending.length)
+    Object.assign(known, await compilerTriplets(p.root, pending))
+  const detected = new Set(bins.map((bin) => known[bin]).filter(Boolean))
+  if (detected.size > 1)
+    throw Error("指定的 C 和 C++ 编译器使用不同目标，请检查工具链")
+  if (!detected.size)
+    throw Error(
+      "无法识别自定义编译器的 Windows 目标，请检查编译器或使用 CMake Toolchain",
+    )
 }
 
 export async function compilerTriplets(root: string, bins: string[]) {
@@ -74,7 +151,15 @@ export async function compilerTriplets(root: string, bins: string[]) {
       const triple = await run(root, bin, ["-dumpmachine"], 4000).catch(
         () => "",
       )
-      const triplet = windowsTriplet(triple)
+      const triplet =
+        windowsTriplet(triple) ??
+        (/clang-cl(?:\.exe)?$/i.test(bin)
+          ? windowsTriplet(
+              (await run(root, bin, ["--version"], 4000).catch(() => "")).match(
+                /Target:\s*(\S+)/,
+              )?.[1] ?? "",
+            )
+          : undefined)
       if (triplet) result[bin] = triplet
     }),
   )
@@ -113,6 +198,8 @@ const peMachines = new Map([
   [0x14c, "x86"],
   [0x8664, "x64"],
   [0xaa64, "arm64"],
+  [0xa641, "arm64ec"],
+  [0xa64e, "arm64x"],
   [0x1c4, "arm"],
 ])
 

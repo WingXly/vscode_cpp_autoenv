@@ -19,7 +19,9 @@ import { isC, compilers, std } from "./inspect"
 import { manifest, list } from "./packages"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { currentHost, type HostEnvironment } from "./host/environment"
-import { targetFacts, vcpkgTargetTriplet } from "./target/facts"
+import { ensureWindowsCompilers, windowsTool } from "./host/windows"
+import { systemPowerShell } from "./host/windowsPrograms"
+import { targetFacts, vcpkgTargetTriplet, usesMsvcAbi } from "./target/facts"
 import { projectRelative, sameHostPath } from "./host/paths"
 import { modeStrategy } from "./build/modes"
 import {
@@ -98,6 +100,11 @@ export function buildCmakeModel(
   entries: string[],
 ): CmakeModel {
   const model = emptyCmakeModel(o.name)
+  const msvc = usesMsvcAbi(o)
+  const warningFlags = !msvc ? list(o.warnings) : !o.warnings ? []
+    : o.warnings.startsWith("/") ? list(o.warnings)
+    : ["-Wall,-Wextra,-Werror", "-Werror"].includes(o.warnings) ? ["/W4", "/WX"] : ["/W4"]
+  const sanitizer = msvc ? "" : o.sanitize
   model.languages = languagesOf(source)
   const multi = entries.length > 1 && o.type === "Executable"
   const groups = multi ? entries : [""]
@@ -124,13 +131,13 @@ export function buildCmakeModel(
       compileFeatures: [],
       defines: scoped(list(o.defines)),
       compileOptions: scoped([
-        ...list(o.compiler === "MSVC" && o.warnings === "-Wall" ? "/W4" : o.warnings),
+        ...warningFlags,
         ...list(o.flags),
-        ...(o.sanitize
-          ? ["-fsanitize=" + o.sanitize, "-fno-omit-frame-pointer"]
+        ...(sanitizer
+          ? ["-fsanitize=" + sanitizer, "-fno-omit-frame-pointer"]
           : []),
       ]),
-      linkOptions: scoped(o.sanitize ? ["-fsanitize=" + o.sanitize] : []),
+      linkOptions: scoped(sanitizer ? ["-fsanitize=" + sanitizer] : []),
       links: [],
     })
   }
@@ -241,7 +248,9 @@ export function cmakeVars(
     CMAKE_BUILD_TYPE: o.build,
   }
   const active = compileConfigActive(p, o)
-  const target = targetFacts(o, host)
+  const target = targetFacts(o, host, p.dependencies)
+  if (target.kind === "cross" && target.system === "Windows")
+    throw Error("交叉编译模式仅支持 Linux / ELF。Windows 目标请使用自定义 CMake Toolchain。")
   const env = target.kind
   const cmake = modeStrategy(o.mode).cmake
   const cross = cmake && env === "cross"
@@ -250,6 +259,8 @@ export function cmakeVars(
   const toolchainFile = resolvedPath(p.root, o.toolchainFile ?? "")
   if (toolchain && !toolchainFile)
     throw Error("自定义 CMake Toolchain 模式需要填写工具链文件")
+  const make = p.windows?.paths[o.generator === "Ninja" ? "ninja" : "make"]
+  if (make && ["Ninja","MinGW Makefiles"].includes(o.generator)) vars.CMAKE_MAKE_PROGRAM = slash(make)
   if (active) {
     const standards = {
       CMAKE_C_STANDARD: o.c,
@@ -266,8 +277,8 @@ export function cmakeVars(
       if (cross && !(o.targetTriple ?? "").trim())
         throw Error("交叉编译需要填写目标三元组，例如 aarch64-linux-gnu")
       Object.assign(vars, standards, {
-        CMAKE_C_COMPILER: p.windows ? slash(cc) : cc,
-        CMAKE_CXX_COMPILER: p.windows ? slash(cxx) : cxx,
+        CMAKE_C_COMPILER: p.windows ? slash(p.windows.paths[cc] || cc) : cc,
+        CMAKE_CXX_COMPILER: p.windows ? slash(p.windows.paths[cxx] || cxx) : cxx,
       })
       if (cross) {
         const triple = (o.targetTriple ?? "").trim()
@@ -292,7 +303,7 @@ export function cmakeVars(
     }
   }
   if (vcpkg) {
-    vars.VCPKG_TARGET_TRIPLET = vcpkgTargetTriplet(o, p.dependencies, host.defaultTriplet) ?? host.defaultTriplet
+    vars.VCPKG_TARGET_TRIPLET = target.vcpkgTriplet ?? host.defaultTriplet
     vars.CMAKE_TOOLCHAIN_FILE = slash(
       join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"),
     )
@@ -370,12 +381,17 @@ function prepareDirectories(p: Project, ...paths: string[]) {
   const script = "$ErrorActionPreference = 'Stop';" + paths.map(path =>
     "[void][IO.Directory]::CreateDirectory([IO.Path]::Combine($PWD.Path, '" + path.replace(/'/g, "''") + "'))"
   ).join(";")
-  return call("准备目录", "powershell.exe", "-NoProfile", "-NonInteractive",
+  return call("准备目录", systemPowerShell, "-NoProfile", "-NonInteractive",
     "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"))
 }
 
 export function direct(p: Project, o: Options, src: string[], active = "") {
-  const [cc, cxx] = compilers(o)
+  const [cc, cxx] = compilers(o).map(bin => {
+    if (!p.windows) return bin
+    const executable = p.windows.paths[bin]
+    if (!executable || !isAbsolute(executable)) throw Error("未找到编译器 " + bin)
+    return executable
+  })
   const commands: Command[] = [],
     database = [],
     objs: string[] = []
@@ -644,9 +660,8 @@ function cmakeSettings(p: Project, o: Options) {
     settings["cmake.debugConfig"] = {
       args: list(o.args),
       cwd: "${workspaceFolder}",
-      ...(o.compiler === "MSVC" ? { type: "cppvsdbg" } : {
-        MIMode: "gdb", miDebuggerPath: p.windows?.gdb || "gdb",
-      }),
+      ...(usesMsvcAbi(o, p.dependencies) ? { type: "cppvsdbg" } :
+        p.windows && !p.windows.gdb ? {} : { MIMode: "gdb", miDebuggerPath: windowsTool(p, "gdb") }),
     }
   return settings
 }
@@ -765,10 +780,11 @@ async function planCmake(
     }
     if (p.managed || !p.existing) {
       const debug = { ...old["cmake.debugConfig"], ...settings["cmake.debugConfig"] }
-      if (p.windows && o.compiler === "MSVC") {
+      if (p.windows && debug.type === "cppvsdbg" && !usesMsvcAbi(o, p.dependencies)) delete debug.type
+      if (p.windows && (usesMsvcAbi(o, p.dependencies) || !p.windows.gdb)) {
         delete debug.MIMode
         delete debug.miDebuggerPath
-      } else if (p.windows && debug.type === "cppvsdbg") debug.type = "cppdbg"
+      }
       settings["cmake.debugConfig"] = debug
     }
     return patch(s, settings)
@@ -832,6 +848,7 @@ export async function scopedPlan(
   const plan = new Plan(p.root)
   if (scope === "none") return plan
   if (scope !== "settings") {
+    await ensureWindowsCompilers(p, o)
 
     if (modeStrategy(o.mode).cmake && p.cmakeGraph && !p.cmakeGraph.files.length && p.cmakeGraph.diagnostics.length)
       throw Error(p.cmakeGraph.diagnostics.join("；"))
@@ -914,6 +931,7 @@ export async function planFor(
   if (o.compiler === "MSVC" && strategy.plan !== "manual" &&
       (!p.windows || strategy.plan !== "cmake" || o.generator !== "Ninja" || o.targetEnv !== "native"))
     throw Error("MSVC 需要在 Windows 开发者命令提示符中使用 CMake、Ninja 和本机编译")
+  await ensureWindowsCompilers(p, o)
   if (strategy.plan === "manual") return planEditor(p, o, new Plan(p.root))
   if (strategy.plan === "cmake") {
     await assertCmakeUnchanged(p)
@@ -941,20 +959,23 @@ export async function planFor(
     tasks: any[] = []
   const buildLabel = prefix + "构建"
   function launch(name: string, program: string, task: string) {
+    const vsdbg = !!p.windows && usesMsvcAbi(o, p.dependencies)
+    // Build tasks remain usable even without a debugger.
+    if (p.windows && !p.windows.gdb && !vsdbg) return
     launches.push({
-      name: prefix + name,
-      type: "cppdbg",
+      name: prefix + (vsdbg && name === "GDB" ? "Windows" : name),
+      type: vsdbg ? "cppvsdbg" : "cppdbg",
       request: "launch",
       program,
       args: list(o.args),
       cwd: "${workspaceFolder}",
       externalConsole: false,
-      MIMode: "gdb",
-      miDebuggerPath: p.windows?.gdb || "gdb",
       preLaunchTask: task,
-      setupCommands: [
-        { text: "-enable-pretty-printing", ignoreFailures: true },
-      ],
+      ...(!vsdbg && {
+        MIMode: "gdb",
+        miDebuggerPath: windowsTool(p, "gdb"),
+        setupCommands: [{ text: "-enable-pretty-printing", ignoreFailures: true }],
+      }),
     })
   }
   function task(c: Command, main = false) {
@@ -967,7 +988,7 @@ export async function planFor(
     })
   }
   if (strategy.plan === "make") {
-    commands.push(call("Make", p.windows?.make || "make", "-j4"))
+    commands.push(call("Make", windowsTool(p, "make"), "-j4"))
     launch("GDB", ws + executableName(p, o.program || "bin/" + o.name), buildLabel)
   } else {
     if (!source.length) throw Error("请先添加源文件")

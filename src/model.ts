@@ -97,6 +97,7 @@ export type Project = {
   addedPorts?: string[]
   packageHints?: Record<string, string>
   windows?: {
+    paths: Record<string, string>
     make: string
     clangd?: string
     gdb?: string
