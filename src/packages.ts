@@ -2,7 +2,7 @@ import { Options } from "./model"
 import { Plan } from "./io"
 import { currentHost, type HostEnvironment } from "./host/environment"
 import {
-  linuxPackageSources,
+  hostPackageSources,
   type PackageSources,
 } from "./packages/sources"
 import {
@@ -29,7 +29,7 @@ export {
 export async function dependencyEnvironment(
   root: string,
   host: Pick<HostEnvironment, "defaultTriplet" | "hostTriplet"> = currentHost(),
-  sources: PackageSources = linuxPackageSources(),
+  sources: PackageSources = hostPackageSources(),
 ) {
   return sources.vcpkg.environment(root, host)
 }
@@ -38,7 +38,7 @@ export async function aptPreview(
   root: string,
   action: string,
   name: string,
-  sources: PackageSources = linuxPackageSources(),
+  sources: PackageSources = hostPackageSources(),
 ) {
   return sources.apt.preview(root, action, name)
 }
@@ -46,7 +46,7 @@ export async function aptPreview(
 export async function packageCatalog(
   root: string,
   vcpkg: string,
-  sources: PackageSources = linuxPackageSources(),
+  sources: PackageSources = hostPackageSources(),
 ) {
   return readCatalog(root, vcpkg, sources)
 }
@@ -56,7 +56,7 @@ export async function usageFor(
   o: Options,
   name: string,
   host: Pick<HostEnvironment, "defaultTriplet"> = currentHost(),
-  sources: PackageSources = linuxPackageSources(),
+  sources: PackageSources = hostPackageSources(),
 ) {
   return sources.vcpkg.usage(root, o, name, host)
 }
@@ -69,7 +69,7 @@ export async function search(
   installed = false,
   local: string[] = [],
   host: Pick<HostEnvironment, "defaultTriplet"> = currentHost(),
-  sources: PackageSources = linuxPackageSources(),
+  sources: PackageSources = hostPackageSources(),
 ) {
   return searchPackages(root, o, backend, q, installed, local, host, sources)
 }

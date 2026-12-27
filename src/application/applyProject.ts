@@ -1,4 +1,4 @@
-import { basename, join, relative as pathRelative, resolve } from "node:path"
+import { basename, join, posix, relative as pathRelative, resolve } from "node:path"
 import { createHash } from "node:crypto"
 import * as fs from "node:fs/promises"
 import { assertCmakeUnchanged, sourceDirectory } from "../generate"
@@ -80,7 +80,7 @@ export async function applyProject(
       "请先将子工程作为独立的工作区文件夹打开，以免 CMake Tools 配置父工程",
     )
   if (configure && strategy.cmake && p.cmakeGraph?.selected.build) {
-    if (intent.omitted?.has(join(sourceDirectory(p), "CMakePresets.json")))
+    if (intent.omitted?.has(posix.join(sourceDirectory(p), "CMakePresets.json")))
       throw Error("配置入口需要同步 Preset")
     if (intent.omitted?.has(".vscode/settings.json"))
       throw Error("配置入口需要同步工作区设置")
@@ -97,7 +97,7 @@ export async function applyProject(
   }
   const previous = state.options(p.root)
   const presetFiles = ["CMakePresets.json", "CMakeUserPresets.json"].map((file) =>
-    join(sourceDirectory(p), file),
+    posix.join(sourceDirectory(p), file),
   )
   const readPresets = () =>
     Promise.all(presetFiles.map((file) => read(join(p.root, file))))

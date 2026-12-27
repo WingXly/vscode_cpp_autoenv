@@ -1,5 +1,5 @@
 import * as v from "vscode"
-import { resolve } from "node:path"
+import { sameHostPath } from "./host/paths"
 import {
   selectPreset,
   configureOnce,
@@ -36,7 +36,7 @@ async function projectApi(root: string): Promise<{
   isActive: () => boolean
 }> {
   const folder = v.workspace.getWorkspaceFolder(v.Uri.file(root))
-  if (!folder || resolve(folder.uri.fsPath) !== resolve(root))
+  if (!folder || !sameHostPath(folder.uri.fsPath, root))
     throw Error("CMake Tools 只能配置当前工作区内的工程，请将子项目加入工作区")
   const extension = v.extensions.getExtension("ms-vscode.cmake-tools")
   if (!extension) throw Error("未安装 CMake Tools，无法配置或构建 CMake 工程")
@@ -76,7 +76,7 @@ async function projectApi(root: string): Promise<{
             (v.workspace.workspaceFolders?.length === 1
               ? folder.uri.fsPath
               : undefined)
-          return !!path && resolve(path) === resolve(root)
+          return !!path && sameHostPath(path, root)
         }
         return { project, folder, isActive }
       }
@@ -124,7 +124,7 @@ export async function configuredBuildDirectory(
 ): Promise<string | undefined> {
   try {
     const folder = v.workspace.getWorkspaceFolder(v.Uri.file(root))
-    if (!folder || resolve(folder.uri.fsPath) !== resolve(root))
+    if (!folder || !sameHostPath(folder.uri.fsPath, root))
       return undefined
     const extension = v.extensions.getExtension("ms-vscode.cmake-tools")
     if (!extension || (!activate && !extension.isActive)) return undefined

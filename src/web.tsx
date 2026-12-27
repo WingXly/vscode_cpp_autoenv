@@ -71,7 +71,7 @@ const graphPost = (message: object) => {
 const icon = (name: string) => (
   <i aria-hidden className={"codicon codicon-" + name} />
 )
-const nameOf = (path: string) => path.split("/").pop()
+const nameOf = (path: string) => path.split(/[\\/]/).pop()
 const labels: Record<Status, string> = {
   installed: "已安装",
   pending: "已完成 · 待确认",
@@ -864,6 +864,10 @@ function App() {
   const update = (part: Partial<Options>) => {
     countPreview(0)
     const next = { ...o, ...part }
+    if (p?.windows && next.compiler === "MSVC") {
+      if (next.mode !== "CMake" || next.targetEnv !== "native") next.compiler = "GCC"
+      else next.generator = "Ninja"
+    }
     if (p && part.mode && part.mode !== o.mode) {
       host.postMessage({ type: "selectMode", root: p.root, mode: part.mode })
       setEnvironmentOpen(false)
@@ -1075,6 +1079,11 @@ function App() {
           prev
             ? {
                 ...prev,
+                dependencies: prev.dependencies && data.compilerTriplets
+                  ? { ...prev.dependencies, compilerTriplets: {
+                      ...prev.dependencies.compilerTriplets, ...data.compilerTriplets,
+                    } }
+                  : prev.dependencies,
                 versions: { ...prev.versions, ...data.versions },
                 standards: { ...prev.standards, ...data.standards },
               }
@@ -1666,9 +1675,10 @@ function App() {
   }
   const summary = [
     ...(bins[1] ? [bins[1]] : []),
-    o.clangd ? "clangd" : "gdb",
+    o.clangd ? "clangd" : o.compiler === "MSVC" ? "cl" : "gdb",
     cm ? "cmake" : modeStrategy(o.mode).plan === "make" ? "make" : bins[0],
-    cm && o.generator === "Ninja" ? "ninja" : "gdb",
+    cm && o.generator === "Ninja" ? "ninja" : p.windows && cm ? "make" : "gdb",
+    ...(p.windows && o.compiler !== "MSVC" && o.targetEnv === "native" ? ["gdb"] : []),
   ]
   const needed = [...new Set(summary.filter(Boolean))]
   const missingTools = needed.filter((key) => !p.versions[key])
@@ -1876,7 +1886,10 @@ function App() {
                   </div>
                   <div className="build-options">
                     {cm &&
-                      field("generator", "生成器", ["Ninja", "Unix Makefiles"])}
+                      field("generator", "生成器", p.windows
+                        ? (o.compiler === "MSVC" ? ["Ninja"] : ["Ninja", "MinGW Makefiles"])
+                        : ["Ninja", "Unix Makefiles"]
+                      )}
                     {!manual &&
                       !p.source.length &&
                       !existing &&
@@ -2003,7 +2016,7 @@ function App() {
                       {field(
                         "compiler",
                         "编译器",
-                        ["GCC", "Clang", ["Custom", "自定义"]],
+                        ["GCC", "Clang", ...(p.windows && cm && o.targetEnv === "native" ? ["MSVC"] : []), ["Custom", "自定义"]],
                         "",
                         locked,
                       )}
@@ -2018,6 +2031,7 @@ function App() {
                       </button>
                     </div>
                   )}
+                  {o.compiler === "MSVC" && <p>请从 Visual Studio 开发者命令提示符启动 VS Code，使用 Ninja 构建。</p>}
                   {cm && o.targetEnv === "cross" && o.compiler !== "Custom" && (
                     <p className="desc">
                       {o.targetTriple
@@ -2198,7 +2212,7 @@ function App() {
                 <Picker
                   label="依赖来源"
                   value={backend}
-                  items={["自动", "vcpkg", "APT", "pkg-config"]}
+                  items={p.windows ? ["自动", "vcpkg", "pkg-config"] : ["自动", "vcpkg", "APT", "pkg-config"]}
                   onChange={(next) => {
                     source(next)
                     filter(false)
@@ -2438,7 +2452,8 @@ function App() {
         )}
         {tab === "tools" && (
           <section>
-            <h2>Linux 工具链</h2>
+            <h2>{p.windows ? "Windows" : "Linux"} 工具链</h2>
+            {p.windows && <p>MinGW 请将 bin 目录加入 PATH。MSVC 请从开发者命令提示符启动 VS Code，并使用 Ninja。</p>}
             {needed
               .filter((k) => !toolById(k))
               .map((k) => (
@@ -2478,11 +2493,11 @@ function App() {
               "vcpkg 使用系统工具",
               "下载 CMake 等工具失败时可开启。请先安装 zip、unzip、curl 和 Git。",
             )}
-            {toolPageDefinitions.map((tool) => (
+            {toolPageDefinitions.filter(tool => !p.windows || tool.id !== "bear").map((tool) => (
                 <div className="item" key={tool.id}>
                   <b>{tool.id}</b>
                   {badge(p.versions[tool.id])}
-                  {!p.versions[tool.id] && (
+                  {!p.versions[tool.id] && (!p.windows || p.windows.installable.includes(tool.id)) && (
                     <button onClick={() => send("tool", { name: tool.id })}>
                       安装
                     </button>

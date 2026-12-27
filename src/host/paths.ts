@@ -1,5 +1,10 @@
 import { isAbsolute, relative, sep } from "node:path"
 
+/** Compare native paths, including CMake's forward slashes and VS Code's drive letter casing. */
+export function sameHostPath(left: string | undefined, right: string) {
+  return !!left && !!right && relative(left, right) === ""
+}
+
 /**
  * Lexically identify a host path relative to the workspace root.
  *

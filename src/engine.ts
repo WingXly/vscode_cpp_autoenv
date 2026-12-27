@@ -1,3 +1,4 @@
+import { peArchitecture, windowsGdbSources } from "./host/windows"
 import { portRequirements } from "./platform"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { currentHost, type HostEnvironment } from "./host/environment"
@@ -6,8 +7,8 @@ import {
   run as execute,
   type ProcessRunner,
 } from "./host/process"
-import { projectRelative } from "./host/paths"
-import { targetFacts, vcpkgHostTriplet } from "./target/facts"
+import { projectRelative, sameHostPath } from "./host/paths"
+import { targetFacts, vcpkgHostTriplet, vcpkgTargetTriplet } from "./target/facts"
 import { assertNever, modeStrategy } from "./build/modes"
 import { checkAdditions } from "./dependencyCheck"
 import { additions, type Scope } from "./scope"
@@ -25,9 +26,11 @@ import {
   assertCmakeUnchanged,
   cmakeVars,
   compilerDrivers,
+  driverList,
   compileConfigActive,
   configuredCompilers,
   direct,
+  executableName,
   MANAGED_CMAKE_VARIABLES,
   cmakeArgs,
   sourceDirectory,
@@ -43,7 +46,7 @@ export type Log = ((line: string) => void) & { write?: (chunk: string) => void }
 type EngineHost = Pick<
   HostEnvironment,
   "arch" | "defaultTriplet" | "hostTriplet"
-> & { env?: HostEnvironment["env"] }
+> & { env?: HostEnvironment["env"]; os?: HostEnvironment["os"] }
 
 function runner(log: Log, process: ProcessRunner = hostProcess) {
   return async (
@@ -231,6 +234,10 @@ async function executables(
       result.push(...(await executables(root, name, depth + 1)))
     if (item.isFile() && !/\.(so|a|o)(\.|$)/.test(name)) {
       const full = join(root, name)
+      if (process.platform === "win32") {
+        if (/\.exe$/i.test(name) && await peArchitecture(full)) result.push(name)
+        continue
+      }
       if (!((await fs.stat(full)).mode & 0o111)) continue
       const handle = await fs.open(full, "r")
       try {
@@ -266,7 +273,7 @@ export async function preflight(
       ? resolve(root, dirname(p.cmakeGraph.selected.build))
       : root
     const conflict =
-      (home && resolve(home) !== resolve(sourceDir)) ||
+      (home && !sameHostPath(home, sourceDir)) ||
       (generator && generator !== o.generator)
     if (conflict) {
       if (!overwriteCache)
@@ -314,7 +321,7 @@ export async function preflight(
           const a = await actualPath(want)
           const b = await actualPath(have)
           if (!a) throw Error("找不到编译器 " + want)
-          if (a !== b) changed.push(key)
+          if (!sameHostPath(a, b)) changed.push(key)
         }
       }
       const managedKeys = toolchainMode
@@ -354,7 +361,7 @@ export async function preflight(
           continue
         }
         if (pathKeys.has(key)) {
-          if (resolve(root, have) !== resolve(root, want)) changed.push(key)
+          if (!sameHostPath(resolve(root, have), resolve(root, want))) changed.push(key)
         } else if (want !== have) changed.push(key)
       }
       if (changed.length)
@@ -566,7 +573,7 @@ export async function applyConfig(
     if (p.cmakeGraph?.selected.build) {
       const cache = await read(join(resolve(root, actualBuild || o.directory), "CMakeCache.txt"))
       const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
-      if (!home || resolve(home) !== resolve(root,sourceDirectory(p)))
+      if (!sameHostPath(home, resolve(root, sourceDirectory(p))))
         throw Error("CMake Tools 尚未加载所选入口，请检查 cmake.sourceDirectory 后重新配置")
     }
     if (actualBuild && !intent.omitted?.has(".vscode/settings.json")) {
@@ -595,7 +602,7 @@ export async function applyConfig(
         ?.trim()
       if (
         !location ||
-        resolve(root, location) !== join(root, envFolder, architecture) ||
+        !sameHostPath(resolve(root, location), join(root, envFolder, architecture)) ||
         target !== architecture
       )
         throw Error(
@@ -648,7 +655,10 @@ export async function applyConfig(
     if (o.target && !p.targets.some((t) => t.name === o.target))
       throw Error("找不到选定目标 " + o.target)
   } else if (strategy.apply === "make") {
-    if (p.versions.bear && !intent.omitted?.has("compile_commands.json")) {
+    const capture = p.versions.bear && !intent.omitted?.has("compile_commands.json")
+    if (p.windows) {
+      if (!o.program) await run(root, p.windows.make, ["-j4"])
+    } else if (capture) {
       log("Bear 正在捕获 make -B 的完整编译命令…")
       await safe(root, "compile_commands.json")
       const staging = ".vscode/bear-" + Date.now() + ".json"
@@ -677,6 +687,8 @@ export async function applyConfig(
       } finally {
         await fs.rm(join(root, staging), { force: true })
       }
+    }
+    if (p.windows || capture) {
       if (!o.program) {
         const bins = await executables(root)
         if (bins.length === 1) o.program = bins[0]
@@ -694,7 +706,7 @@ export async function applyConfig(
   } else if (strategy.apply !== "databaseOnly") {
     assertNever(strategy.apply)
   }
-  log("编译数据库 · " + rel(root, db))
+  if (await exists(db)) log("编译数据库 · " + rel(root, db))
   return changes
 }
 
@@ -747,8 +759,8 @@ export async function verify(
     (await read(join(dbdir, "compile_commands.json"))) ?? "[]",
   )
   if (!db.length) {
-    if (strategy.verify !== "cmake") throw Error("未找到有效编译数据库")
-    log("⚠ 未找到编译数据库（纯接口库或未导出），继续库/接口验证")
+    if (strategy.verify !== "cmake" && !(p.windows && strategy.verify === "make")) throw Error("未找到有效编译数据库")
+    log(strategy.verify === "make" ? "⚠ Make 未导出编译数据库，跳过 clangd 校验" : "⚠ 未找到编译数据库（纯接口库或未导出），继续库/接口验证")
   }
   const sources: string[] = db
     .map((x: any) =>
@@ -760,7 +772,7 @@ export async function verify(
   if (strategy.verify === "cmake") {
     if (p.cmakeGraph?.selected.build) {
       const home = (await read(join(dbdir,"CMakeCache.txt")))?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
-      if (!home || resolve(home)!==resolve(root,sourceDirectory(p)))
+      if (!sameHostPath(home, resolve(root, sourceDirectory(p))))
         throw Error("所选生成入口尚未配置，请先应用并验证")
     }
     if (hooks.build) await hooks.build(p, o, log)
@@ -780,8 +792,8 @@ export async function verify(
       throw Error("未找到有效编译数据库")
     if (!bins.length) log("✓ 构建成功 · 无可执行目标，按库工程验证")
   } else if (strategy.verify === "make") {
-    await run(root, "make", ["-j4"])
-    bins.push(o.program || "bin/" + o.name)
+    await run(root, p.windows?.make || "make", ["-j4"])
+    bins.push(executableName(p, o.program || "bin/" + o.name))
   } else if (strategy.verify === "direct") {
     const active = strategy.verifyEntries === "all" ? p.entries : [""]
     if (!active.length) throw Error("找不到 main() 入口")
@@ -795,20 +807,32 @@ export async function verify(
   }
   log("✓ 构建成功")
   const target = targetFacts(o, host)
-  const expectedElf = await expectedElfMachine(root, o, dbdir, target, host)
-  if (strategy.verify === "cmake" && !expectedElf)
+  const windows = !!p.windows && (strategy.verify !== "cmake" || target.kind === "native")
+  const expectedElf = windows ? undefined : await expectedElfMachine(root, o, dbdir, target, host)
+  if (!windows && strategy.verify === "cmake" && !expectedElf)
     log("⚠ 无法识别目标架构，跳过 ELF 架构检查")
   const crossTarget = strategy.verify === "cmake" && target.kind !== "native"
   if (crossTarget && o.crossGdbSkip !== false)
     log("⚠ 交叉编译或自定义 Toolchain 目标，跳过本机 GDB 符号检查")
   for (const file of bins) {
-    if (!(await exists(join(root, file)))) {
+    if (!(await exists(resolve(root, file)))) {
       if (strategy.verify !== "cmake") throw Error("未找到调试程序 " + file)
       log("⚠ 未找到调试程序（可能未包含在默认构建中），跳过符号检查 · " + file)
       continue
     }
+    if (windows) {
+      const arch = await peArchitecture(resolve(root, file))
+      if (!arch) throw Error("无法识别 Windows PE 程序 · " + file)
+      const expected = p.dependencies?.compilerTriplets && (strategy.verify === "direct" ||
+        (strategy.verify === "cmake" && compileConfigActive(p, o)))
+        ? vcpkgTargetTriplet({ ...o, targetEnv: "native" }, { compilerTriplets: p.dependencies.compilerTriplets })?.split("-")[0]
+        : undefined
+      if (expected && arch !== expected) throw Error("目标架构不匹配：预期 " + expected + "，实际 " + arch)
+      log("✓ 产物架构 · " + file + " · Windows PE " + arch)
+      if (o.compiler === "MSVC") continue
+    }
     if (expectedElf) {
-      const actualMachine = await readElfMachine(join(root, file))
+      const actualMachine = await readElfMachine(resolve(root, file))
       if (actualMachine === undefined)
         throw Error("无法读取 ELF 架构信息 · " + file)
       const actualName =
@@ -827,17 +851,19 @@ export async function verify(
     if (crossTarget && o.crossGdbSkip !== false) continue
     let out = ""
     try {
-      out = await run(root, "gdb", [
-        "-nx",
-        "-batch",
-        "-iex",
-        "set auto-load off",
-        "-iex",
-        "set debuginfod enabled off",
-        "-ex",
-        "info sources",
-        join(root, file),
-      ])
+      out = p.windows
+        ? await windowsGdbSources(run, p.windows.gdb || "gdb", resolve(root, file))
+        : await run(root, "gdb", [
+            "-nx",
+            "-batch",
+            "-iex",
+            "set auto-load off",
+            "-iex",
+            "set debuginfod enabled off",
+            "-ex",
+            "info sources",
+            resolve(root, file),
+          ])
     } catch (e) {
       log(
         "⚠ 未能用 GDB 检查调试符号（不影响 CMake Tools 调试）· " +
@@ -867,7 +893,7 @@ export async function verify(
           ? optional
           : required
         for (const source of target.sources)
-          set.add(rel(root, resolve(root, source.value)))
+          set.add(projectRelative(root, resolve(root, source.value)) ?? source.value)
       }
     }
     const candidates = sources.filter(
@@ -877,10 +903,10 @@ export async function verify(
       candidates.find(isC),
       candidates.find((s) => !isC(s)),
     ].filter(Boolean) as string[]) {
-      const result = await run(root, "clangd", [
-        "--check=" + join(root, file),
+      const result = await run(root, p.windows?.clangd || "clangd", [
+        "--check=" + resolve(root, file),
         "--compile-commands-dir=" + dbdir,
-        ...(drivers.length ? ["--query-driver=" + drivers.join(",")] : []),
+        ...(drivers.length ? ["--query-driver=" + driverList(drivers)] : []),
       ])
       if (!result.includes("Compile command from CDB"))
         throw Error("clangd 未使用编译数据库 " + file)
@@ -890,5 +916,5 @@ export async function verify(
   log("✓ 验证完成")
 }
 function joinOrAbsolute(dir: string, file: string) {
-  return file.startsWith("/") ? file : join(dir, file)
+  return isAbsolute(file) ? file : join(dir, file)
 }

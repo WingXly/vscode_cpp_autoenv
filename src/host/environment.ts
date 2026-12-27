@@ -30,12 +30,8 @@ export function hostOs(platform: string): HostOs {
         : "other"
 }
 
-/**
- * Only Linux hosts are admitted by the current product. Keeping this mapping
- * in one place lets new host adapters replace it without changing entry gates.
- */
-export function defaultTripletFor(arch: string): string {
-  return (arch === "ia32" ? "x86" : arch) + "-linux"
+export function defaultTripletFor(arch: string, os: HostOs = "linux"): string {
+  return (arch === "ia32" ? "x86" : arch) + (os === "windows" ? "-windows" : "-linux")
 }
 
 export function isLinuxHost(host: Pick<HostEnvironment, "os">): boolean {
@@ -49,9 +45,10 @@ export function currentHost(
   overrides: Partial<Pick<HostEnvironment, "os" | "arch" | "home">> = {},
 ): HostEnvironment {
   const arch = overrides.arch ?? process.arch
-  const defaultTriplet = defaultTripletFor(arch)
+  const os = overrides.os ?? hostOs(process.platform)
+  const defaultTriplet = defaultTripletFor(arch, os)
   return {
-    os: overrides.os ?? hostOs(process.platform),
+    os,
     arch,
     remoteName,
     home: overrides.home ?? homedir(),
@@ -65,5 +62,5 @@ export function currentHost(
 export function hostAllowsWorkspaceOperations(
   host: Pick<HostEnvironment, "os">,
 ): boolean {
-  return isLinuxHost(host)
+  return isLinuxHost(host) || host.os === "windows"
 }

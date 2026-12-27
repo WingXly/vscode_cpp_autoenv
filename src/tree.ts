@@ -81,7 +81,7 @@ export function previewTargets(
 }
 
 export function targetTree(root: string, targets: TreeTarget[]) {
-  const tree = branch(root.split("/").pop() || root, ".", true)
+  const tree = branch(root.split(/[\\/]/).pop() || root, ".", true)
   const outside = new Set<string>()
   for (const t of targets) {
     function add(item: CmakeScopedValue, directory: boolean) {

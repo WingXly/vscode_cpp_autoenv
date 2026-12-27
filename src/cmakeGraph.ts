@@ -14,7 +14,7 @@ import {
 import type { Options } from "./model"
 import { currentHost, type HostEnvironment } from "./host/environment"
 import { targetFacts } from "./target/facts"
-import { projectRelative } from "./host/paths"
+import { projectRelative, sameHostPath } from "./host/paths"
 
 export type EntrySelection = { build?: string; test?: string }
 export type EntryRole = "build" | "test"
@@ -669,7 +669,7 @@ function branchStatusForEdge(parent: NodeRole, _condition?: string): NodeRole {
 
 function defaultVars(
   o?: Options,
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> & Partial<Pick<HostEnvironment, "os">> = currentHost(),
 ): Map<string, string | undefined> {
   const m = new Map<string, string | undefined>()
   const target = targetFacts(o, host)
@@ -689,8 +689,12 @@ function defaultVars(
         : undefined,
   )
   m.set("CMAKE_SYSTEM_NAME", target.system)
-  m.set("UNIX", target.system ? "TRUE" : undefined)
-  m.set("LINUX", target.system ? "TRUE" : undefined)
+  const linux = target.system === "Linux"
+  m.set("UNIX", target.system ? (linux ? "TRUE" : "FALSE") : undefined)
+  m.set("LINUX", target.system ? (linux ? "TRUE" : "FALSE") : undefined)
+  m.set("WIN32", target.system ? (linux ? "FALSE" : "TRUE") : undefined)
+  m.set("MSVC", target.compilerId ? (target.compilerId === "MSVC" ? "TRUE" : "FALSE") : undefined)
+  m.set("MINGW", target.system ? (!linux && target.compilerId === "GNU" ? "TRUE" : "FALSE") : undefined)
   if (target.compilerId)
     for (const lang of ["C", "CXX"])
       m.set("CMAKE_" + lang + "_COMPILER_ID", target.compilerId)
@@ -757,7 +761,7 @@ export async function scanCmakeGraph(
   preferred?: string,
   owned: string[] = [],
   actualBuild?: string,
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> & Partial<Pick<HostEnvironment, "os">> = currentHost(),
 ): Promise<CmakeGraph> {
   await initCmakeSyntax()
   const paths = await findCmakeLists(root, options)
@@ -838,8 +842,8 @@ export async function scanCmakeGraph(
         .readFile(join(actualBuild, "CMakeCache.txt"), "utf8")
         .catch(() => "")
       if (
-        cache.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1] ===
-        resolve(root, dirname(entry))
+        sameHostPath(cache.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1],
+          resolve(root, dirname(entry)))
       )
         for (const line of cache.split(/\r?\n/)) {
           const m = line.match(
@@ -932,8 +936,8 @@ async function reconcileConfiguredGraph(
     const model = await readJson(ref.jsonFile)
     const source = resolve(root, dirname(entry))
     if (
-      resolve(model.paths.source) !== source ||
-      resolve(model.paths.build) !== resolve(build)
+      !sameHostPath(model.paths.source, source) ||
+      !sameHostPath(model.paths.build, build)
     )
       return
     const current = model.configurations.find(

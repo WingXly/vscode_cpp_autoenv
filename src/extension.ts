@@ -47,7 +47,7 @@ import {
 } from "./packages"
 import { Project, Options, pack, envFolder } from "./model"
 import { toolById } from "./tools"
-import { linuxToolInstaller } from "./host/tools"
+import { linuxToolInstaller, windowsToolInstaller } from "./host/tools"
 import {
   scanCmakeGraph,
   normalizeGraphPath,
@@ -67,10 +67,11 @@ import { currentHost, hostAllowsWorkspaceOperations } from "./host/environment"
 import {
   aptSimulation,
   commandDisplay,
+  windowsShell,
   interactiveShell,
   terminalSucceeded,
 } from "./host/terminal"
-import { projectRelative } from "./host/paths"
+import { projectRelative, sameHostPath } from "./host/paths"
 import { ProjectStateRepository } from "./state/projectState"
 import {
   decideRequest,
@@ -94,7 +95,8 @@ import {
 import { isModeId, modeStrategy } from "./build/modes"
 const title = "vscode-cpp-autoenv"
 export function activate(ctx: v.ExtensionContext) {
-  const host = currentHost(v.env.remoteName)
+  const host = { ...currentHost(v.env.remoteName), storage: dirname(ctx.globalStorageUri.fsPath) }
+  const windows = host.os === "windows"
   const state = new ProjectStateRepository(
     ctx.workspaceState,
     ctx.globalStorageUri.fsPath,
@@ -212,7 +214,7 @@ export function activate(ctx: v.ExtensionContext) {
       roots(),
       state.verified(root),
       source,
-      host,
+      windows ? { ...host, clangdPath: v.workspace.getConfiguration("clangd", v.Uri.file(root)).get<string>("path") } : host,
     )
     p.buildPending = saved?.mode !== p.options.mode
     p.needsConfigure = state.needsConfigure(root)
@@ -225,7 +227,7 @@ export function activate(ctx: v.ExtensionContext) {
       if (active && entryPath) {
         const cache = await read(join(active, "CMakeCache.txt"))
         const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
-        if (home ? resolve(home) !== source : !configured) active = undefined
+        if (home ? !sameHostPath(home, source) : !configured) active = undefined
       }
       const build = active ??
         (usePresets ? (await firstConfigurePreset(source, "cpp-plus"))?.binaryDir : undefined) ??
@@ -242,7 +244,7 @@ export function activate(ctx: v.ExtensionContext) {
         )?.[1]
         if (
           actualGenerator === "Ninja" ||
-          actualGenerator === "Unix Makefiles"
+          actualGenerator === (windows ? "MinGW Makefiles" : "Unix Makefiles")
         )
           p.options.generator = actualGenerator
         const rel = projectRelative(root, p.actualBuild)
@@ -257,7 +259,7 @@ export function activate(ctx: v.ExtensionContext) {
         const setting = config.get<string|string[]>("sourceDirectory")
         const sourceSetting = typeof setting==="string" ? setting.replaceAll("${workspaceFolder}", () => root) : undefined
         if (sourceSetting) {
-          if(resolve(root,sourceSetting)===resolve(root) && config.inspect("sourceDirectory")?.workspaceValue) preferred="CMakeLists.txt"
+          if(sameHostPath(resolve(root, sourceSetting), root) && config.inspect("sourceDirectory")?.workspaceValue) preferred="CMakeLists.txt"
           const sourcePath = normalizeGraphPath(root, sourceSetting)
           if (sourcePath)
             preferred = (await exists(join(root, sourcePath, "CMakeLists.txt")))
@@ -268,7 +270,7 @@ export function activate(ctx: v.ExtensionContext) {
           const cache = await read(join(p.actualBuild, "CMakeCache.txt")).catch(() => null)
           const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
           if (home) {
-            if (resolve(home)===resolve(root)) preferred="CMakeLists.txt"
+            if (sameHostPath(home, root)) preferred="CMakeLists.txt"
             const sourcePath = normalizeGraphPath(root, home)
             if (sourcePath)
               preferred = sourcePath ? sourcePath + "/CMakeLists.txt" : "CMakeLists.txt"
@@ -282,7 +284,7 @@ export function activate(ctx: v.ExtensionContext) {
         p.cmakeGraph = await scanCmakeGraph(root, p.options, selection, detectedEntry ?? preferred, owned, p.needsConfigure ? undefined : p.actualBuild, host)
         const entry = p.cmakeGraph.selected.build
         // Auto-discovery can select a nested source before a choice is persisted.
-        if (!detectedEntry && entry && resolve(root, dirname(entry)) !== source)
+        if (!detectedEntry && entry && !sameHostPath(resolve(root, dirname(entry)), source))
           return scan(root, afterFailure, configured, diagnose, entry)
         if (p.cmakeGraph.files.length) {
           if (p.cmakeGraph.files.length > 1) p.linkBase=undefined
@@ -300,7 +302,7 @@ export function activate(ctx: v.ExtensionContext) {
           if (p.buildReady && !p.needsConfigure) {
             const cache = await read(join(p.actualBuild ?? resolve(root,p.options.directory),"CMakeCache.txt"))
             const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
-            p.buildReady = !!home && resolve(home) === resolve(root,sourceDirectory(p))
+            p.buildReady = sameHostPath(home, resolve(root, sourceDirectory(p)))
           }
         }
         // Drop stale selections instead of silently falling back to the root.
@@ -353,7 +355,7 @@ export function activate(ctx: v.ExtensionContext) {
       (await legacyBackup(p, state.backup(root))) !== null
     p.env =
       (host.remoteName ? host.remoteName + " · " : "") +
-      "Linux " +
+      (windows ? "Windows " : "Linux ") +
       host.arch
     return p
   }
@@ -362,7 +364,7 @@ export function activate(ctx: v.ExtensionContext) {
       (d) => {
         if (!d.isDirty) return false
         const rel = projectRelative(root, d.uri.fsPath)
-        return !!rel && (!files || files.includes(rel))
+        return !!rel && (!files || files.some(file => sameHostPath(join(root, file), d.uri.fsPath)))
       },
     )
     if (doc) throw Error("请先保存 " + basename(doc.fileName))
@@ -426,11 +428,12 @@ export function activate(ctx: v.ExtensionContext) {
       detail +=
         "\n\n" + summary + "\n\n请在终端核对最终清单，配置回滚不包含系统软件。"
     }
-    if (!(await dialog("在 Linux 终端执行以下命令？", "执行", detail))) return
+    if (!(await dialog("在终端执行以下命令？", "执行", detail))) return
+    assertWorkspaceAccess(v.workspace.isTrusted, roots().includes(root))
     const t = v.window.createTerminal({
       name: title,
       cwd: root,
-      ...interactiveShell(parts, !!onSuccess),
+      ...(windows ? windowsShell(parts, !!onSuccess) : interactiveShell(parts, !!onSuccess)),
     })
     if (onSuccess) {
       const listener = v.window.onDidCloseTerminal((closed) => {
@@ -454,9 +457,9 @@ export function activate(ctx: v.ExtensionContext) {
     if (m.type === "scan" && m.root !== undefined && roots().includes(m.root))
       root = m.root
     if (!roots().includes(root)) root = roots()[0]
-    if (!root) throw Error("请先打开一个 Linux 工程目录")
+    if (!root) throw Error("请先打开工程目录")
     if (!v.workspace.isTrusted || !hostAllowsWorkspaceOperations(host))
-      throw Error("请在受信任的 Linux 工作区或 Remote SSH 窗口运行")
+      throw Error("请在受信任的 Windows 或 Linux 工作区中运行")
     if (m.type === "scan" || !project || project.root !== root) {
       const fresh = await scan(root)
       if (m.type === "scan" && m.keepDraft && project?.root === root) {
@@ -528,7 +531,7 @@ export function activate(ctx: v.ExtensionContext) {
               .replace(/^boost::/, "boost-")
               .replaceAll("_", "-")
               .split("::")[0]
-            const hint = await usageFor(root, o, name, host)
+            const hint = await usageFor(root, o, name, { defaultTriplet: vcpkgTargetTriplet(o, p.dependencies) ?? host.defaultTriplet })
             if (hint) hints[name] = hint
           }
           const state = editLinks(
@@ -722,10 +725,10 @@ export function activate(ctx: v.ExtensionContext) {
         })
         break
       case "probe": {
-        void send("probe", {
-          root,
-          ...(await probeCompilers(root, o)),
-        })
+        const result = await probeCompilers(root, o)
+        if (p.dependencies && result.compilerTriplets)
+          Object.assign(p.dependencies.compilerTriplets ??= {}, result.compilerTriplets)
+        void send("probe", { root, ...result })
         break
       }
       case "undo": {
@@ -761,7 +764,7 @@ export function activate(ctx: v.ExtensionContext) {
                 (x) => x.triplet === vcpkgTargetTriplet(o, p.dependencies),
               )
               .map((x) => x.name),
-            host,
+            { defaultTriplet: vcpkgTargetTriplet(o, p.dependencies) ?? host.defaultTriplet },
           ),
         )
         break
@@ -772,6 +775,7 @@ export function activate(ctx: v.ExtensionContext) {
         )
         break
       case "apt": {
+        if (windows) throw Error("Windows 不支持 APT，请使用 vcpkg")
         const parts = linuxAptSource.command(m.action, m.name)
         if (!m.link || m.action !== "install") {
           await terminal(parts, root, async () => {
@@ -823,6 +827,16 @@ export function activate(ctx: v.ExtensionContext) {
       case "tool": {
         if (m.name === "vcpkg") {
           const state = await probeVcpkg(o.vcpkg, 6000, host.env)
+          if (windows) {
+            if (state.state !== "missing" && state.state !== "bootstrap")
+              throw Error(state.message + "，请重新检测")
+            const script = join(o.vcpkg, "bootstrap-vcpkg.bat")
+            if (state.state === "missing") {
+              await terminal(["git", "clone", "--depth", "1", "https://github.com/microsoft/vcpkg.git", o.vcpkg],
+                root, () => terminal([script, "-disableMetrics"], root))
+            } else await terminal([script, "-disableMetrics"], root)
+            break
+          }
           if (state.state === "permission") {
             await terminal(["chmod", "u+x", "--", join(o.vcpkg, "vcpkg")], root)
             break
@@ -842,7 +856,7 @@ export function activate(ctx: v.ExtensionContext) {
         } else {
           const definition = toolById(m.name)
           const command = definition
-            ? linuxToolInstaller.installCommand(definition.id)
+            ? (windows ? windowsToolInstaller : linuxToolInstaller).installCommand(definition.id)
             : undefined
           if (command) await terminal(command, root)
         }
@@ -1141,7 +1155,7 @@ export function activate(ctx: v.ExtensionContext) {
       if (!roots().length || !hostAllowsWorkspaceOperations(host)) {
         void send(
           "error",
-          "工程配置需要打开 Linux 工作区，请通过 Remote SSH 打开工程。",
+          "请打开 Windows 或 Linux 工程目录，也可以使用 Remote SSH。",
         )
         return send("busy", false)
       }

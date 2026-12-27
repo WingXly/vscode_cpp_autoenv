@@ -1,5 +1,5 @@
 /**
- * Linux interactive-terminal adapter. It builds the shell invocation and
+ * Interactive terminal adapter. It builds the shell invocation and
  * close-success predicate only; VS Code owns the terminal lifecycle and the
  * caller still performs confirmation, preview and post-close checks.
  */
@@ -36,6 +36,28 @@ export function interactiveShell(
         'read -rp "Enter to close"; exit "$rc"',
       "cpp-plus",
       ...parts,
+    ],
+  }
+}
+
+/** Pass native arguments as PowerShell literals, including spaces and apostrophes. */
+export function windowsShell(
+  parts: string[],
+  closeOnSuccess = false,
+): InteractiveLaunch {
+  const command = parts
+    .map((arg) => "'" + arg.replace(/'/g, "''") + "'")
+    .join(" ")
+  return {
+    shellPath: "powershell.exe",
+    shellArgs: [
+      "-NoProfile",
+      "-Command",
+      "$ErrorActionPreference='Stop'; & " +
+        command +
+        "; $rc=$LASTEXITCODE; " +
+        (closeOnSuccess ? "if ($rc -eq 0) { exit 0 }; " : "") +
+        "Read-Host 'Enter to close'; exit $rc",
     ],
   }
 }

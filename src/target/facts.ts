@@ -1,4 +1,4 @@
-import type { Options } from "../model"
+import type { Options, DependencyEnvironment } from "../model"
 import type { HostEnvironment } from "../host/environment"
 
 export type TargetKind = "native" | "cross" | "toolchain"
@@ -13,13 +13,13 @@ export type TargetKind = "native" | "cross" | "toolchain"
 export type TargetFacts = {
   kind: TargetKind
   /** CMake target system currently implied by the options. */
-  system?: "Linux"
+  system?: "Linux" | "Windows"
   /** Target processor when known; native ELF verification uses the host arch. */
   arch?: string
   /** Cross-compilation triple as configured by the user. */
   triple?: string
   /** Compiler family known to the static CMake graph. */
-  compilerId?: "GNU" | "Clang"
+  compilerId?: "GNU" | "Clang" | "MSVC"
   /** vcpkg target triplet derived for the target, not the host. */
   vcpkgTriplet?: string
 }
@@ -27,7 +27,8 @@ export type TargetFacts = {
 type TargetInput = Pick<
   Options,
   "targetEnv" | "targetTriple" | "compiler" | "vcpkgTriplet"
-> & { targetEnv?: Options["targetEnv"] }
+> &
+  Partial<Pick<Options, "cc" | "cxx">>
 
 export function targetKind(o: TargetInput | undefined): TargetKind {
   const requested = o?.targetEnv ?? "native"
@@ -42,7 +43,8 @@ export function targetKind(o: TargetInput | undefined): TargetKind {
  */
 export function targetFacts(
   o: TargetInput | undefined,
-  host: Pick<HostEnvironment, "arch" | "defaultTriplet">,
+  host: Pick<HostEnvironment, "arch" | "defaultTriplet"> &
+    Partial<Pick<HostEnvironment, "os">>,
 ): TargetFacts {
   const kind = targetKind(o)
   if (kind === "toolchain") {
@@ -68,13 +70,16 @@ export function targetFacts(
   }
   return {
     kind: "native",
-    system: "Linux",
+    system: host.os === "windows" ? "Windows" : "Linux",
     arch: host.arch,
-    compilerId: o?.compiler
-      ? o.compiler === "Clang"
-        ? "Clang"
-        : "GNU"
-      : undefined,
+    compilerId:
+      o?.compiler === "MSVC"
+        ? "MSVC"
+        : o?.compiler
+          ? o.compiler === "Clang"
+            ? "Clang"
+            : "GNU"
+          : undefined,
     vcpkgTriplet: vcpkgTargetTriplet(o, undefined, host.defaultTriplet),
   }
 }
@@ -87,12 +92,27 @@ export function targetFacts(
  */
 export function vcpkgTargetTriplet(
   o: TargetInput | undefined,
-  dependencies?: { native?: string },
+  dependencies?: Partial<
+    Pick<DependencyEnvironment, "native" | "compilerTriplets">
+  >,
   fallback?: string,
 ): string | undefined {
-  return targetKind(o) === "native"
-    ? (dependencies?.native ?? fallback)
-    : (o?.vcpkgTriplet ?? "").trim() || undefined
+  if (targetKind(o) !== "native")
+    return (o?.vcpkgTriplet ?? "").trim() || undefined
+  const triplets = dependencies?.compilerTriplets
+  if (triplets && o) {
+    const bins =
+      o.compiler === "GCC"
+        ? ["gcc", "g++"]
+        : o.compiler === "Clang"
+          ? ["clang", "clang++"]
+          : o.compiler === "MSVC"
+            ? ["cl"]
+            : [o.cc, o.cxx]
+    for (const bin of bins)
+      if (bin && Object.hasOwn(triplets, bin)) return triplets[bin]
+  }
+  return dependencies?.native ?? fallback
 }
 
 /**

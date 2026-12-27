@@ -1,3 +1,5 @@
+import { promises as fs } from "node:fs"
+import { isAbsolute, join } from "node:path"
 import { run as runProcess } from "./process"
 
 /** Executes one host command without a shell. */
@@ -33,5 +35,26 @@ export class WhichProgramLocator implements ProgramLocator {
   }
 }
 
-/** Default host implementation assembled from the process adapter. */
-export const hostPrograms: ProgramLocator = new WhichProgramLocator()
+/** Search absolute PATH entries without implicitly looking in the workspace. */
+export class WindowsProgramLocator implements ProgramLocator {
+  constructor(private readonly path = process.env.PATH ?? "") {}
+
+  async locate(name: string): Promise<string> {
+    const exe = /\.exe$/i.test(name) ? name : name + ".exe"
+    const paths = isAbsolute(exe)
+      ? [exe]
+      : this.path
+          .split(";")
+          .map((entry) => entry.trim().replace(/^"|"$/g, ""))
+          .filter(isAbsolute)
+          .map((dir) => join(dir, exe))
+    for (const file of paths)
+      if ((await fs.stat(file).catch(() => undefined))?.isFile()) return file
+    return ""
+  }
+}
+
+export const hostPrograms: ProgramLocator =
+  process.platform === "win32"
+    ? new WindowsProgramLocator()
+    : new WhichProgramLocator()

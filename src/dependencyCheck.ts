@@ -1,3 +1,4 @@
+import { vcpkgTargetTriplet } from "./target/facts"
 import * as fs from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -42,6 +43,7 @@ export async function checkAdditions(
   authorizeWrite?: () => void | Promise<void>,
 ) {
   const added = additions(p, o, doc)
+  const usageHost = { defaultTriplet: vcpkgTargetTriplet(o, p.dependencies) ?? host.defaultTriplet }
   if (!added) throw Error("依赖变更已失效，请重新预览")
   // Keep staged installs on the project filesystem for atomic promotion.
   if (o.ports.length) await authorizeWrite?.()
@@ -76,7 +78,7 @@ export async function checkAdditions(
     for (const name of o.ports) {
       const spec = mapping(
         mappingFor(p, o, name) ||
-          (ports.has(name) ? await usageFor(p.root, o, name, host) : ""),
+          (ports.has(name) ? await usageFor(p.root, o, name, usageHost) : ""),
       )
       if (!spec) {
         if (ports.has(name)) unresolved.push(name)
@@ -219,7 +221,7 @@ export async function checkAdditions(
             installed === destination ? p.root : dir,
             o,
             name,
-            host,
+            usageHost,
           ),
         )
         if (!spec) {

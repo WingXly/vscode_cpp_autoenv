@@ -262,6 +262,7 @@ export type NavigateData = { route: Route; add: boolean }
 export type VcpkgCheckData = { workspace: string; check: VcpkgCheck }
 export type ProbeData = {
   root: string
+  compilerTriplets?: Record<string, string>
   versions: Record<string, string>
   standards: Record<string, string[]>
 }

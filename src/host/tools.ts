@@ -32,6 +32,24 @@ export interface ToolInstallAdapter {
   installCommand(id: ToolId): string[] | undefined
 }
 
+const winget: Partial<Record<ToolId, string>> = {
+  clang: "LLVM.LLVM",
+  "clang++": "LLVM.LLVM",
+  "clang-format": "LLVM.LLVM",
+  clangd: "LLVM.LLVM",
+  cmake: "Kitware.CMake",
+  git: "Git.Git",
+  ninja: "Ninja-build.Ninja",
+}
+
+export const windowsToolInstaller: ToolInstallAdapter = {
+  packageFor: (id) => Object.hasOwn(winget, id) ? winget[id] : undefined,
+  installCommand(id) {
+    const pkg = this.packageFor(id)
+    return pkg ? ["winget.exe", "install", "--exact", "--id", pkg] : undefined
+  },
+}
+
 export const linuxToolInstaller: ToolInstallAdapter = {
   packageFor: (id) =>
     Object.hasOwn(linuxToolPackages, id) ? linuxToolPackages[id] : undefined,

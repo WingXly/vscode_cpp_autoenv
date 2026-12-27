@@ -81,8 +81,8 @@ async function installedDebian(root: string): Promise<InstalledDebian[]> {
 async function systemPackages(root: string): Promise<Package[]> {
   const [list, files, arch] = await Promise.all([
     run(root, "pkg-config", ["--list-all"], 8000),
-    run(root, "dpkg-query", ["-S", "*/pkgconfig/*.pc"], 8000).catch(() => ""),
-    run(root, "dpkg", ["--print-architecture"]).catch(() => ""),
+    process.platform === "win32" ? "" : run(root, "dpkg-query", ["-S", "*/pkgconfig/*.pc"], 8000).catch(() => ""),
+    process.platform === "win32" ? "" : run(root, "dpkg", ["--print-architecture"]).catch(() => ""),
   ])
   const rows = list
     .split("\n")
@@ -352,6 +352,20 @@ export const linuxVcpkgSource: VcpkgSource = {
       : [],
   search: vcpkgSearch,
   usage: vcpkgUsage,
+}
+
+export function hostPackageSources(): PackageSources {
+  if (process.platform !== "win32") return linuxPackageSources()
+  const unsupported = () => { throw Error("Windows 不支持 APT") }
+  return {
+    ...linuxPackageSources(),
+    apt: {
+      installed: async () => [],
+      search: async () => [],
+      preview: async () => unsupported(),
+      command: unsupported,
+    },
+  }
 }
 
 export function linuxPackageSources(): PackageSources {

@@ -77,6 +77,7 @@ export type DependencyEnvironment = {
   platforms: string[]
   exists: boolean
   native: string
+  compilerTriplets?: Record<string, string>
   host?: string
   installedByTarget?: Record<
     string,
@@ -95,6 +96,12 @@ export type Project = {
   linkBase?: CmakeModel
   addedPorts?: string[]
   packageHints?: Record<string, string>
+  windows?: {
+    make: string
+    clangd?: string
+    gdb?: string
+    installable: string[]
+  }
   dependencies?: DependencyEnvironment
   root: string
   source: string[]
@@ -164,6 +171,7 @@ export const cVersions = ["90", "99", "11", "17", "23"],
 /** 当前生效的 C/C++ 编译器可执行文件；toolchain 文件模式下由工具链自行选择。 */
 export function compilerBins(o: Options): [string, string] {
   const env = modeStrategy(o.mode).cmake ? o.targetEnv : "native"
+  if (o.compiler === "MSVC" && env === "native") return ["cl", "cl"]
   if (env === "toolchain") return ["", ""]
   if (env === "cross") {
     const triple = (o.targetTriple ?? "").trim()

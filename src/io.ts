@@ -29,6 +29,7 @@ export function relative(p: string) {
     p === "." ||
     p.includes("..") ||
     path.isAbsolute(p) ||
+    (path.sep === "\\" && p.includes(":")) ||
     /[\0\r\n]/.test(p)
   )
     throw Error("需要项目内的相对路径 " + p)
@@ -36,7 +37,7 @@ export function relative(p: string) {
 }
 export async function safe(root: string, rel: string) {
   let file = root
-  for (const piece of relative(rel).split(path.sep)) {
+  for (const piece of relative(rel).split(path.sep === "\\" ? /[\\/]/ : "/")) {
     file = path.join(file, piece)
     const stat = await fs.lstat(file).catch((e) => {
       if (e.code !== "ENOENT") throw e

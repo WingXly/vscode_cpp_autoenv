@@ -8,6 +8,7 @@ import { cmakeVars } from "../src/generate"
 import { defaults, type Project } from "../src/model"
 
 test("已有构建缓存与 cpp-plus Preset 的生成器优先于 UI 默认值", async () => {
+  const generator = process.platform === "win32" ? "MinGW Makefiles" : "Unix Makefiles"
   const root = await fs.mkdtemp(join(tmpdir(), "cpp-plus-generator-"))
   try {
     await fs.writeFile(
@@ -17,20 +18,20 @@ test("已有构建缓存与 cpp-plus Preset 的生成器优先于 UI 默认值",
     await fs.mkdir(join(root, "build-vcpkg"), { recursive: true })
     await fs.writeFile(
       join(root, "build-vcpkg", "CMakeCache.txt"),
-      "CMAKE_HOME_DIRECTORY:INTERNAL=" + root + "\nCMAKE_GENERATOR:INTERNAL=Unix Makefiles\n",
+      "CMAKE_HOME_DIRECTORY:INTERNAL=" + root + "\nCMAKE_GENERATOR:INTERNAL=" + generator + "\n",
     )
     const fromCache = await discover(root, {
       generator: "Ninja",
       directory: "build-vcpkg",
     })
-    assert.equal(fromCache.options.generator, "Unix Makefiles")
+    assert.equal(fromCache.options.generator, generator)
 
     await fs.writeFile(
       join(root, "CMakePresets.json"),
       JSON.stringify({
         version: 2,
         configurePresets: [
-          { name: "cpp-plus", generator: "Unix Makefiles", binaryDir: "${sourceDir}/build-vcpkg" },
+          { name: "cpp-plus", generator, binaryDir: "${sourceDir}/build-vcpkg" },
         ],
       }),
     )
@@ -38,7 +39,7 @@ test("已有构建缓存与 cpp-plus Preset 的生成器优先于 UI 默认值",
       generator: "Ninja",
       directory: "build-vcpkg",
     })
-    assert.equal(fromPreset.options.generator, "Unix Makefiles")
+    assert.equal(fromPreset.options.generator, generator)
 
     await fs.writeFile(
       join(root, "CMakePresets.json"),
@@ -53,7 +54,7 @@ test("已有构建缓存与 cpp-plus Preset 的生成器优先于 UI 默认值",
       generator: "Ninja",
       directory: "build-vcpkg",
     })
-    assert.equal(presetBehindCache.options.generator, "Unix Makefiles")
+    assert.equal(presetBehindCache.options.generator, generator)
   } finally {
     await fs.rm(root, { recursive: true, force: true })
   }

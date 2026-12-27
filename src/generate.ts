@@ -20,7 +20,7 @@ import { manifest, list } from "./packages"
 import { hostPrograms, type ProgramLocator } from "./host/programs"
 import { currentHost, type HostEnvironment } from "./host/environment"
 import { targetFacts, vcpkgTargetTriplet } from "./target/facts"
-import { projectRelative } from "./host/paths"
+import { projectRelative, sameHostPath } from "./host/paths"
 import { modeStrategy } from "./build/modes"
 import {
   CmakeModel,
@@ -124,7 +124,7 @@ export function buildCmakeModel(
       compileFeatures: [],
       defines: scoped(list(o.defines)),
       compileOptions: scoped([
-        ...list(o.warnings),
+        ...list(o.compiler === "MSVC" && o.warnings === "-Wall" ? "/W4" : o.warnings),
         ...list(o.flags),
         ...(o.sanitize
           ? ["-fsanitize=" + o.sanitize, "-fno-omit-frame-pointer"]
@@ -266,8 +266,8 @@ export function cmakeVars(
       if (cross && !(o.targetTriple ?? "").trim())
         throw Error("交叉编译需要填写目标三元组，例如 aarch64-linux-gnu")
       Object.assign(vars, standards, {
-        CMAKE_C_COMPILER: cc,
-        CMAKE_CXX_COMPILER: cxx,
+        CMAKE_C_COMPILER: p.windows ? slash(cc) : cc,
+        CMAKE_CXX_COMPILER: p.windows ? slash(cxx) : cxx,
       })
       if (cross) {
         const triple = (o.targetTriple ?? "").trim()
@@ -292,7 +292,7 @@ export function cmakeVars(
     }
   }
   if (vcpkg) {
-    vars.VCPKG_TARGET_TRIPLET = host.defaultTriplet
+    vars.VCPKG_TARGET_TRIPLET = vcpkgTargetTriplet(o, p.dependencies, host.defaultTriplet) ?? host.defaultTriplet
     vars.CMAKE_TOOLCHAIN_FILE = slash(
       join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake"),
     )
@@ -361,20 +361,33 @@ const profile = {
   RelWithDebInfo: ["-O2", "-g", "-DNDEBUG"],
   MinSizeRel: ["-Os", "-DNDEBUG"],
 }
+export function executableName(p: Project, name: string) {
+  return p.windows && !/\.exe$/i.test(name) ? name + ".exe" : name
+}
+
+function prepareDirectories(p: Project, ...paths: string[]) {
+  if (!p.windows) return call("准备目录", "mkdir", "-p", "--", ...paths)
+  const script = "$ErrorActionPreference = 'Stop';" + paths.map(path =>
+    "[void][IO.Directory]::CreateDirectory([IO.Path]::Combine($PWD.Path, '" + path.replace(/'/g, "''") + "'))"
+  ).join(";")
+  return call("准备目录", "powershell.exe", "-NoProfile", "-NonInteractive",
+    "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64"))
+}
+
 export function direct(p: Project, o: Options, src: string[], active = "") {
   const [cc, cxx] = compilers(o)
   const commands: Command[] = [],
     database = [],
     objs: string[] = []
-  const output = active
+  const output = executableName(p, active
     ? active.slice(0, -extname(active).length)
-    : o.program || "bin/" + o.name
+    : (p.windows ? slash(o.program) : o.program) || "bin/" + o.name)
   const outputFolder = output.includes("/")
     ? output.slice(0, output.lastIndexOf("/"))
     : "."
   if (!active)
     commands.push(
-      call("准备目录", "mkdir", "-p", "--", o.directory, outputFolder),
+      prepareDirectories(p, o.directory, outputFolder),
     )
   for (const [i, s] of src.entries()) {
     const c = isC(s),
@@ -464,7 +477,7 @@ export async function selectDirectory(
       const candidate = i ? base+"-entry-"+i : base
       const cache = await read(join(p.root,relative(candidate),"CMakeCache.txt"))
       const home = cache?.match(/^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$/m)?.[1]
-      if (!cache || (home && resolve(home)===resolve(p.root,sourceDirectory(p)))) {
+      if (!cache || sameHostPath(home, resolve(p.root, sourceDirectory(p)))) {
         o.directory = candidate
         break
       }
@@ -479,18 +492,17 @@ export async function selectDirectory(
   const desired = join(o.vcpkg, "scripts/buildsystems/vcpkg.cmake")
   const currentResolved = current ? resolve(p.root, current) : ""
   const desiredResolved = resolve(p.root, desired)
-  if (currentResolved === desiredResolved) {
+  if (sameHostPath(currentResolved, desiredResolved)) {
     const vars = cmakeVars(p, o, host)
     const installed = cache
       .match(/^VCPKG_INSTALLED_DIR:[^=]+=(.+)$/m)?.[1]
       ?.trim()
-    if (installed === vars.VCPKG_INSTALLED_DIR) return
+    if (sameHostPath(installed, vars.VCPKG_INSTALLED_DIR)) return
     const next = o.directory + "-venv-" + vars.VCPKG_TARGET_TRIPLET
     const other = await read(join(p.root, next, "CMakeCache.txt"))
     if (
       other &&
-      other.match(/^VCPKG_INSTALLED_DIR:[^=]+=(.+)$/m)?.[1]?.trim() !==
-        vars.VCPKG_INSTALLED_DIR
+      !sameHostPath(other.match(/^VCPKG_INSTALLED_DIR:[^=]+=(.+)$/m)?.[1]?.trim(), vars.VCPKG_INSTALLED_DIR)
     )
       throw Error("备用目录已包含其他环境，请指定新的构建目录")
     o.directory = next
@@ -500,13 +512,13 @@ export async function selectDirectory(
     o.targetEnv === "toolchain" && o.toolchainFile?.trim()
       ? resolve(p.root, o.toolchainFile.trim())
       : ""
-  if (currentResolved && currentResolved !== userToolchain)
+  if (currentResolved && !sameHostPath(currentResolved, userToolchain))
     throw Error("已有项目使用其他工具链，请先在工程中配置工具链串联")
   const next = o.directory + "-vcpkg"
   const other = await read(join(p.root, next, "CMakeCache.txt"))
   if (
     other &&
-    other.match(/^CMAKE_TOOLCHAIN_FILE:[^=]+=(.+)$/m)?.[1] !== desired
+    !sameHostPath(other.match(/^CMAKE_TOOLCHAIN_FILE:[^=]+=(.+)$/m)?.[1], desired)
   )
     throw Error("备用目录已包含其他配置，请指定新的构建目录")
   o.directory = next
@@ -561,10 +573,12 @@ export async function compilerDrivers(
   build = o.directory,
   locate: ProgramLocator = hostPrograms,
 ): Promise<string[]> {
-  if (!modeStrategy(o.mode).cmake) return []
-  const env = o.targetEnv ?? "native"
-  if (env === "native" && o.compiler !== "Custom") return []
-  const configured = await configuredCompilers(root, build)
+  const cmake = modeStrategy(o.mode).cmake
+  const nativeWindows = process.platform === "win32" && (!cmake || o.targetEnv === "native")
+  if (!cmake && !nativeWindows) return []
+  const env = cmake ? o.targetEnv ?? "native" : "native"
+  if (env === "native" && ((!nativeWindows && o.compiler !== "Custom") || o.compiler === "MSVC")) return []
+  const configured = cmake ? await configuredCompilers(root, build) : { c: "", cxx: "" }
   const fromBuild = [configured.c, configured.cxx].filter(
     (x): x is string => !!x,
   )
@@ -584,6 +598,10 @@ export async function compilerDrivers(
     await Promise.all(compilers(o).filter(Boolean).map(resolveDriver))
   ).filter(Boolean)
   return [...new Set(result)]
+}
+
+export function driverList(drivers: string[]) {
+  return (process.platform === "win32" ? drivers.map(slash) : drivers).join(",")
 }
 
 export function analysisSettings(
@@ -611,7 +629,7 @@ export function analysisSettings(
       "--background-index",
       ...(o.tidy ? ["--clang-tidy"] : []),
       "--compile-commands-dir=" + path,
-      ...(drivers.length ? ["--query-driver=" + drivers.join(",")] : []),
+      ...(drivers.length ? ["--query-driver=" + driverList(drivers)] : []),
     ],
   }
 }
@@ -626,8 +644,9 @@ function cmakeSettings(p: Project, o: Options) {
     settings["cmake.debugConfig"] = {
       args: list(o.args),
       cwd: "${workspaceFolder}",
-      MIMode: "gdb",
-      miDebuggerPath: "gdb",
+      ...(o.compiler === "MSVC" ? { type: "cppvsdbg" } : {
+        MIMode: "gdb", miDebuggerPath: p.windows?.gdb || "gdb",
+      }),
     }
   return settings
 }
@@ -744,11 +763,14 @@ async function planCmake(
             : "ms-vscode.cpptools",
       }
     }
-    if (p.managed || !p.existing)
-      settings["cmake.debugConfig"] = {
-        ...old["cmake.debugConfig"],
-        ...settings["cmake.debugConfig"],
-      }
+    if (p.managed || !p.existing) {
+      const debug = { ...old["cmake.debugConfig"], ...settings["cmake.debugConfig"] }
+      if (p.windows && o.compiler === "MSVC") {
+        delete debug.MIMode
+        delete debug.miDebuggerPath
+      } else if (p.windows && debug.type === "cppvsdbg") debug.type = "cppdbg"
+      settings["cmake.debugConfig"] = debug
+    }
     return patch(s, settings)
   })
   await plan.put(".vscode/extensions.json", (s) =>
@@ -889,6 +911,9 @@ export async function planFor(
   host: Pick<HostEnvironment, "arch" | "defaultTriplet"> = currentHost(),
 ) {
   const strategy = modeStrategy(o.mode)
+  if (o.compiler === "MSVC" && strategy.plan !== "manual" &&
+      (!p.windows || strategy.plan !== "cmake" || o.generator !== "Ninja" || o.targetEnv !== "native"))
+    throw Error("MSVC 需要在 Windows 开发者命令提示符中使用 CMake、Ninja 和本机编译")
   if (strategy.plan === "manual") return planEditor(p, o, new Plan(p.root))
   if (strategy.plan === "cmake") {
     await assertCmakeUnchanged(p)
@@ -925,7 +950,7 @@ export async function planFor(
       cwd: "${workspaceFolder}",
       externalConsole: false,
       MIMode: "gdb",
-      miDebuggerPath: "gdb",
+      miDebuggerPath: p.windows?.gdb || "gdb",
       preLaunchTask: task,
       setupCommands: [
         { text: "-enable-pretty-printing", ignoreFailures: true },
@@ -942,8 +967,8 @@ export async function planFor(
     })
   }
   if (strategy.plan === "make") {
-    commands.push(call("Make", "make", "-j4"))
-    launch("GDB", ws + (o.program || "bin/" + o.name), buildLabel)
+    commands.push(call("Make", p.windows?.make || "make", "-j4"))
+    launch("GDB", ws + executableName(p, o.program || "bin/" + o.name), buildLabel)
   } else {
     if (!source.length) throw Error("请先添加源文件")
     const d = direct(p, o, source)
@@ -962,12 +987,12 @@ export async function planFor(
           3,
           "${file}",
           "-o",
-          "${fileDirname}/${fileBasenameNoExtension}",
+          executableName(p, "${fileDirname}/${fileBasenameNoExtension}"),
         )
         task(cmd, !tasks.length)
         launch(
           c ? "当前 C" : "当前 C++",
-          "${fileDirname}/${fileBasenameNoExtension}",
+          executableName(p, "${fileDirname}/${fileBasenameNoExtension}"),
           cmd.label,
         )
       }
@@ -1007,6 +1032,7 @@ async function planEditor(p: Project, o: Options, plan: Plan) {
     "clangd.enable": o.clangd,
     "C_Cpp.intelliSenseEngine": o.clangd ? "disabled" : "default",
   }
+  const drivers = p.windows && !manual ? await compilerDrivers(p.root, o) : []
   if (!manual)
     settings["C_Cpp.default.compileCommands"] = ws + "compile_commands.json"
   await plan.put(".vscode/settings.json", (s) => {
@@ -1014,6 +1040,7 @@ async function planEditor(p: Project, o: Options, plan: Plan) {
     const args = (old["clangd.arguments"] ?? []).filter(
       (a: string) =>
         !/^--(clang-tidy|background-index)(=|$)/.test(a) &&
+        (!drivers.length || !a.startsWith("--query-driver=")) &&
         (manual || !/^--compile-commands-dir(=|$)/.test(a)),
     )
     settings["clangd.arguments"] = [
@@ -1021,6 +1048,7 @@ async function planEditor(p: Project, o: Options, plan: Plan) {
       "--background-index",
       ...(o.tidy ? ["--clang-tidy"] : []),
       ...(manual ? [] : ["--compile-commands-dir=" + p.root]),
+      ...(drivers.length ? ["--query-driver=" + driverList(drivers)] : []),
     ]
     for (const key of ["[c]", "[cpp]"]) {
       settings[key] = {

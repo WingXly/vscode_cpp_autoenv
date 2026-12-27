@@ -4,7 +4,7 @@ import { combinedResults } from "../providers"
 import { currentHost, type HostEnvironment } from "../host/environment"
 import { targetKind } from "../target/facts"
 import {
-  linuxPackageSources,
+  hostPackageSources,
   type PackageSources,
 } from "./sources"
 
@@ -15,7 +15,7 @@ import {
 export async function packageCatalog(
   root: string,
   vcpkg: string,
-  sources: PackageSources = linuxPackageSources(),
+  sources: PackageSources = hostPackageSources(),
 ): Promise<PackageCatalog> {
   const unavailable: string[] = []
   const [apt, modules, global] = await Promise.all([
@@ -48,7 +48,7 @@ export async function searchPackages(
   installed = false,
   local: string[] = [],
   host: Pick<HostEnvironment, "defaultTriplet"> = currentHost(),
-  sources: PackageSources = linuxPackageSources(),
+  sources: PackageSources = hostPackageSources(),
 ): Promise<Package[]> {
   if (backend === "自动") {
     const [ports, system] = await Promise.all([

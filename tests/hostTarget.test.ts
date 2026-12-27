@@ -43,7 +43,10 @@ test("宿主事实来自宿主，VCPKG_DEFAULT_HOST_TRIPLET 只覆盖 host tripl
 
   const windows = currentHost(undefined, {}, { os: "windows", arch: "x64", home: "C:/Users/t" })
   assert.equal(hostOs("win32"), "windows")
-  assert.equal(hostAllowsWorkspaceOperations(windows), false)
+  assert.equal(hostAllowsWorkspaceOperations(windows), true)
+  assert.equal(windows.defaultTriplet, "x64-windows")
+  assert.equal(targetFacts(undefined, windows).system, "Windows")
+  assert.equal(hostAllowsWorkspaceOperations({ os: "macos" }), false)
   assert.equal(hostOs("darwin"), "macos")
   assert.equal(hostOs("freebsd"), "other")
 
@@ -252,11 +255,16 @@ test("静态图按目标条件区分本机、交叉与 Toolchain 未知", async 
   const status = (graph: Awaited<ReturnType<typeof scanCmakeGraph>>, dir: string) =>
     graph.edges.find((edge) => edge.to === dir + "/CMakeLists.txt")?.status
 
+  const win = await scanCmakeGraph(root, { ...defaults }, {}, "CMakeLists.txt", [], undefined,
+    currentHost(undefined, {}, { os: "windows" }))
+  assert.equal(status(win, "unix"), "off")
+  assert.equal(status(win, "not-unix"), "on")
   const native = await scanCmakeGraph(
     root,
     { ...defaults, compiler: "GCC", targetEnv: "native" },
     {},
     "CMakeLists.txt",
+    [], undefined, host,
   )
   assert.equal(status(native, "unix"), "on")
   assert.equal(status(native, "cross"), "off")
@@ -276,6 +284,7 @@ test("静态图按目标条件区分本机、交叉与 Toolchain 未知", async 
     },
     {},
     "CMakeLists.txt",
+    [], undefined, host,
   )
   assert.equal(status(residual, "unix"), "on")
   assert.equal(status(residual, "arm"), "on")

@@ -17,7 +17,7 @@ async function registeredDirectory(build: string, home: string, source: string) 
     // Follow CTest's registered binary directories, including custom add_subdirectory paths.
     for (const match of file.matchAll(/^\s*subdirs\(\s*"([^"]+)"\s*\)/gm)) {
       const child = relative(build, resolve(dir, match[1]))
-      if (!child || isAbsolute(child) || child.split(sep).includes("..")) continue
+      if (!child || isAbsolute(child) || child.split(sep === "\\" ? /[\\/]/ : "/").includes("..")) continue
       pending.push(await safe(build, child))
     }
   }

@@ -20,7 +20,7 @@ export type RawProcessResult = {
 }
 
 /**
- * Linux host process adapter. Commands always run without a shell, inherit
+ * Host process adapter. Commands always run without a shell, inherit
  * the host environment, force a stable locale and expose argv unchanged.
  */
 export function run(
@@ -36,6 +36,7 @@ export function run(
       file,
       args,
       {
+        windowsHide: true,
         cwd,
         timeout,
         maxBuffer: 16 * 1024 * 1024,
@@ -87,7 +88,7 @@ export function execRaw(
     execFile(
       file,
       args,
-      { ...options, encoding: "utf8" },
+      { windowsHide: true, ...options, encoding: "utf8" },
       (error, stdout, stderr) => {
         resolve({
           stdout,
@@ -99,5 +100,5 @@ export function execRaw(
   })
 }
 
-/** Default Linux process adapter used by non-interactive callers. */
+/** Default process adapter used by non-interactive callers. */
 export const hostProcess: ProcessRunner = run

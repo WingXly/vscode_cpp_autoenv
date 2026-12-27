@@ -1,3 +1,5 @@
+import { compilerTriplets, windowsTools } from "./host/windows"
+import { vcpkgTargetTriplet } from "./target/facts"
 import { createHash } from "node:crypto"
 import { linkBase } from "./linkBlock"
 import type { VcpkgCheck } from "./model"
@@ -60,8 +62,8 @@ function restoreCompileFromPreset(
   if (saved.targetEnv !== undefined || !Object.keys(vars).length) return
   const cc = vars.CMAKE_C_COMPILER ?? ""
   const cxx = vars.CMAKE_CXX_COMPILER ?? ""
-  const ccName = basename(cc)
-  const cxxName = basename(cxx)
+  const ccName = basename(cc).replace(/\.exe$/i, "")
+  const cxxName = basename(cxx).replace(/\.exe$/i, "")
   if (vars.CMAKE_C_STANDARD) o.c = vars.CMAKE_C_STANDARD
   if (vars.CMAKE_CXX_STANDARD) o.cpp = vars.CMAKE_CXX_STANDARD
   const toolchainFile =
@@ -87,6 +89,7 @@ function restoreCompileFromPreset(
   if (env === "native") {
     if (ccName.startsWith("clang") || cxxName.startsWith("clang"))
       o.compiler = "Clang"
+    else if (ccName === "cl" && cxxName === "cl") o.compiler = "MSVC"
     else if (ccName === "gcc" && cxxName === "g++") o.compiler = "GCC"
     else if (cc || cxx) {
       o.compiler = "Custom"
@@ -144,7 +147,7 @@ export async function probeVcpkg(
   timeout = 6000,
   environment: Readonly<Record<string, string | undefined>> = process.env,
 ): Promise<VcpkgCheck> {
-  const bin = join(root, "vcpkg")
+  const bin = join(root, process.platform === "win32" ? "vcpkg.exe" : "vcpkg")
   const result = (
     state: VcpkgCheck["state"],
     message: string,
@@ -160,7 +163,7 @@ export async function probeVcpkg(
     if (e.code === "EACCES") return result("permission", "缺少执行权限")
     if (e.code !== "ENOENT")
       return result("error", "无法访问 vcpkg · " + e.message)
-    if (await exists(join(root, "bootstrap-vcpkg.sh")))
+    if (await exists(join(root, process.platform === "win32" ? "bootstrap-vcpkg.bat" : "bootstrap-vcpkg.sh")))
       return result("bootstrap", "已下载，待初始化")
     if (
       (await exists(root)) &&
@@ -195,7 +198,7 @@ async function probeCompilerVersions(root: string, bins: string[]) {
   const versions: Record<string, string> = {}
   await Promise.all(
     bins.map(async (bin) => {
-      const out = await run(root, bin, ["--version"], 6000).catch(() => "")
+      const out = await run(root, bin, bin === "cl" ? [] : ["--version"], 6000).catch(() => "")
       versions[bin] =
         out.match(/\d+\.\d+(?:\.\d+)?/)?.[0] || out.split("\n")[0].slice(0, 40)
     }),
@@ -217,6 +220,7 @@ async function probeStandards(
   }
   await Promise.all(
     [...roles.entries()].map(async ([bin, cpp]) => {
+      if (bin === "cl") return
       const valid = []
       for (const s of cpp ? cppVersions : cVersions) {
         const lang = cpp ? "c++" : "c"
@@ -249,6 +253,9 @@ export async function probeCompilers(root: string, o: Options) {
   const versions = await probeCompilerVersions(root, [...roles.keys()])
   return {
     versions,
+    compilerTriplets: process.platform === "win32"
+      ? await compilerTriplets(root, [...roles.keys()].filter(bin => bin !== "cl" && versions[bin]))
+      : undefined,
     standards: await probeStandards(
       root,
       o,
@@ -301,7 +308,7 @@ export async function discover(
   folderList = [root],
   verifiedRevision?: string,
   presetRoot = root,
-  host: Pick<HostEnvironment, "home" | "env" | "defaultTriplet" | "hostTriplet"> = currentHost(),
+  host: Pick<HostEnvironment, "home" | "env" | "defaultTriplet" | "hostTriplet"> & { os?: HostEnvironment["os"]; storage?: string; clangdPath?: string } = currentHost(),
   programs: ProgramLocator = hostPrograms,
 ): Promise<Project> {
   const source: string[] = [],
@@ -311,7 +318,7 @@ export async function discover(
       withFileTypes: true,
     })) {
       if (ignored.test(item.name)) continue
-      const name = join(sub, item.name)
+      const name = sub ? sub + "/" + item.name : item.name
       if (item.isDirectory() && name !== saved.directory) await walk(name)
       if (item.isFile() && /\.(?:c|C|cpp|cc|cxx)$/.test(item.name)) {
         source.push(name)
@@ -439,11 +446,15 @@ export async function discover(
     o.vcpkg =
       host.env.VCPKG_ROOT ||
       (bin ? dirname(await fs.realpath(bin.trim())) : join(host.home, "vcpkg"))
+  const windows = host.os === "windows" ? await windowsTools(
+    root, programs, host.storage ?? (host.env.APPDATA && join(host.env.APPDATA, "Code/User/globalStorage")),
+    host.clangdPath ?? settings["clangd.path"],
+  ) : undefined
   const vcpkgCheckPromise = probeVcpkg(o.vcpkg, 6000, host.env)
   const versions: Record<string, string> = {}
   await Promise.all(
     toolDefinitions
-      .filter((definition) => definition.probe.kind === "version")
+      .filter((definition) => definition.probe.kind === "version" && (!windows || definition.id !== "bear"))
       .map(async (definition) => {
         const args =
           definition.probe.kind === "version"
@@ -451,7 +462,8 @@ export async function discover(
             : []
         const out = await run(
           root,
-          definition.id,
+          (windows && (definition.id === "make" || definition.id === "clangd" || definition.id === "gdb")
+            ? windows[definition.id] : undefined) || definition.id,
           args,
           6000,
         ).catch(() => "")
@@ -462,6 +474,14 @@ export async function discover(
   )
   const vcpkgCheck = await vcpkgCheckPromise
   versions.vcpkg = vcpkgCheck.version ?? ""
+  if (windows) {
+    if (await programs.locate("cl", root))
+      Object.assign(versions, await probeCompilerVersions(root, ["cl"]))
+    if (!saved.compiler && !presetVars && !versions.gcc) {
+      if (versions.cl && o.mode === "CMake") o.compiler = "MSVC"
+      else if (versions.clang) o.compiler = "Clang"
+    }
+  }
   const roles = compilerRoles(o, true)
   Object.assign(
     versions,
@@ -477,20 +497,29 @@ export async function discover(
   const cache = await read(join(root, o.directory, "CMakeCache.txt"))
   const cacheGenerator = cache?.match(/^CMAKE_GENERATOR:INTERNAL=(.+)$/m)?.[1]
   const knownGenerator = (value: string | undefined) =>
-    value === "Ninja" || value === "Unix Makefiles" ? value : undefined
+    value === "Ninja" || value === (windows ? "MinGW Makefiles" : "Unix Makefiles") ? value : undefined
   // The cache describes the generator that owns the actual build tree. A
   // preset may already have been rewritten by a failed configure, so the
   // cache wins over the preset until a configure succeeds.
   const existingGenerator =
     knownGenerator(cacheGenerator) ?? knownGenerator(presetGenerator)
   if (existingGenerator) o.generator = existingGenerator
-  else if (!saved.generator && !versions.ninja) o.generator = "Unix Makefiles"
+  else if (!knownGenerator(saved.generator))
+    o.generator = versions.ninja || (windows && (!versions.make || o.compiler === "MSVC"))
+      ? "Ninja" : windows ? "MinGW Makefiles" : "Unix Makefiles"
   const standards = await probeStandards(
     root,
     o,
     new Map([...roles].filter(([bin]) => !!versions[bin])),
   )
   const dependencies = await dependencyEnvironment(root, host)
+  if (windows) {
+    dependencies.compilerTriplets = await compilerTriplets(root,
+      [...roles.keys()].filter(bin => bin !== "cl" && versions[bin]))
+    const arch = host.env.VSCMD_ARG_TGT_ARCH
+    if (arch && /^(x64|x86|arm64|arm)$/.test(arch)) dependencies.compilerTriplets.cl = arch + "-windows"
+  }
+  const nativeHost = { ...host, defaultTriplet: vcpkgTargetTriplet(o, dependencies) ?? host.defaultTriplet }
   const hintNames = [
     ...new Set([...o.ports, ...dependencies.installed.map((x) => x.name)]),
   ]
@@ -498,7 +527,7 @@ export async function discover(
   for (let i = 0; i < hintNames.length; i += 16)
     await Promise.all(
       hintNames.slice(i, i + 16).map(async (name) => {
-        const hint = await usageFor(root, o, name, host)
+        const hint = await usageFor(root, o, name, nativeHost)
         if (hint) packageHints[name] = hint
       }),
     )
@@ -543,6 +572,7 @@ export async function discover(
     managed: !!cmakeRevision && cmakeRevision === verifiedRevision,
     folders: folderList,
     snap: false,
-    env: "Linux",
+    windows,
+    env: windows ? "Windows" : "Linux",
   }
 }
